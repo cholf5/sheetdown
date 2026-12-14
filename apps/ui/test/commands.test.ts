@@ -1,0 +1,62 @@
+import { describe, expect, it } from 'vitest';
+import { COMMAND_ID, COMMANDS, commandById } from '../../desktop/src/shared/commands';
+import { matchesAccelerator } from '../src/commands';
+
+function key(
+  overrides: Partial<{
+    key: string;
+    ctrlKey: boolean;
+    metaKey: boolean;
+    altKey: boolean;
+    shiftKey: boolean;
+  }> = {},
+) {
+  return { key: 'o', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...overrides };
+}
+
+describe('命令注册表', () => {
+  it('本轮只有四个命令，id 唯一', () => {
+    expect(COMMANDS.map((command) => command.id)).toEqual([
+      COMMAND_ID.open,
+      COMMAND_ID.reload,
+      COMMAND_ID.selectSheet,
+      COMMAND_ID.nextSheet,
+    ]);
+    expect(new Set(COMMANDS.map((command) => command.id)).size).toBe(COMMANDS.length);
+  });
+
+  it('打开永远可用；重载要有 workbook；切表要有表', () => {
+    const idle = { hasWorkbook: false, sheetCount: 0, sheetIndex: -1 };
+    const ready = { hasWorkbook: true, sheetCount: 2, sheetIndex: 0 };
+    expect(commandById(COMMAND_ID.open).isEnabled(idle)).toBe(true);
+    expect(commandById(COMMAND_ID.reload).isEnabled(idle)).toBe(false);
+    expect(commandById(COMMAND_ID.reload).isEnabled(ready)).toBe(true);
+    expect(commandById(COMMAND_ID.selectSheet).isEnabled(idle)).toBe(false);
+    expect(commandById(COMMAND_ID.nextSheet).isEnabled({ ...ready, sheetCount: 1 })).toBe(false);
+  });
+});
+
+describe('matchesAccelerator', () => {
+  it('Ctrl/Cmd + O 命中打开', () => {
+    // 非 macOS 上 CmdOrCtrl 就是 Ctrl；测试跑在 Node 里，没有 Mac 的 navigator。
+    expect(matchesAccelerator('CmdOrCtrl+O', key({ ctrlKey: true }))).toBe(true);
+    expect(matchesAccelerator('CmdOrCtrl+O', key())).toBe(false);
+    expect(matchesAccelerator('CmdOrCtrl+O', key({ ctrlKey: true, shiftKey: true }))).toBe(false);
+  });
+
+  it('PageDown 这种键名按字面比，大小写不敏感', () => {
+    expect(matchesAccelerator('CmdOrCtrl+PageDown', key({ key: 'PageDown', ctrlKey: true }))).toBe(
+      true,
+    );
+    expect(matchesAccelerator('CmdOrCtrl+PageDown', key({ key: 'pagedown', ctrlKey: true }))).toBe(
+      true,
+    );
+    expect(matchesAccelerator('CmdOrCtrl+PageDown', key({ key: 'PageUp', ctrlKey: true }))).toBe(
+      false,
+    );
+  });
+
+  it('认不出的修饰键一律不命中（宁可漏按，不要误触）', () => {
+    expect(matchesAccelerator('Hyper+O', key({ key: 'o' }))).toBe(false);
+  });
+});

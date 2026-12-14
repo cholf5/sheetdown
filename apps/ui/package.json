@@ -1,0 +1,23 @@
+{
+  "name": "@sheetdown/ui",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "React + Univer 渲染层：网格投影、命令注册表、只读诊断面板。",
+  "license": "Apache-2.0",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@univerjs/core": "1.6.3",
+    "@univerjs/preset-sheets-core": "1.6.3",
+    "@univerjs/presets": "1.6.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@sheetdown/model": "*",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0"
+  }
+}
