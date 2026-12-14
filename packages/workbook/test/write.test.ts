@@ -145,6 +145,37 @@ describe('writeWorkbook：写出来能被读回', () => {
 });
 
 describe('writeWorkbook：不允许半成品', () => {
+  it('目标存在且为空 + 中途失败 → 目录还在，但里面一个文件不剩', async () => {
+    const base = memoryStorage();
+    await base.createDir('demo');
+    let writes = 0;
+    const failing: Storage = {
+      ...base,
+      async writeText(file, content) {
+        writes += 1;
+        if (writes === 3) throw new Error('模拟磁盘写失败');
+        return base.writeText(file, content);
+      },
+    };
+
+    await expect(
+      writeWorkbook(failing, 'demo', {
+        sheets: [
+          { name: 'A', rows: [[cell('x')]] },
+          { name: 'B', rows: [[cell('y')]] },
+        ],
+      }),
+    ).rejects.toThrow('模拟磁盘写失败');
+
+    const entries = await base.listDir('demo');
+    // 目录本身留着，里面没有这次写的文件（空 sheet 目录可以只剩目录）
+    expect(entries.every((entry) => entry.kind === 'directory')).toBe(true);
+    expect(await base.readText('demo/index.sd')).toBeNull();
+    expect(await base.readText('demo/A/data.tsv')).toBeNull();
+    // 也没有临时目录
+    expect((await base.listDir('')).map((entry) => entry.name)).toEqual(['demo']);
+  });
+
   it('中途某个文件写失败 → 目标不出现、临时目录也不留', async () => {
     const base = memoryStorage();
     let writes = 0;

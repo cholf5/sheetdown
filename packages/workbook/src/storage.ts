@@ -18,7 +18,14 @@ export interface Storage {
   createDir(path: string): Promise<void>;
   /** 同一文件系统内的 rename：写 workbook 时用“临时目录 → 目标目录”一次性提交 */
   rename(from: string, to: string): Promise<void>;
-  /** 递归删除；不存在不算错 */
+  /** 删除单个文件；不存在不算错 */
+  removeFile(path: string): Promise<void>;
+  /**
+   * 递归删除目录；不存在不算错。
+   *
+   * **只用于删自己刚创建的同级临时目录**（写入失败后的清理），不要拿它当通用清理：
+   * 删一个自己没写过的目录是不可逆的破坏。
+   */
   removeDir(path: string): Promise<void>;
 }
 

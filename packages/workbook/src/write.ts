@@ -1,11 +1,17 @@
 /**
  * 从 xlsx 新建一个 workbook 目录。
  *
- * 只服务"新建"：目标目录必须是空的（或不存在）。已存在且有内容 → 直接拒，不覆盖。
- * 过半成品不如没有：所有文件先写进同级临时目录，全部成功后再 rename 一次；失败清干净。
+ * 只服务"新建"：目标不存在，或存在且为空。已存在且有内容 → 直接拒，不覆盖。
+ *
+ * 两条写入路径，都保证"不删自己没写过的东西"：
+ * - 目标不存在：先写同级临时目录，全部成功再 rename 一次（原子）。
+ * - 目标存在且为空：**原地逐个写**，不 removeDir、不 rename。失败时按写入清单逆向删自己写的那批文件，
+ *   目录本身留着。
+ *
+ * "刚看过是空的，所以现在还是空的"不是可以依赖的假设：那中间有窗口，别的进程可能刚好往里放了东西。
  */
 
-import { saveIndex, saveMeta, serializeTsv } from '@sheetdown/codec';
+import { saveIndex, saveMeta, serializeFormulaTsv, serializeTsv } from '@sheetdown/codec';
 import type { WriteWorkbookInput, WriteWorkbookResult } from '@sheetdown/model';
 import { joinPath, type Storage } from './storage.js';
 
@@ -25,12 +31,7 @@ export class WriteWorkbookError extends Error {
 /** Windows 保留名：不分大小写，带扩展名也算（CON、con.txt）。 */
 const RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
-/**
- * sheet 名合法才写：含路径分隔符、控制字符、Windows 保留名、首尾空格或点的，直接拒。
- *
- * **不做转义、不改名**——改名是应用层策略，不是格式层的事。
- */
-/** 控制字符（不含制表/换行以外的可打印字符）：逐个码点判，不用正则。 */
+/** 控制字符：逐个码点判，不用正则。 */
 function hasControlCharacters(value: string): boolean {
   for (const character of value) {
     const code = character.codePointAt(0) ?? 0;
@@ -39,6 +40,11 @@ function hasControlCharacters(value: string): boolean {
   return false;
 }
 
+/**
+ * sheet 名合法才写：路径分隔符、控制字符、Windows 保留名、首尾空格或点的，直接拒。
+ *
+ * **不做转义、不改名**——改名是应用层策略，不是格式层的事。
+ */
 export function sheetNameProblem(name: string): string | null {
   if (name.length === 0) return 'sheet 名为空';
   if (name.includes('/') || name.includes('\\')) return 'sheet 名不能含路径分隔符';
@@ -50,17 +56,11 @@ export function sheetNameProblem(name: string): string | null {
 }
 
 function temporaryDir(dir: string): string {
-  const trimmed = dir.replace(/[\\/]+$/u, '');
   const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-  return `${trimmed}.sheetdown-tmp-${suffix}`;
+  return `${dir}.sheetdown-tmp-${suffix}`;
 }
 
-export async function writeWorkbook(
-  storage: Storage,
-  dir: string,
-  input: WriteWorkbookInput,
-): Promise<WriteWorkbookResult> {
-  // 1. 先把所有内容在内存里排好；名字不合法就一个字节也不写
+function buildFiles(input: WriteWorkbookInput): { path: string; content: string }[] {
   const files: { path: string; content: string }[] = [];
   const seen = new Set<string>();
 
@@ -84,10 +84,27 @@ export async function writeWorkbook(
     if (sheet.meta !== undefined) {
       files.push({ path: `${sheet.name}/meta.toml`, content: saveMeta(sheet.meta) });
     }
+    if (sheet.formulas !== undefined && sheet.formulas.length > 0) {
+      files.push({
+        path: `${sheet.name}/formula.tsv`,
+        content: serializeFormulaTsv(sheet.formulas),
+      });
+    }
   }
 
-  // 2. 目标目录：不存在 → 建；存在且非空 → 拒
+  return files;
+}
+
+export async function writeWorkbook(
+  storage: Storage,
+  dir: string,
+  input: WriteWorkbookInput,
+): Promise<WriteWorkbookResult> {
+  // 1. 内容先在内存里排好：名字不合法就一个字节也不写
+  const files = buildFiles(input);
   const trimmed = dir.replace(/[\\/]+$/u, '');
+
+  // 2. 目标状态：不存在 / 空 / 非空（非空直接拒）
   let exists = true;
   try {
     const entries = await storage.listDir(trimmed);
@@ -102,17 +119,34 @@ export async function writeWorkbook(
     exists = false;
   }
 
-  // 3. 同级临时目录 → 全部写完 → rename 一次性提交
-  const tmp = temporaryDir(trimmed);
-  try {
-    await storage.createDir(tmp);
-    for (const file of files) {
-      await storage.writeText(joinPath(tmp, ...file.path.split('/')), file.content);
+  // 3a. 不存在：临时目录 → 全部写完 → rename 一次性提交
+  if (!exists) {
+    const tmp = temporaryDir(trimmed);
+    try {
+      await storage.createDir(tmp);
+      for (const file of files) {
+        await storage.writeText(joinPath(tmp, ...file.path.split('/')), file.content);
+      }
+      await storage.rename(tmp, trimmed);
+    } catch (error) {
+      await storage.removeDir(tmp).catch(() => undefined);
+      throw error;
     }
-    if (exists) await storage.removeDir(trimmed); // 已确认为空
-    await storage.rename(tmp, trimmed);
+    return { written: files.map((file) => file.path) };
+  }
+
+  // 3b. 存在且为空：原地逐个写，失败只删自己写的那批文件（不递归删目录）
+  const writtenHere: string[] = [];
+  try {
+    for (const file of files) {
+      const target = joinPath(trimmed, ...file.path.split('/'));
+      await storage.writeText(target, file.content);
+      writtenHere.push(target);
+    }
   } catch (error) {
-    await storage.removeDir(tmp).catch(() => undefined);
+    for (const target of writtenHere.reverse()) {
+      await storage.removeFile(target).catch(() => undefined);
+    }
     throw error;
   }
 

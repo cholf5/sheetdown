@@ -77,6 +77,10 @@ export function memoryStorage(files: Record<string, string> = {}): Storage {
       addParents(to);
     },
 
+    async removeFile(file: string): Promise<void> {
+      fileMap.delete(file);
+    },
+
     async removeDir(path: string): Promise<void> {
       for (const file of [...fileMap.keys()]) {
         if (under(path, file)) fileMap.delete(file);

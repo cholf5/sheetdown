@@ -37,6 +37,10 @@ export function createFileSystemStorage(): Storage {
       await rename(from, to);
     },
 
+    async removeFile(file: string): Promise<void> {
+      await rm(file, { force: true });
+    },
+
     async removeDir(dir: string): Promise<void> {
       await rm(dir, { recursive: true, force: true });
     },
