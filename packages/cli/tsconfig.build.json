@@ -10,9 +10,6 @@
   "include": ["src"],
   "references": [
     {
-      "path": "../check/tsconfig.build.json"
-    },
-    {
       "path": "../model/tsconfig.build.json"
     },
     {

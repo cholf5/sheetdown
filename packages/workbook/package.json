@@ -19,8 +19,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@sheetdown/check": "*",
     "@sheetdown/codec": "*",
-    "@sheetdown/model": "*",
-    "@sheetdown/xlsx": "*"
+    "@sheetdown/model": "*"
   }
 }

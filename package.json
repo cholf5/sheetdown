@@ -19,7 +19,8 @@
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
     "test": "vitest run --passWithNoTests",
-    "verify": "npm run typecheck && npm run lint && npm test"
+    "check:deps": "node scripts/check-deps.mjs",
+    "verify": "npm run check:deps && npm run typecheck && npm run lint && npm test"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",

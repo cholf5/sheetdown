@@ -1,7 +1,9 @@
 /**
- * @sheetdown/check — 把一个 workbook 校验成 `sd check --json` 的形状。
+ * @sheetdown/check — 诊断原语。
  *
- * 这里不做读取（`@sheetdown/workbook` 负责），也不输出（CLI 负责）。
+ * 只依赖 `codec` 与 `model`：不认识 workbook 结构、不读文件。
+ * 上层（`@sheetdown/workbook`）负责把文件读出来，再调这里的纯函数。
  */
 
-export { checkWorkbook } from './check-workbook.js';
+export { buildReport } from './build-report.js';
+export { checkCanonical, type ManagedFileKind, managedFileKind } from './canonical.js';

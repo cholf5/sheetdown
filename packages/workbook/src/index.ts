@@ -4,6 +4,7 @@
  * 只读不写。Document 引擎（事务、SavePlan、冲突调和）还没开始。
  */
 
+export { checkWorkbook } from './check-workbook.js';
 export { createFileSystemStorage } from './filesystem.js';
 export { openWorkbook } from './open.js';
 export {

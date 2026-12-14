@@ -5,9 +5,8 @@
  * 任何校验规则都不允许写在这里。
  */
 import { statSync } from 'node:fs';
-import { checkWorkbook } from '@sheetdown/check';
 import type { CheckReport } from '@sheetdown/model';
-import { createFileSystemStorage } from '@sheetdown/workbook';
+import { checkWorkbook, createFileSystemStorage } from '@sheetdown/workbook';
 
 export const EXIT_OK = 0;
 export const EXIT_ERRORS = 1;

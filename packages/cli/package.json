@@ -22,7 +22,6 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@sheetdown/check": "*",
     "@sheetdown/model": "*",
     "@sheetdown/workbook": "*"
   }
