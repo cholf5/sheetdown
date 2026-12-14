@@ -1,6 +1,19 @@
 /**
- * @sheetdown/workbook — Document 引擎：快照、事务、SavePlan、外部改动调和。
+ * @sheetdown/workbook — 打开 workbook 的最小切片：发现 sheet、读 index.sd / data.tsv / meta.toml。
  *
- * 骨架阶段：只有包边界，没有实现。
+ * 只读不写。Document 引擎（事务、SavePlan、冲突调和）还没开始。
  */
-export {};
+
+export { createFileSystemStorage } from './filesystem.js';
+export { openWorkbook } from './open.js';
+export {
+  compareCodePoints,
+  compareSheetRefs,
+  DATA_FILE,
+  INDEX_FILE,
+  isCandidateDir,
+  listSheetDirs,
+  META_FILE,
+  type SheetRef,
+} from './sheets.js';
+export { joinPath, type Storage, type StorageEntry } from './storage.js';

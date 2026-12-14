@@ -1,0 +1,180 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { WorkbookIssue } from '@sheetdown/model';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createFileSystemStorage, openWorkbook } from '../src/index.js';
+
+let root: string;
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), 'sheetdown-'));
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+async function write(rel: string, content: string): Promise<void> {
+  const file = path.join(root, rel);
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, content, 'utf8');
+}
+
+const codes = (issues: readonly WorkbookIssue[]): string[] => issues.map((issue) => issue.code);
+const open = () => openWorkbook(createFileSystemStorage(), root);
+
+describe('正常 workbook', () => {
+  it('index.sd + 两个 sheet：没有诊断，按 order 排序，显示名取 meta.name', async () => {
+    await write('index.sd', 'version = 2\n');
+    await write('items/data.tsv', 'id\tname\n1\t哥布林\n2\t史莱姆\n');
+    await write('items/meta.toml', 'version = 2\nname = "道具表"\norder = 1\n');
+    await write('monsters/data.tsv', 'id\thp\n1\t50\n');
+
+    const { project, sheets, issues } = await open();
+
+    expect(issues).toEqual([]);
+    expect(project.index).toMatchObject({ exists: true, version: 2 });
+    expect(sheets.map((sheet) => sheet.dir)).toEqual(['items', 'monsters']);
+    expect(sheets[0]?.name).toBe('道具表');
+    expect(sheets[1]?.name).toBe('monsters');
+    expect(sheets[0]?.data).toHaveLength(3);
+    expect(sheets[0]?.meta?.order).toBe(1);
+    expect(sheets[1]?.meta).toBeNull();
+  });
+
+  it('空 index.sd 是合法的：缺省当 2，但不补写', async () => {
+    await write('index.sd', '');
+    await write('a/data.tsv', 'x\n');
+
+    const { project, issues } = await open();
+    expect(issues).toEqual([]);
+    expect(project.index).toMatchObject({ exists: true, version: null, raw: {} });
+  });
+
+  it('空目录不是错误，但会提醒没有 sheet', async () => {
+    await write('index.sd', 'version = 2\n');
+    const { sheets, issues } = await open();
+    expect(sheets).toEqual([]);
+    expect(codes(issues)).toEqual(['workbook/no-sheets']);
+    expect(issues[0]?.level).toBe('warn');
+  });
+});
+
+describe('index.sd 的问题', () => {
+  it('缺少 index.sd', async () => {
+    await write('a/data.tsv', 'x\n');
+    expect(codes((await open()).issues)).toEqual(['workbook/missing-index']);
+  });
+
+  it('旧版 X.sd 而没有 index.sd', async () => {
+    await write('game.sd', 'sheets = ["a"]\n');
+    await write('a/data.tsv', 'x\n');
+    const { issues } = await open();
+    expect(codes(issues)).toEqual(['workbook/legacy-sd-file']);
+    expect(issues[0]?.level).toBe('error');
+  });
+
+  it('非法 TOML：带行列，其他 sheet 照常读', async () => {
+    await write('index.sd', 'version = \n');
+    await write('a/data.tsv', 'x\n');
+
+    const { sheets, issues } = await open();
+    expect(codes(issues)).toEqual(['workbook/invalid-index']);
+    expect(issues[0]?.file).toBe('index.sd');
+    expect(issues[0]?.row).toBeGreaterThan(0);
+    expect(sheets.map((sheet) => sheet.dir)).toEqual(['a']);
+  });
+
+  it('v1 形状（sheets 数组）', async () => {
+    await write('index.sd', 'sheets = ["a"]\n');
+    await write('a/data.tsv', 'x\n');
+    expect(codes((await open()).issues)).toEqual(['workbook/v1-layout']);
+  });
+
+  it('file 字段（v2 没有路径语义）', async () => {
+    await write('index.sd', 'file = "a.sd"\n');
+    await write('a/data.tsv', 'x\n');
+    expect(codes((await open()).issues)).toEqual(['workbook/invalid-index']);
+  });
+
+  it('未知顶层键：warn，且能继续打开', async () => {
+    await write('index.sd', 'version = 2\nowner = "me"\n');
+    await write('a/data.tsv', 'x\n');
+    const { project, issues } = await open();
+    expect(codes(issues)).toEqual(['workbook/unknown-key']);
+    expect(project.index.raw).toMatchObject({ owner: 'me' });
+  });
+
+  it('高版本：warn，不阻断', async () => {
+    await write('index.sd', 'version = 9\n');
+    await write('a/data.tsv', 'x\n');
+    expect(codes((await open()).issues)).toEqual(['workbook/future-version']);
+  });
+});
+
+describe('sheet 的发现', () => {
+  it('点开头目录、没有 data.tsv 的目录都不算 sheet', async () => {
+    await write('index.sd', 'version = 2\n');
+    await write('.git/HEAD', 'ref\n');
+    await write('.trash/old/data.tsv', 'x\n');
+    await write('empty/readme.txt', 'x\n');
+    await write('ok/data.tsv', 'x\n');
+
+    const { sheets, issues } = await open();
+    expect(issues).toEqual([]);
+    expect(sheets.map((sheet) => sheet.dir)).toEqual(['ok']);
+  });
+
+  it('order 混合时：有 order 的升序在前，其余按码点', async () => {
+    await write('index.sd', 'version = 2\n');
+    for (const [dir, meta] of [
+      ['b', 'order = 2\n'],
+      ['a', 'order = 1\n'],
+      ['z', 'name = "z"\n'],
+      ['c', 'name = "c"\n'],
+    ] as const) {
+      await write(`${dir}/data.tsv`, 'x\n');
+      await write(`${dir}/meta.toml`, meta);
+    }
+
+    const { sheets } = await open();
+    expect(sheets.map((sheet) => sheet.dir)).toEqual(['a', 'b', 'c', 'z']);
+  });
+});
+
+describe('sheet 内部的问题不中断整轮读取', () => {
+  it('一个 meta.toml 坏了，另一个 sheet 照常读出来', async () => {
+    await write('index.sd', 'version = 2\n');
+    await write('a/data.tsv', 'x\n');
+    await write('a/meta.toml', 'order = "一"\n');
+    await write('b/data.tsv', 'y\n');
+
+    const { sheets, issues } = await open();
+    expect(codes(issues)).toEqual(['sheet/invalid-meta']);
+    expect(issues[0]).toMatchObject({ file: 'a/meta.toml', sheet: 'a', level: 'error' });
+    expect(sheets.map((sheet) => sheet.dir)).toEqual(['a', 'b']);
+    expect(sheets[0]?.meta).toBeNull();
+  });
+
+  it('data.tsv 的转义错误带 sheet 与文件路径', async () => {
+    await write('index.sd', 'version = 2\n');
+    await write('a/data.tsv', 'x\\q\n');
+
+    const { sheets, issues } = await open();
+    expect(codes(issues)).toEqual(['tsv/unknown-escape']);
+    expect(issues[0]).toMatchObject({ file: 'a/data.tsv', sheet: 'a', row: 1, column: 1 });
+    expect(sheets).toHaveLength(1);
+  });
+
+  it('空 meta.toml 不是问题，显示名回落到目录名', async () => {
+    await write('index.sd', 'version = 2\n');
+    await write('a/data.tsv', 'x\n');
+    await write('a/meta.toml', '');
+
+    const { sheets, issues } = await open();
+    expect(issues).toEqual([]);
+    expect(sheets[0]?.name).toBe('a');
+    expect(sheets[0]?.meta?.raw).toEqual({});
+  });
+});
