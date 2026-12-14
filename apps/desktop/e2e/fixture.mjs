@@ -172,6 +172,45 @@ export async function createStyleEditFixtureWorkbook() {
 }
 
 /**
+ * 拖拽（列宽 / 行高）e2e 的夹具：一张 `sizes` 表 + 两条宽度规则。
+ *
+ * A = 100px、B = 120px、第 2 行… 行高都是默认 26px（`toWorkbookData` 里定的），
+ * 所以 e2e 算出来的边界坐标是确定的：拖 B 的右边界 = 行头 46 + 100 + 120。
+ */
+const RESIZE_FIXTURE_CSS = `/* 拖拽夹具 */
+A { width: 100 }
+B { width: 120 }
+`;
+
+export async function createResizeFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-resize-e2e-'));
+  const dir = path.join(root, 'resize-book');
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'sizes',
+        rows: [row('a', 'b', 'c'), row('1', '2', '3'), row('4', '5', '6'), row('7', '8', '9')],
+      },
+    ],
+  });
+  await writeFile(path.join(dir, 'sizes', 'style.css'), RESIZE_FIXTURE_CSS, 'utf8');
+
+  return {
+    dir,
+    async style() {
+      return readFile(path.join(dir, 'sizes', 'style.css'), 'utf8');
+    },
+    async data() {
+      return readFile(path.join(dir, 'sizes', 'data.tsv'), 'utf8');
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
  * 隐藏 / 显示行列 e2e 的夹具：一张 `grid` 表 + 两条干净规则。
  *
  * `B { width: 120 }` 故意用宽容读的单字母写法：隐藏列写出去的是 `B:B { hidden }`，

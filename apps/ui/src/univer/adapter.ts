@@ -18,6 +18,7 @@
 
 import {
   BooleanNumber,
+  CommandType,
   HorizontalAlign,
   ICommandService,
   type IStyleData,
@@ -40,13 +41,28 @@ import type { ResolvedCellStyle, Transaction } from '@sheetdown/model';
 import { selectorForColumns, selectorForRows } from '@sheetdown/model';
 import { fromGrid, type GridEdit } from '../grid-edit';
 import type { Grid } from '../grid-projection';
+import type { ResizeAxis, ResizeRequest } from '../grid-resize';
 import type { StyleSelection } from '../grid-style';
 
 const SHEET_ID = 'sheetdown-sheet';
 /** 直接执行 Univer 的 mutation（不进 undo 栈）——样式同步只替代“投影”，不把样式塞进值撤销。 */
 const SET_RANGE_VALUES_MUTATION = 'sheet.mutation.set-range-values';
-const SET_ROW_DATA_MUTATION = 'sheet.mutation.set-row-data';
-const SET_COL_DATA_MUTATION = 'sheet.mutation.set-col-data';
+/**
+ * 宽高 / 隐藏用引擎自己的 mutation，**不能用** `set-row-data` / `set-col-data`。
+ *
+ * 判据在 `COMMAND_LISTENER_SKELETON_CHANGE`（骨架重算）与 `COMMAND_LISTENER_VALUE_CHANGE`
+ * （只重画值）两张表里：`set-*-data` 属于后者，骨架是脏的却不会重算——列宽在画布上不生效，
+ * 连引擎的拉伸手柄都停在旧位置（下一笔拖拽抓不到）。宽高的数字与隐藏都在前一张表里。
+ */
+const SET_ROW_HEIGHT_MUTATION = 'sheet.mutation.set-worksheet-row-height';
+const SET_COL_WIDTH_MUTATION = 'sheet.mutation.set-worksheet-col-width';
+const SET_ROW_HIDDEN_MUTATION = 'sheet.mutation.set-row-hidden';
+const SET_ROW_VISIBLE_MUTATION = 'sheet.mutation.set-row-visible';
+const SET_COL_HIDDEN_MUTATION = 'sheet.mutation.set-col-hidden';
+const SET_COL_VISIBLE_MUTATION = 'sheet.mutation.set-col-visible';
+/** 默认列宽 / 行高（像素）。建表与“回到默认”共用，只写一处。 */
+const DEFAULT_COLUMN_WIDTH = 96;
+const DEFAULT_ROW_HEIGHT = 26;
 
 /**
  * Univer 自带的隐藏 / 显示行列命令：**一律关掉**。
@@ -66,8 +82,23 @@ const NATIVE_VISIBILITY_COMMANDS = [
   'sheet.command.hide-col-confirm',
 ] as const;
 
+/**
+ * 引擎的拖拽落点命令：**接管掉**，它们撑到真实宽度/高度就完事了，而宽度 / 高度是 `style.css` 的事。
+ *
+ * 拖拽本身（手柄、幽灵线、Esc 前的预览）仍然由引擎画——它在 pointerup 时只丢出**一条**命令：
+ * `DeltaColumnWidthCommand{deltaX, anchorCol}` / `DeltaRowHeightCommand{deltaY, anchorRow}`。
+ * 接管这两条之后：拖拽期间 0 事务（引擎也没机会自己改一遍），松手才有我们那一笔 `style.set`。
+ */
+const RESIZE_COMMANDS = {
+  columns: 'sheet.command.delta-column-width',
+  rows: 'sheet.command.delta-row-height',
+} as const;
+
 /** 一次动作折成事务之后交给上层的回调；返回 `false` = 主进程拒了，适配器负责把网格退回原值。 */
 export type EditHandler = (transaction: Transaction) => boolean | Promise<boolean>;
+
+/** 松手那次拖拽：折成事务的活在上层（`grid-resize.ts` 是纯函数）。 */
+export type ResizeHandler = (request: ResizeRequest) => void;
 
 /** e2e 用的探针：读值、定位光标（定位不动数据）。 */
 export interface SheetdownProbe {
@@ -110,6 +141,23 @@ export interface SheetdownProbe {
   hasNativeVisibilityCommands(): boolean;
   /** 到目前为止向主进程交过多少笔事务（e2e 靠它断言“一次动作 = 一笔”） */
   transactions(): number;
+  /** 到目前为止交给主进程的事务笔数（含样式 / 隐藏 / 宽高，不只是值编辑） */
+  applies(): number;
+  /**
+   * 某列**右边界**的页面坐标（列头里那个拉伸手柄的圆心）。
+   *
+   * e2e 拖拽需要它：手柄挂在 canvas 上，除了算坐标没有别的口子。
+   */
+  columnBoundary(columnIndex: number): { x: number; y: number } | null;
+  /** 某行**下边界**的页面坐标（行头里那个拉伸手柄的圆心） */
+  rowBoundary(rowIndex: number): { x: number; y: number } | null;
+  /**
+   * 网格是否**真的画出来了**（容器里有尺寸不为 0 的 canvas）。
+   *
+   * 模型先就绲：快照一到 `cell` / `columnWidth` 就能读，但渲染引擎要再过一会才挂 canvas。
+   * 拖拽类 e2e 必须等这一条，否则指针打在一个还没挂上的 canvas 上。
+   */
+  rendered(): boolean;
 }
 
 export interface SheetdownSelection extends StyleSelection {
@@ -135,6 +183,18 @@ export interface GridAdapter {
   selectRows(from: number, count: number): boolean;
   /** 注册"一次动作 → 一笔事务"的回调；重复注册替换旧的 */
   onEdit(handler: EditHandler): void;
+  /**
+   * 松手那次拖拽（列宽 / 行高）。适配器已经把引擎的两条 resize 命令接管掉，
+   * 这里拿到的是**语义**（哪一行 / 列、从多少到多少），不产生任何事务。
+   */
+  onResize(handler: ResizeHandler): void;
+  /**
+   * 下一笔宽度 / 高度变化**丢掉**（Esc）。只标一个旗，由下一次 pointerdown 清掉，
+   * 所以“按了 Esc 但没在拖”不会误伤下一笔。
+   */
+  cancelPendingResize(): void;
+  /** 记一笔“交给主进程的事务”（e2e 靠它断言拖拽期间 0 笔、松手 1 笔） */
+  noteApply(): void;
   /** 公式编辑这轮不做：用户敲进来的 `=…` 不进事务，只用这句话告诉他为什么 */
   onNotice(listener: (message: string) => void): void;
   dispose(): void;
@@ -288,8 +348,8 @@ function toWorkbookData(grid: Grid, index: number): Partial<IWorkbookData> {
           startColumn: grid.freeze.columns,
           startRow: grid.freeze.rows,
         },
-        defaultColumnWidth: 96,
-        defaultRowHeight: 26,
+        defaultColumnWidth: DEFAULT_COLUMN_WIDTH,
+        defaultRowHeight: DEFAULT_ROW_HEIGHT,
       },
     },
   };
@@ -375,11 +435,19 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   let baseline: string[][] = [];
   let counter = 0;
   let transactionCount = 0;
+  let applyCount = 0;
   let muted = false;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   let handler: EditHandler | null = null;
+  let resizeHandler: ResizeHandler | null = null;
+  /** Esc 过：下一笔宽度 / 高度变化丢掉；每个 pointerdown 清一次 */
+  let cancelledResize = false;
   let notice: ((message: string) => void) | null = null;
   const listeners: (() => void)[] = [];
+  const onPointerDown = (): void => {
+    cancelledResize = false;
+  };
+  window.addEventListener('pointerdown', onPointerDown, { capture: true });
 
   const probe: SheetdownProbe = {
     cell(a1) {
@@ -440,6 +508,16 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     selectRows: (from, count) => selectLines('rows', from, count),
     workbookId: () => univerAPI.getActiveWorkbook()?.getId() ?? null,
     selection: () => activeSelectionInfo(),
+    applies: () => applyCount,
+    columnBoundary: (columnIndex) => boundaryOf('columns', columnIndex),
+    rowBoundary: (rowIndex) => boundaryOf('rows', rowIndex),
+    rendered() {
+      // 引擎会在容器里放好几块 canvas（含一块 0×0 的离屏池）；真正画表的那块有尺寸。
+      return [...container.querySelectorAll('canvas')].some((canvas) => {
+        const rect = canvas.getBoundingClientRect();
+        return canvas.width > 0 && rect.width > 0 && rect.height > 0;
+      });
+    },
     hasNativeVisibilityCommands() {
       const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
       if (fWorksheet === undefined) return false;
@@ -515,8 +593,113 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     for (const id of NATIVE_VISIBILITY_COMMANDS) commands.unregisterCommand(id);
   }
 
-  type RowMutation = { h?: number | undefined; hd?: BooleanNumber | undefined };
-  type ColumnMutation = { w?: number | undefined; hd?: BooleanNumber | undefined };
+  /**
+   * 接管引擎的两条 resize 落点命令：`DeltaColumnWidthCommand` / `DeltaRowHeightCommand`。
+   *
+   * 引擎的拖拽只有两件事碰模型：拖拽中画一根幽灵线（不碰模型），pointerup 时执行**一条**
+   * delta 命令（`{deltaX, anchorCol}` / `{deltaY, anchorRow}`）。把这两条命令换成"只记一下"的
+   * 自己的实现，拖拽就永远不产生第二笔写入：宽度/高度最终只由我们的 `style.set` 决定。
+   * 重复调用幂等（先注销再注册）。
+   */
+  function takeOverResizeCommands(): void {
+    const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (fWorksheet === undefined) return;
+    const commands = fWorksheet.getInject().get(ICommandService);
+    for (const [axis, id] of Object.entries(RESIZE_COMMANDS) as [ResizeAxis, string][]) {
+      commands.unregisterCommand(id);
+      commands.registerCommand({
+        id,
+        type: CommandType.COMMAND,
+        handler: (_accessor, params?: unknown) => handleResize(axis, params),
+      });
+    }
+  }
+
+  /** 引擎松手了：算出"从多少到多少"，交给上层折成一笔；事务在这里一笔都不产生。 */
+  function handleResize(axis: ResizeAxis, params: unknown): boolean {
+    if (cancelledResize) {
+      cancelledResize = false;
+      notice?.('这次拖拽已取消，宽度没有变化。');
+      return true;
+    }
+    const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (fWorksheet === undefined) return false;
+    const looked = (params ?? {}) as {
+      readonly deltaX?: unknown;
+      readonly deltaY?: unknown;
+      readonly anchorCol?: unknown;
+      readonly anchorRow?: unknown;
+    };
+    const index = axis === 'columns' ? looked.anchorCol : looked.anchorRow;
+    const delta = axis === 'columns' ? looked.deltaX : looked.deltaY;
+    if (typeof index !== 'number' || typeof delta !== 'number') return false;
+    const from =
+      axis === 'columns' ? fWorksheet.getColumnWidth(index) : fWorksheet.getRowHeight(index);
+    resizeHandler?.({ axis, index, from, to: from + delta });
+    return true;
+  }
+
+  /**
+   * 某行 / 某列边界的页面坐标——e2e 要用真实指针去抓那个拉伸手柄。
+   *
+   * 算的是引擎自己的布局：行的 `getOffsetByRow` 与列一样把行头 / 列头算进偏移，
+   * 所以 `边界 = 容器原点 + 表头尺寸 + 前面各行/列的尺寸`。
+   */
+  function boundaryOf(kind: ResizeAxis, index: number): { x: number; y: number } | null {
+    const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (fWorksheet === undefined) return null;
+    const worksheet = fWorksheet.getSheet();
+    const config = worksheet.getConfig();
+    // 与引擎一致：行头宽度至少放得下行号（`_dynamicallyUpdateRowHeaderWidth`）。
+    const rowHeaderWidth = Math.max(
+      config.rowHeader.width,
+      `${worksheet.getRowCount()}`.length * 8,
+    );
+    const columnHeaderHeight = config.columnHeader.height;
+    const rect = container.getBoundingClientRect();
+    if (kind === 'columns') {
+      let offset = rowHeaderWidth;
+      // 右边界：把这一列自己也算进去（拖的是它的右边）。
+      for (let column = 0; column <= index; column += 1) offset += worksheet.getColumnWidth(column);
+      return { x: rect.left + offset, y: rect.top + columnHeaderHeight / 2 };
+    }
+    let offset = columnHeaderHeight;
+    for (let row = 0; row <= index; row += 1) offset += worksheet.getRowHeight(row);
+    return { x: rect.left + rowHeaderWidth / 2, y: rect.top + offset };
+  }
+
+  /** 一条行 / 列区间的 mutation 参数（宽高与隐藏都只认一个轴）。 */
+  type LineRangeParam = {
+    readonly startRow: number;
+    readonly endRow: number;
+    readonly startColumn: number;
+    readonly endColumn: number;
+  };
+
+  const rowRange = (row: number): LineRangeParam => ({
+    startRow: row,
+    endRow: row,
+    startColumn: 0,
+    endColumn: 0,
+  });
+
+  const columnRange = (column: number): LineRangeParam => ({
+    startRow: 0,
+    endRow: 0,
+    startColumn: column,
+    endColumn: column,
+  });
+
+  /** 把同一目标值的行 / 列归成一条 mutation，值不同的分开写。 */
+  function groupBy(targets: readonly { readonly index: number; readonly size: number }[]) {
+    const groups = new Map<number, number[]>();
+    for (const { index, size } of targets) {
+      const list = groups.get(size) ?? [];
+      list.push(index);
+      groups.set(size, list);
+    }
+    return groups;
+  }
 
   /** 把样式 / 行高隐藏 / 列宽隐藏的差异就地推给 Univer（不 dispose、不重建）。 */
   function syncPresentation(previous: Grid, next: Grid): void {
@@ -540,7 +723,10 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       executeMutation(SET_RANGE_VALUES_MUTATION, { cellValue, isOverrideStyle: true });
     }
 
-    const rowData: Record<number, RowMutation | null> = {};
+    // 行高：变化的行按目标值分组；回到默认高度就写默认值（删除覆盖不会重算骨架）。
+    const rowSizes: { index: number; size: number }[] = [];
+    const hideRows: number[] = [];
+    const showRows: number[] = [];
     const rowCount = Math.max(
       previous.rowHeights.length,
       next.rowHeights.length,
@@ -550,22 +736,29 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     for (let row = 0; row < rowCount; row += 1) {
       const oldHeight = previous.rowHeights[row] ?? null;
       const newHeight = next.rowHeights[row] ?? null;
+      if (oldHeight !== newHeight)
+        rowSizes.push({ index: row, size: newHeight ?? DEFAULT_ROW_HEIGHT });
       const oldHidden = previous.hiddenRows[row] ?? false;
       const newHidden = next.hiddenRows[row] ?? false;
-      if (oldHeight === newHeight && oldHidden === newHidden) continue;
-      rowData[row] =
-        newHeight === null && !newHidden
-          ? null
-          : {
-              h: newHeight === null ? undefined : newHeight,
-              hd: newHidden ? BooleanNumber.TRUE : undefined,
-            };
+      if (oldHidden !== newHidden) (newHidden ? hideRows : showRows).push(row);
     }
-    if (Object.keys(rowData).length > 0) {
-      executeMutation(SET_ROW_DATA_MUTATION, { rowData });
+    for (const [height, rows] of groupBy(rowSizes)) {
+      executeMutation(SET_ROW_HEIGHT_MUTATION, {
+        rowHeight: height,
+        ranges: rows.map(rowRange),
+      });
+    }
+    if (hideRows.length > 0) {
+      executeMutation(SET_ROW_HIDDEN_MUTATION, { ranges: hideRows.map(rowRange) });
+    }
+    if (showRows.length > 0) {
+      executeMutation(SET_ROW_VISIBLE_MUTATION, { ranges: showRows.map(rowRange) });
     }
 
-    const columnData: Record<number, ColumnMutation | null> = {};
+    // 列宽：同一条口径。
+    const columnSizes: { index: number; size: number }[] = [];
+    const hideColumns: number[] = [];
+    const showColumns: number[] = [];
     const columnCount = Math.max(
       previous.columnWidths.length,
       next.columnWidths.length,
@@ -575,19 +768,24 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     for (let col = 0; col < columnCount; col += 1) {
       const oldWidth = previous.columnWidths[col] ?? null;
       const newWidth = next.columnWidths[col] ?? null;
+      if (oldWidth !== newWidth) {
+        columnSizes.push({ index: col, size: newWidth ?? DEFAULT_COLUMN_WIDTH });
+      }
       const oldHidden = previous.hiddenColumns[col] ?? false;
       const newHidden = next.hiddenColumns[col] ?? false;
-      if (oldWidth === newWidth && oldHidden === newHidden) continue;
-      columnData[col] =
-        newWidth === null && !newHidden
-          ? null
-          : {
-              w: newWidth === null ? undefined : newWidth,
-              hd: newHidden ? BooleanNumber.TRUE : undefined,
-            };
+      if (oldHidden !== newHidden) (newHidden ? hideColumns : showColumns).push(col);
     }
-    if (Object.keys(columnData).length > 0) {
-      executeMutation(SET_COL_DATA_MUTATION, { columnData });
+    for (const [width, columns] of groupBy(columnSizes)) {
+      executeMutation(SET_COL_WIDTH_MUTATION, {
+        colWidth: width,
+        ranges: columns.map(columnRange),
+      });
+    }
+    if (hideColumns.length > 0) {
+      executeMutation(SET_COL_HIDDEN_MUTATION, { ranges: hideColumns.map(columnRange) });
+    }
+    if (showColumns.length > 0) {
+      executeMutation(SET_COL_VISIBLE_MUTATION, { ranges: showColumns.map(columnRange) });
     }
   }
 
@@ -690,12 +888,22 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     onEdit(next: EditHandler): void {
       handler = next;
     },
+    onResize(next: ResizeHandler): void {
+      resizeHandler = next;
+    },
+    cancelPendingResize(): void {
+      cancelledResize = true;
+    },
+    noteApply(): void {
+      applyCount += 1;
+    },
     onNotice(listener: (message: string) => void): void {
       notice = listener;
     },
     dispose(): void {
       if (flushTimer !== null) clearTimeout(flushTimer);
       flushTimer = null;
+      window.removeEventListener('pointerdown', onPointerDown, { capture: true });
       for (const dispose of listeners.splice(0)) dispose();
       univerAPI.getActiveWorkbook()?.dispose();
       shown = null;
@@ -721,6 +929,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     const workbook = univerAPI.createWorkbook(toWorkbookData(grid, ++counter));
     workbook.setEditable(true);
     disableNativeVisibilityCommands();
+    takeOverResizeCommands();
     shown = grid;
     shownKey = key;
     baseline = sized(matrixOf(grid), Math.max(grid.rowCount, 1), Math.max(grid.columnCount, 1));

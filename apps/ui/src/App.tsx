@@ -1,4 +1,4 @@
-import { colName, MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT } from '@sheetdown/model';
+import { colName, MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT, type Transaction } from '@sheetdown/model';
 import { type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   COMMAND_ID,
@@ -16,6 +16,7 @@ import type {
 } from '../../desktop/src/shared/ipc';
 import { CommandRegistry } from './commands';
 import { type Grid, sheetTitle, toGrid } from './grid-projection';
+import { type ResizeRequest, resizeTransactionForCommand } from './grid-resize';
 import { type SelectionKind, type StyleCommand, styleTransactionForCommand } from './grid-style';
 import {
   type HiddenSpan,
@@ -199,6 +200,15 @@ export function App(): JSX.Element {
     setImportError(null);
   }, []);
 
+  /**
+   * 所有“交给主进程的事务”都走这一处：计数器只有一个，e2e 用它断言“一次拖拽 = 一笔”。
+   * 事务的**内容**按端分开构造（值 / 样式 / 隐藏 / 宽高），这里的职责只是发出去与记账。
+   */
+  const applyTransaction = useCallback(async (transaction: Transaction): Promise<ApplyOutcome> => {
+    adapterRef.current?.noteApply();
+    return window.sheetdown.apply(transaction);
+  }, []);
+
   /** 目录名由用户确认后才写盘；目标是新窗口，所以这里只报结果、不换当前快照。 */
   const submitImport = useCallback(async (): Promise<void> => {
     if (importRequest === null) return;
@@ -252,10 +262,10 @@ export function App(): JSX.Element {
         setStatus(result.message);
         return;
       }
-      const outcome = await window.sheetdown.apply(result.transaction);
+      const outcome = await applyTransaction(result.transaction);
       if (reportApply(outcome)) setStatus(`已更新 ${result.selector} 的样式`);
     },
-    [reportApply],
+    [applyTransaction, reportApply],
   );
 
   /**
@@ -280,10 +290,31 @@ export function App(): JSX.Element {
         setStatus(result.message);
         return;
       }
-      const outcome = await window.sheetdown.apply(result.transaction);
+      const outcome = await applyTransaction(result.transaction);
       if (reportApply(outcome)) setStatus(result.message);
     },
-    [reportApply],
+    [applyTransaction, reportApply],
+  );
+
+  /**
+   * 拖拽松手：把“起始 → 最终”折成**一笔** `style.set`。
+   *
+   * 拖拽期间一笔都不发（钳位、取整、无变化判定都在这里与 `grid-resize.ts`）；
+   * 列宽低于下限时钳到 12px 并说一句话，绝不写出一个存不进的值再让 `sd check` 报错。
+   */
+  const runResize = useCallback(
+    async (request: ResizeRequest): Promise<void> => {
+      const sheet = stateRef.current.activeSheet;
+      if (sheet === null) return;
+      const result = resizeTransactionForCommand({ sheet, request });
+      if (!result.ok || !result.changed) {
+        setStatus(result.message);
+        return;
+      }
+      const outcome = await applyTransaction(result.transaction);
+      if (reportApply(outcome)) setStatus(result.message);
+    },
+    [applyTransaction, reportApply],
   );
 
   /**
@@ -402,6 +433,9 @@ export function App(): JSX.Element {
     // Ctrl+S 在某些编辑器里是保存），落在冒泡阶段就已经被它先吃掉了。应用级命令优先，
     // 命中就 stopPropagation，让网格看不到这个按键。
     const onKeyDown = (event: KeyboardEvent): void => {
+      // Esc 在拖拽中 = “这次不算”：宽度 / 高度回到起始值，不发事务。
+      // 不进命令表：它还有“取消编辑”等引擎语义，这里只标一旗，不吞键。
+      if (event.key === 'Escape') adapterRef.current?.cancelPendingResize();
       const id = registry.matchShortcut(event);
       if (id !== null) {
         event.preventDefault();
@@ -444,14 +478,18 @@ export function App(): JSX.Element {
     if (container === null) return;
     const adapter = createGridAdapter(container);
     // 一次用户动作 → 一笔事务：事务由适配器折好，这里只负责交给主进程。
-    adapter.onEdit(async (transaction) => reportApply(await window.sheetdown.apply(transaction)));
+    adapter.onEdit(async (transaction) => reportApply(await applyTransaction(transaction)));
+    // 拖拽松手才交上来一次：折成一笔、钳到下限、无变化不发。
+    adapter.onResize((request) => {
+      void runResize(request);
+    });
     adapter.onNotice((text) => setStatus(text));
     adapterRef.current = adapter;
     return () => {
       adapter.dispose();
       adapterRef.current = null;
     };
-  }, [hasWorkbook, reportApply]);
+  }, [hasWorkbook, reportApply, applyTransaction, runResize]);
 
   const grid = useMemo(
     () => (snapshot !== null && activeSheet !== null ? toGrid(snapshot, activeSheet) : null),
