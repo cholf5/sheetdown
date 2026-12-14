@@ -7,13 +7,20 @@
 export { createFileSystemStorage } from './filesystem.js';
 export { openWorkbook } from './open.js';
 export {
-  compareCodePoints,
+  collectSheetDirs,
+  compareCodeUnits,
   compareSheetRefs,
   DATA_FILE,
   INDEX_FILE,
-  isCandidateDir,
+  isSheetCandidate,
   listSheetDirs,
   META_FILE,
   type SheetRef,
 } from './sheets.js';
-export { joinPath, type Storage, type StorageEntry } from './storage.js';
+export {
+  baseName,
+  joinPath,
+  parentPath,
+  type Storage,
+  type StorageEntry,
+} from './storage.js';

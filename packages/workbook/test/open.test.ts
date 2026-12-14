@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createFileSystemStorage, openWorkbook } from '../src/index.js';
 
 let root: string;
+/** workbook 目录之外的临时文件（v1 判定要看同级），用例结束后一起删掉。 */
+const external: string[] = [];
 
 beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), 'sheetdown-'));
@@ -13,12 +15,21 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
+  for (const file of external.splice(0)) await rm(file, { force: true });
 });
 
 async function write(rel: string, content: string): Promise<void> {
   const file = path.join(root, rel);
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, content, 'utf8');
+}
+
+/** 在 workbook 目录的同级造一个文件（v1 的 `X.sd` 就在这里，不在目录里面）。 */
+async function writeSibling(suffix: string, content: string): Promise<string> {
+  const file = path.join(path.dirname(root), `${path.basename(root)}${suffix}`);
+  await writeFile(file, content, 'utf8');
+  external.push(file);
+  return file;
 }
 
 const codes = (issues: readonly WorkbookIssue[]): string[] => issues.map((issue) => issue.code);
@@ -67,12 +78,11 @@ describe('index.sd 的问题', () => {
     expect(codes((await open()).issues)).toEqual(['workbook/missing-index']);
   });
 
-  it('旧版 X.sd 而没有 index.sd', async () => {
+  it('目录内部的 *.sd 只是普通文件，不参与判定', async () => {
     await write('game.sd', 'sheets = ["a"]\n');
+    await write('index.sd', 'version = 2\n');
     await write('a/data.tsv', 'x\n');
-    const { issues } = await open();
-    expect(codes(issues)).toEqual(['workbook/legacy-sd-file']);
-    expect(issues[0]?.level).toBe('error');
+    expect((await open()).issues).toEqual([]);
   });
 
   it('非法 TOML：带行列，其他 sheet 照常读', async () => {
@@ -110,6 +120,36 @@ describe('index.sd 的问题', () => {
     await write('index.sd', 'version = 9\n');
     await write('a/data.tsv', 'x\n');
     expect(codes((await open()).issues)).toEqual(['workbook/future-version']);
+  });
+});
+
+describe('v1 布局', () => {
+  it('目标是 .sd 文件：v1-layout', async () => {
+    const file = await writeSibling('.sd', 'sheets = ["a"]\n');
+    const { issues, sheets } = await openWorkbook(createFileSystemStorage(), file);
+    expect(codes(issues)).toEqual(['workbook/v1-layout']);
+    expect(issues[0]?.level).toBe('error');
+    expect(sheets).toEqual([]);
+  });
+
+  it('缺 index.sd 但同级有 X.sd：只报一条 v1-layout 就返回', async () => {
+    await writeSibling('.sd', 'sheets = ["a"]\n');
+    await write('a/data.tsv', 'x\n');
+
+    const { issues, sheets } = await open();
+    expect(codes(issues)).toEqual(['workbook/v1-layout']);
+    expect(sheets).toEqual([]);
+  });
+
+  it('合法 index.sd + 同级残留 X.sd：legacy-sd-file 是 warn，照常打开', async () => {
+    await writeSibling('.sd', 'sheets = ["a"]\n');
+    await write('index.sd', 'version = 2\n');
+    await write('a/data.tsv', 'x\n');
+
+    const { sheets, issues } = await open();
+    expect(codes(issues)).toEqual(['workbook/legacy-sd-file']);
+    expect(issues[0]?.level).toBe('warn');
+    expect(sheets.map((sheet) => sheet.dir)).toEqual(['a']);
   });
 });
 

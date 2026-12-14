@@ -9,12 +9,14 @@ export interface StorageEntry {
 }
 
 export interface Storage {
-  /** 列一层目录；路径不存在时按错误抛出（由调用方保证根目录存在）。 */
+  /** 列一层目录；路径不存在时抛出（调用方负责处理根目录不存在的情况）。 */
   listDir(path: string): Promise<readonly StorageEntry[]>;
   /** 读文本；文件不存在返回 `null`，不抛异常。 */
   readText(path: string): Promise<string | null>;
   writeText(path: string, content: string): Promise<void>;
 }
+
+const TRAILING_SEPARATORS = /[\\/]+$/u;
 
 /** 拼路径：统一用 `/`，Windows 的文件 API 也吃这个分隔符。 */
 export function joinPath(base: string, ...parts: readonly string[]): string {
@@ -26,4 +28,20 @@ export function joinPath(base: string, ...parts: readonly string[]): string {
     else out += `/${part}`;
   }
   return out;
+}
+
+/** 取路径最后一段（`C:/a/b/` → `b`）；`/` 与 `\\` 都算分隔符。 */
+export function baseName(path: string): string {
+  const trimmed = path.replace(TRAILING_SEPARATORS, '');
+  const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  return cut === -1 ? trimmed : trimmed.slice(cut + 1);
+}
+
+/** 取父目录（`C:/a/b` → `C:/a`）；单段相对路径返回 `.`。 */
+export function parentPath(path: string): string {
+  const trimmed = path.replace(TRAILING_SEPARATORS, '');
+  const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  if (cut === -1) return '.';
+  if (cut === 0) return trimmed.slice(0, 1);
+  return trimmed.slice(0, cut);
 }

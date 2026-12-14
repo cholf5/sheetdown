@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareCodePoints, compareSheetRefs, listSheetDirs } from '../src/index.js';
+import { compareCodeUnits, compareSheetRefs, listSheetDirs } from '../src/index.js';
 import { memoryStorage } from './helpers.js';
 
 describe('listSheetDirs', () => {
@@ -43,9 +43,9 @@ describe('排序', () => {
     expect(refs.sort(compareSheetRefs).map((r) => r.dir)).toEqual(['a', 'b', 'z']);
   });
 
-  it('同值或都无 order 时按目录名码点比较，不靠 localeCompare', () => {
-    // 码点：'Z' = 0x5A < 'a' = 0x61，localeCompare 会给出相反的“语言顺序”
-    expect(compareCodePoints('Z', 'a')).toBe(-1);
+  it('同值或都无 order 时按 UTF-16 码元序比较，不用 localeCompare', () => {
+    // 码元：'Z' = 0x5A < 'a' = 0x61，localeCompare 会给出相反的“语言顺序”
+    expect(compareCodeUnits('Z', 'a')).toBe(-1);
     const refs = [
       { dir: 'a', order: null },
       { dir: 'Z', order: null },

@@ -2,8 +2,9 @@
  * sheet 目录的发现与排序。
  *
  * 判定是结构性的：直接子目录、名字不以 `.` 开头、且目录里有 `data.tsv`。
+ * `listSheetDirs` 与 `openWorkbook` 都走 `collectSheetDirs`，不要各写一份。
  */
-import { joinPath, type Storage } from './storage.js';
+import { joinPath, type Storage, type StorageEntry } from './storage.js';
 
 export const DATA_FILE = 'data.tsv';
 export const META_FILE = 'meta.toml';
@@ -14,8 +15,11 @@ export interface SheetRef {
   readonly order: number | null;
 }
 
-/** 按 UTF-16 码元比较，不用 `localeCompare`（不依赖 ICU / 语言环境）。 */
-export function compareCodePoints(a: string, b: string): number {
+/**
+ * 排序用 UTF-16 码元序：跨平台、跨 ICU 版本确定，不用 `localeCompare`。
+ * 与 v2 的存量实现一致——理论上的正确不如升级后侧边栏顺序不变。
+ */
+export function compareCodeUnits(a: string, b: string): number {
   if (a < b) return -1;
   if (a > b) return 1;
   return 0;
@@ -23,29 +27,42 @@ export function compareCodePoints(a: string, b: string): number {
 
 /**
  * 显示顺序：有 order 的按升序在前；没有 order 的排在所有带 order 的之后；
- * 同值（或都没有 order）按目录名码点比较。
+ * 同值（或都没有 order）按目录名码元序比较。
  */
 export function compareSheetRefs(a: SheetRef, b: SheetRef): number {
-  if (a.order === null && b.order === null) return compareCodePoints(a.dir, b.dir);
+  if (a.order === null && b.order === null) return compareCodeUnits(a.dir, b.dir);
   if (a.order === null) return 1;
   if (b.order === null) return -1;
   if (a.order !== b.order) return a.order - b.order;
-  return compareCodePoints(a.dir, b.dir);
+  return compareCodeUnits(a.dir, b.dir);
 }
 
-/** workbook 的直接子目录里，以 `.` 开头的不参与。 */
-export function isCandidateDir(name: string): boolean {
-  return !name.startsWith('.');
+/** 目录项是否值得检查成 sheet：只有非点开头的目录。 */
+export function isSheetCandidate(entry: StorageEntry): boolean {
+  return entry.kind === 'directory' && !entry.name.startsWith('.');
 }
 
-/** 列出 sheet 目录名（未排序；排序见 `compareSheetRefs`）。 */
-export async function listSheetDirs(storage: Storage, dir: string): Promise<string[]> {
-  const entries = await storage.listDir(dir);
+/**
+ * 收集 sheet 目录名（未排序）。
+ *
+ * `entries` 可以传入已列好的目录项，避免同一个目录列两遍。
+ */
+export async function collectSheetDirs(
+  storage: Storage,
+  dir: string,
+  entries?: readonly StorageEntry[],
+): Promise<string[]> {
+  const listing = entries ?? (await storage.listDir(dir));
   const result: string[] = [];
-  for (const entry of entries) {
-    if (entry.kind !== 'directory' || !isCandidateDir(entry.name)) continue;
+  for (const entry of listing) {
+    if (!isSheetCandidate(entry)) continue;
     const hasData = (await storage.readText(joinPath(dir, entry.name, DATA_FILE))) !== null;
     if (hasData) result.push(entry.name);
   }
   return result;
+}
+
+/** `collectSheetDirs` 的别名式入口，保留给只关心目录名的调用方。 */
+export async function listSheetDirs(storage: Storage, dir: string): Promise<string[]> {
+  return collectSheetDirs(storage, dir);
 }
