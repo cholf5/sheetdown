@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "name": "meta/unknown-keys-and-literals",
+  "command": "fmt",
+  "why": "未知键逐键 warn 且原样写回；写回只保证值语义（0x10 → 16、1.0 → 1、内联表 → 表段），注释不是承诺。两条同键诊断也证明诊断比较必须是多重集。",
+  "spec": [
+    "01 §6"
+  ],
+  "expect": {
+    "exitCode": 0,
+    "issues": [
+      {
+        "level": "warn",
+        "code": "sheet/unknown-key",
+        "file": "items/meta.toml",
+        "sheet": "items"
+      },
+      {
+        "level": "warn",
+        "code": "sheet/unknown-key",
+        "file": "items/meta.toml",
+        "sheet": "items"
+      },
+      {
+        "level": "warn",
+        "code": "layout/not-canonical",
+        "file": "items/meta.toml"
+      }
+    ]
+  }
+}

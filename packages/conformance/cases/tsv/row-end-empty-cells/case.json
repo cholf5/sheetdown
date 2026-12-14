@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "tsv/row-end-empty-cells",
+  "command": "fmt",
+  "why": "行末空单元格不是语义：最宽行靠行末空格子撑到 3 列，规范形态里这一列消失（文件只剩 2 列）。期望值如实写成 2 列——少一列不等于丢数据。",
+  "spec": [
+    "02 §3",
+    "02 §8"
+  ],
+  "expect": {
+    "exitCode": 0,
+    "issues": [
+      {
+        "level": "warn",
+        "code": "layout/not-canonical",
+        "file": "values/data.tsv"
+      }
+    ]
+  }
+}

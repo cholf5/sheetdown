@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "formula/sort-order",
+  "command": "fmt",
+  "why": "formula.tsv 写出按行升序、同行按列升序：乱序输入必须收敛到固定文本，否则每次保存都抖行。",
+  "spec": [
+    "05 §4"
+  ],
+  "expect": {
+    "exitCode": 0,
+    "issues": [
+      {
+        "level": "warn",
+        "code": "formula/not-verified",
+        "file": "s/formula.tsv",
+        "sheet": "s"
+      },
+      {
+        "level": "warn",
+        "code": "layout/not-canonical",
+        "file": "s/formula.tsv"
+      }
+    ]
+  }
+}

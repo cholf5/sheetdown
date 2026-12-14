@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "name": "tsv/bom-crlf",
+  "command": "fmt",
+  "why": "BOM 与 CRLF 都不是语义，规范形态是无 BOM + LF + 省略行末空格子。这条用例同时守夹具纪律：夹具若被 eol=lf 洗一遍，用例就静默失效。",
+  "spec": [
+    "02 §2",
+    "02 §8"
+  ],
+  "expect": {
+    "exitCode": 0,
+    "issues": [
+      {
+        "level": "warn",
+        "code": "file/bom",
+        "file": "data/data.tsv",
+        "sheet": "data",
+        "row": 1,
+        "col": 1
+      },
+      {
+        "level": "warn",
+        "code": "layout/not-canonical",
+        "file": "data/data.tsv"
+      },
+      {
+        "level": "warn",
+        "code": "layout/not-canonical",
+        "file": "index.sd"
+      }
+    ]
+  }
+}

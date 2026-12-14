@@ -43,6 +43,10 @@ jobs:
       - name: Test
         run: npm test
 
+      # 黄金用例：语言无关的验收。期望值由 spec 推导，没有 --update，失败就是实现与规范打架。
+      - name: conformance
+        run: npm run conformance
+
       # fmt 的目标形态与 sd check 的 layout/not-canonical 必须同源：夹具在临时副本里跑，不污染工作树
       - name: sd fmt --check
         run: npm run check:fmt

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "index/empty-file",
+  "command": "fmt",
+  "why": "空 index.sd 是合法 workbook，且空进空出：fmt 不得凭空补一行 version = 2 制造 diff。",
+  "spec": [
+    "01 §5"
+  ],
+  "expect": {
+    "exitCode": 0,
+    "issues": []
+  }
+}

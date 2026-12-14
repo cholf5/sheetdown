@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "name": "formula/duplicate-coordinate",
+  "command": "fmt",
+  "why": "A01 与 A1 是同一格（行号按数值归一）；重复坐标是 error 且不给可保存文本——两条都读进来，fmt 却一个字节也不写。",
+  "spec": [
+    "05 §2",
+    "05 §4",
+    "05 §5"
+  ],
+  "expect": {
+    "exitCode": 1,
+    "issues": [
+      {
+        "level": "error",
+        "code": "formula/duplicate-coord",
+        "file": "s/formula.tsv",
+        "sheet": "s",
+        "row": 2,
+        "col": 1
+      },
+      {
+        "level": "warn",
+        "code": "formula/not-verified",
+        "file": "s/formula.tsv",
+        "sheet": "s"
+      }
+    ]
+  }
+}

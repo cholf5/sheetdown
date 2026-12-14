@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "name": "tsv/illegal-escape",
+  "command": "fmt",
+  "why": "未知转义（\\q）与结尾孤立反斜杠是 error，带行列；有 error 就不存在可保存的规范形态，fmt 必须一个字节也不写。",
+  "spec": [
+    "02 §5",
+    "02 §9"
+  ],
+  "expect": {
+    "exitCode": 1,
+    "issues": [
+      {
+        "level": "error",
+        "code": "tsv/unknown-escape",
+        "file": "s/data.tsv",
+        "sheet": "s",
+        "row": 1,
+        "col": 2
+      },
+      {
+        "level": "error",
+        "code": "tsv/lone-escape",
+        "file": "s/data.tsv",
+        "sheet": "s",
+        "row": 2,
+        "col": 2
+      }
+    ]
+  }
+}

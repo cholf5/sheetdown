@@ -1,0 +1,6 @@
+# 注释不保留，但未知键必须写回
+name = "哥布林表"
+order = 0x10
+freeze_rows = 1.0
+custom_flag = true
+extra = { a = 1 }

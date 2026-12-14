@@ -21,6 +21,7 @@
 
 ## 附页
 
+- [conformance.md](conformance.md)：黄金用例的格式、比较规则与最小 CLI 契约（语言无关，第二实现的验收方式）。
 - [codes.md](codes.md)：诊断码全表。这是对外契约（`sd check --json` 逐字兼容），
   不占章节号，只新增码，不改名、不合并、不造同义词。
 

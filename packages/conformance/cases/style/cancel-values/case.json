@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "style/cancel-values",
+  "command": "fmt",
+  "why": "三态样式的取消值（bold: false / size: auto / bg: none）是语义；decl 内部原样保留（颜色大小写、属性顺序、尾随分号都不动），fmt 只收拢括号外的空白。",
+  "spec": [
+    "03 §1",
+    "03 §4",
+    "03 §5"
+  ],
+  "expect": {
+    "exitCode": 0,
+    "issues": [
+      {
+        "level": "warn",
+        "code": "layout/not-canonical",
+        "file": "s/style.css"
+      }
+    ]
+  }
+}

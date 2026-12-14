@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@sheetdown/model": "*",
-    "@sheetdown/workbook": "*"
+    "@sheetdown/workbook": "*",
+    "@sheetdown/xlsx": "*"
   }
 }

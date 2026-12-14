@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "name": "style/selector-errors",
+  "command": "check",
+  "why": "三档选择器错误（行号 < 1 / 区间颠倒 / 超 Excel 上限）都归 style/selector-kind，但不能混报；所以诊断比较只认 code，不认文案。",
+  "spec": [
+    "03 §2",
+    "03 §6"
+  ],
+  "expect": {
+    "exitCode": 1,
+    "issues": [
+      {
+        "level": "error",
+        "code": "style/selector-kind",
+        "file": "s/style.css",
+        "sheet": "s",
+        "row": 1
+      },
+      {
+        "level": "error",
+        "code": "style/selector-kind",
+        "file": "s/style.css",
+        "sheet": "s",
+        "row": 2
+      },
+      {
+        "level": "error",
+        "code": "style/selector-kind",
+        "file": "s/style.css",
+        "sheet": "s",
+        "row": 3
+      }
+    ]
+  }
+}

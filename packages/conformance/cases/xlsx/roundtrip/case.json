@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "xlsx/roundtrip",
+  "command": "roundtrip",
+  "why": "xlsx 不做字节对拍（压缩器会漂）：导出再导入后，表名、值、公式必须一致。数字走一趟 double，字面量归一化（.5 → 0.5、1.50 → 1.5），这是 04 §2 写明的口径；看起来像数字的文本（007）必须仍是文本。",
+  "spec": [
+    "04 §2",
+    "04 §6",
+    "01 §7"
+  ],
+  "expect": {
+    "exitCode": 0,
+    "issues": [
+      {
+        "level": "warn",
+        "code": "formula/not-verified",
+        "file": "items/formula.tsv",
+        "sheet": "items"
+      }
+    ]
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "sheets": [
+    {
+      "name": "items",
+      "rows": [
+        [
+          "id",
+          "name",
+          "qty"
+        ],
+        [
+          {
+            "number": "1"
+          },
+          "哥布林",
+          {
+            "number": "0.5"
+          }
+        ],
+        [
+          {
+            "number": "2"
+          },
+          "007",
+          {
+            "number": "1.5"
+          }
+        ]
+      ],
+      "formulas": [
+        {
+          "cell": "C3",
+          "source": "=SUM(C1:C2)"
+        }
+      ]
+    },
+    {
+      "name": "other",
+      "rows": [
+        [
+          "note"
+        ],
+        [
+          "123"
+        ]
+      ],
+      "formulas": []
+    }
+  ]
+}

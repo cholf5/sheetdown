@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "workbook/v1-layout",
+  "command": "check",
+  "workbook": "input/demo",
+  "why": "没有 index.sd 但同级有 X.sd 是 v1 布局：只报一条 workbook/v1-layout 就返回，不再叠 invalid-index / no-sheets，也不猜着读。",
+  "spec": [
+    "01 §9"
+  ],
+  "expect": {
+    "exitCode": 1,
+    "sheets": [],
+    "issues": [
+      {
+        "level": "error",
+        "code": "workbook/v1-layout",
+        "file": "demo.sd"
+      }
+    ]
+  }
+}

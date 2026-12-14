@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "name": "index/unknown-key",
+  "command": "fmt",
+  "why": "index.sd 的未知顶层键保留（warn，不阻断），同一文件里字面量归一化与键序不变；两者叠加时 check 只发 unknown-key 与 not-canonical 两条 warn。",
+  "spec": [
+    "01 §5"
+  ],
+  "expect": {
+    "exitCode": 0,
+    "issues": [
+      {
+        "level": "warn",
+        "code": "workbook/unknown-key",
+        "file": "index.sd"
+      },
+      {
+        "level": "warn",
+        "code": "layout/not-canonical",
+        "file": "index.sd"
+      }
+    ]
+  }
+}

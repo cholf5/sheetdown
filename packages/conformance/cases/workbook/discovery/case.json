@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "name": "workbook/discovery",
+  "command": "check",
+  "workbook": "input/demo",
+  "why": "sheet 判定靠结构：直接子目录 + 有 data.tsv。点开头目录（.hidden，里面有非法数据也不许读）与没有 data.tsv 的目录都不是 sheet；已有合法 index.sd 时同级残留 X.sd 只是 warn。",
+  "spec": [
+    "01 §2",
+    "01 §9"
+  ],
+  "expect": {
+    "exitCode": 0,
+    "sheets": [
+      "items"
+    ],
+    "issues": [
+      {
+        "level": "warn",
+        "code": "workbook/legacy-sd-file",
+        "file": "demo.sd"
+      }
+    ]
+  }
+}

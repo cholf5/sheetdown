@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "tsv/number-literals",
+  "command": "fmt",
+  "why": "数字模式的七个边界（+1 / .5 / 1. / 001 是数字，1e5 / NaN / 0x10 是文本）与转义写出（首尾空格 \\s、整格引号 \\\"、内部双引号原样、真的反斜杠 + s 写作 \\\\s）都不能漂。规范形态只给\"看起来像数字\"的文本加引号，所以 \"1e5\" 的引号会消失（引号能少转就少转）。",
+  "spec": [
+    "02 §4",
+    "02 §5",
+    "02 §8"
+  ],
+  "expect": {
+    "exitCode": 0,
+    "issues": [
+      {
+        "level": "warn",
+        "code": "layout/not-canonical",
+        "file": "values/data.tsv"
+      }
+    ]
+  }
+}

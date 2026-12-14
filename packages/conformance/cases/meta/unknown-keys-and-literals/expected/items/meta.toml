@@ -1,0 +1,7 @@
+name = "哥布林表"
+order = 16
+freeze_rows = 1
+custom_flag = true
+
+[extra]
+a = 1

@@ -13,5 +13,7 @@ export default defineConfig({
   },
   test: {
     include: ['packages/*/test/**/*.test.ts'],
+    // 黄金用例单独跑（`npm run conformance`）：那里要的是自定义差异报告，不是单测输出。
+    exclude: ['**/node_modules/**', '**/dist/**', 'packages/conformance/**'],
   },
 });

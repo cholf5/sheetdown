@@ -12,7 +12,8 @@
       "!**/coverage",
       "!**/test-results",
       "!**/*.md",
-      "!scripts/fixtures"
+      "!scripts/fixtures",
+      "!packages/conformance/cases"
     ]
   },
   "formatter": {
