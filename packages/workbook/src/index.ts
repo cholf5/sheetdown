@@ -17,6 +17,7 @@ export {
   planFormat,
 } from './format.js';
 export { openWorkbook } from './open.js';
+export { type CellRange, selectorForCells } from './selector-for.js';
 export {
   compareCodeUnits,
   compareSheetRefs,

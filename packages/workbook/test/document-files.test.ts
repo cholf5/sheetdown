@@ -1,10 +1,15 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { loadMeta } from '@sheetdown/codec';
+import { loadMeta, parseSelector } from '@sheetdown/codec';
 import { textCell } from '@sheetdown/model';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createFileSystemStorage, openDocument, type Storage } from '../src/index.js';
+import {
+  createFileSystemStorage,
+  openDocument,
+  type Storage,
+  selectorForCells,
+} from '../src/index.js';
 
 const storage = createFileSystemStorage();
 const INDEX = 'version = 2\n';
@@ -50,6 +55,34 @@ async function exists(dir: string, relative: string): Promise<boolean> {
 
 const DATA = 'id\tname\n1\tgoblin\n';
 
+describe('选择器字串只有一处构造', () => {
+  it('1×1 输出单格，矩形输出 左上:右下，永远不是行列选择器', () => {
+    expect(selectorForCells({ row: 1, col: 1 })).toBe('B2');
+    expect(selectorForCells({ row: 0, col: 0, rows: 1, cols: 1 })).toBe('A1');
+    expect(selectorForCells({ row: 1, col: 1, rows: 2, cols: 2 })).toBe('B2:C3');
+    expect(selectorForCells({ row: 1, col: 0, rows: 1, cols: 3 })).toBe('A2:C2');
+    expect(selectorForCells({ row: 25, col: 26 })).toBe('AA26');
+
+    for (const range of [
+      { row: 1, col: 1 },
+      { row: 1, col: 1, rows: 2, cols: 2 },
+      { row: 25, col: 26 },
+    ]) {
+      const parsed = parseSelector(selectorForCells(range));
+      expect(parsed.issue).toBeNull();
+      expect(parsed.selector?.kind).toBe('rect');
+    }
+  });
+
+  it('不合法的区间直接抛（调用方构造错了值，不是格式问题）', () => {
+    expect(() => selectorForCells({ row: -1, col: 0 })).toThrow(RangeError);
+    expect(() => selectorForCells({ row: 0.5, col: 0 })).toThrow(RangeError);
+    expect(() => selectorForCells({ row: 0, col: 0, rows: 0 })).toThrow(RangeError);
+    expect(() => selectorForCells({ row: 0, col: 16384 })).toThrow(RangeError);
+    expect(() => selectorForCells({ row: 1048575, col: 0, rows: 2 })).toThrow(RangeError);
+  });
+});
+
 describe('样式：只碰该碰的规则', () => {
   it('只改样式：data.tsv 一个字节不动，SavePlan 里没有它', async () => {
     const data = Buffer.from('id\tname\r\n1\tgoblin\r\n', 'utf8');
@@ -81,6 +114,53 @@ describe('样式：只碰该碰的规则', () => {
     expect(await bytesOf(dir, 'items/data.tsv')).toEqual(data);
     expect(await textOf(dir, 'items/style.css')).toBe('A1 { bold; color: #FF0000 }\n');
     expect(document.dirty).toBe(false);
+  });
+
+  it('同一区间经 selectorForCells 落地：就地合并，不会新增第二条规则', async () => {
+    const dir = await makeWorkbook({
+      'index.sd': INDEX,
+      'items/data.tsv': 'a\tb\tc\n1\t2\t3\n4\t5\t6\n',
+      'items/style.css': 'B2 { bold }\n',
+    });
+    const document = await openDocument(storage, dir);
+    const selector = selectorForCells({ row: 1, col: 1 });
+
+    document.apply({
+      ops: [
+        { op: 'style.set', sheet: 'items', selector, decls: [{ key: 'color', value: '#FF0000' }] },
+      ],
+    });
+    // 再操作一次同一区间：还是那一条规则
+    document.apply({
+      ops: [{ op: 'style.set', sheet: 'items', selector, decls: [{ key: 'italic', value: true }] }],
+    });
+    expect(document.dirtyUnits()).toEqual(['style:items:B2']);
+
+    expect((await document.save()).ok).toBe(true);
+    expect(await textOf(dir, 'items/style.css')).toBe('B2 { bold; color: #FF0000; italic }\n');
+  });
+
+  it('矩形区间也只追加一条，后续同一矩形继续合并', async () => {
+    const dir = await makeWorkbook({
+      'index.sd': INDEX,
+      'items/data.tsv': 'a\tb\tc\n1\t2\t3\n4\t5\t6\n',
+      'items/style.css': 'A1 { bold }\n',
+    });
+    const document = await openDocument(storage, dir);
+    const selector = selectorForCells({ row: 1, col: 1, rows: 2, cols: 2 });
+    expect(selector).toBe('B2:C3');
+
+    document.apply({
+      ops: [
+        { op: 'style.set', sheet: 'items', selector, decls: [{ key: 'bg', value: '#FF00FF' }] },
+        { op: 'style.set', sheet: 'items', selector, decls: [{ key: 'align', value: 'center' }] },
+      ],
+    });
+
+    expect((await document.save()).ok).toBe(true);
+    expect(await textOf(dir, 'items/style.css')).toBe(
+      'A1 { bold }\nB2:C3 { bg: #FF00FF; align: center }\n',
+    );
   });
 
   it('同选择器就地改：只改最后一条规则的 decl，不新增规则', async () => {

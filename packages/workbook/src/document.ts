@@ -974,28 +974,14 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
       return;
     }
     if (!decoded.patchable) {
-      const text = serializeFormulaTsv(sheet.formulas);
-      writes.push({ kind: 'whole', file, text });
-      proposed.set(file, text);
-      issues.push(
-        notice(file, '磁盘上的字节不是严格 UTF-8，无法做坐标级 patch；整文件重写。', 'warn'),
-      );
+      wholeFormula('磁盘上的字节不是严格 UTF-8，无法做坐标级 patch；整文件重写。');
       return;
     }
 
     const parsed = parseFormulaTsv(decoded.text);
     if (parsed.issues.some((issue) => issue.level === 'error')) {
       // 坏行读不出来，也就没法保住它：整文件重写并明说（spec 05 §5 的"写回被拦"在这里落地）。
-      const text = serializeFormulaTsv(sheet.formulas);
-      writes.push({ kind: 'whole', file, text });
-      proposed.set(file, text);
-      issues.push(
-        notice(
-          file,
-          '磁盘上的 formula.tsv 解析出 error；整文件重写（读不出来的行会消失）。',
-          'warn',
-        ),
-      );
+      wholeFormula('磁盘上的 formula.tsv 解析出 error；整文件重写（读不出来的行会消失）。');
       return;
     }
 
