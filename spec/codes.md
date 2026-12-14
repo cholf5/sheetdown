@@ -39,7 +39,7 @@ save/notice  save/path-outside  save/trash-failed  ipc/session-missing
 
 | code | 级别 | 产生位置 | 说明 |
 | --- | --- | --- | --- |
-| `file/bom` | warn | `parseTsv` | 文件开头有 BOM，已剥离；写出不带 BOM |
+| `file/bom` | warn | `parseTsv` / `parseStyleCss` / `parseFormulaTsv` | 文件开头有 BOM，已剥离；写出不带 BOM |
 | `tsv/unknown-escape` | error | `parseTsv` | 未知转义序列（如 `\q`） |
 | `tsv/lone-escape` | error | `parseTsv` | 单元格末尾的孤立反斜杠 |
 | `sheet/invalid-meta` | error | `loadMeta` | TOML 不合法，或 `version` / `name` / `order` / `freeze_*` 类型、取值非法 |
@@ -59,6 +59,13 @@ save/notice  save/path-outside  save/trash-failed  ipc/session-missing
 | `style/width-min` | error | `checkStyle` | 列宽小于 12px |
 | `style/empty-sheet` | warn | `checkStyle` | 空表（0 行或 0 列） |
 | `style/selector-out-of-range` | warn | `checkStyle` | 选择器超出当前数据范围，已裁剪 |
+| `formula/bad-row` | error | `parseFormulaTsv` | 不是正好两列 |
+| `formula/bad-coord` | error | `parseFormulaTsv` | 坐标语法非法（小写、非 A1 形状、行号 < 1、超 Excel 上限） |
+| `formula/missing-equals` | error | `parseFormulaTsv` | 公式不以 = 开头（含空公式） |
+| `formula/duplicate-coord` | error | `parseFormulaTsv` | 同一坐标出现多次（A01 与 A1 同格） |
+| `formula/empty-file` | warn | `parseFormulaTsv` | 文件存在但没有内容，应该删掉 |
+| `formula/out-of-range` | warn | `checkFormulas` | 坐标超出 sheet 当前数据范围，已裁剪 |
+| `formula/not-verified` | warn | `parseFormulaTsv` | 只要有公式就发一条：值以 data.tsv 为准，本工具不验算 |
 
 `data.tsv` 的非法转义用两个细分码：`tsv/unknown-escape`（未知序列）、`tsv/lone-escape`（结尾孤立反斜杠），
 都属于契约。`tsv/invalid` 留给"整个文件解析失败、但说不上具体哪个转义"的情形。
@@ -70,8 +77,8 @@ v1 的两个判定点要分清：`workbook/v1-layout` 是 error（旧布局，�
 
 ## 尚未实现的码
 
-`workbook/not-a-directory`、`sheet/missing-data`、`tsv/invalid`、`style/invalid-value`、`formula/*`
-都还没有产生点（`style/invalid-value` 预留给写出侧自检）；`layout/not-canonical` 属于 `sd check` 的规范化提示（字节不是规范形态但语义没问题，
+`workbook/not-a-directory`、`sheet/missing-data`、`tsv/invalid`、`style/invalid-value`
+还没有产生点（`style/invalid-value` 预留给写出侧自检）；`layout/not-canonical` 属于 `sd check` 的规范化提示（字节不是规范形态但语义没问题，
 修法是 `sd fmt`），等 check 层落地。
 
 序列化失败不设诊断码：那是调用方构造错了值，直接抛开发错误。
