@@ -7,7 +7,9 @@ describe('文件结构', () => {
   it('一条规则一对大括号', () => {
     const { rules, issues } = parseStyleCss('A1 { bold; size: 12 }');
     expect(issues).toEqual([]);
-    expect(rules).toEqual([{ selector: 'A1', decl: 'bold; size: 12' }]);
+    expect(rules.map(({ selector, decl }) => ({ selector, decl }))).toEqual([
+      { selector: 'A1', decl: 'bold; size: 12' },
+    ]);
   });
 
   it('规则之间只允许空白', () => {
@@ -20,7 +22,9 @@ describe('文件结构', () => {
     const { rules, issues } = parseStyleCss('/* 表头 */\nA1 {\n  bold; /* 加粗 */\n}\n');
     expect(issues).toEqual([]);
     // 规则里保留 decl 原文，序列化也原样写：不删尾随 ;
-    expect(rules).toEqual([{ selector: 'A1', decl: 'bold;' }]);
+    expect(rules.map(({ selector, decl }) => ({ selector, decl }))).toEqual([
+      { selector: 'A1', decl: 'bold;' },
+    ]);
     expect(serializeStyleCss(rules)).toBe('A1 { bold; }\n');
   });
 
@@ -140,3 +144,61 @@ describe('序列化', () => {
     expect(serializeStyleCss(rules)).toBe('A { bold; border }\n');
   });
 });
+
+describe('规则区间（RuleSpan 是就地改规则的唯一依据）', () => {
+  const source =
+    '/* 头部注释 */\nA1 {\n  bold; /* 行内注释 */\n  size: 12\n}\n\nB:B { width: 100 }\n';
+
+  it('span 切出来的子串就是那条规则：从选择器首字符到闭括号', () => {
+    const { rules, issues } = parseStyleCss(source);
+    expect(issues).toEqual([]);
+    expect(rules.map((rule) => source.slice(rule.span.start, rule.span.end))).toEqual([
+      'A1 {\n  bold; /* 行内注释 */\n  size: 12\n}',
+      'B:B { width: 100 }',
+    ]);
+  });
+
+  it('body 区间切出来的子串（去注释后）与解析出的 decl 一致', () => {
+    const { rules } = parseStyleCss(source);
+    for (const rule of rules) {
+      const body = source.slice(rule.span.bodyStart, rule.span.bodyEnd);
+      const masked = body.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, ' '));
+      expect(masked.trim()).toBe(rule.decl);
+      expect(source[rule.span.bodyStart - 1]).toBe('{');
+      expect(source[rule.span.bodyEnd]).toBe('}');
+    }
+  });
+
+  it('按 span 换 decl：只动 decl 区间，其他规则与规则外的注释逐字节保留', () => {
+    const { rules } = parseStyleCss(source);
+    const rule = rules[0] as (typeof rules)[number];
+    const body = source.slice(rule.span.bodyStart, rule.span.bodyEnd);
+    const core = rule.span.bodyStart + (body.length - body.trimStart().length);
+    const end = rule.span.bodyEnd - (body.length - body.trimEnd().length);
+    const patched = `${source.slice(0, core)}bold: false${source.slice(end)}`;
+    expect(patched).toBe('/* 头部注释 */\nA1 {\n  bold: false\n}\n\nB:B { width: 100 }\n');
+  });
+
+  it('带 BOM：span 的偏移在原文上（首条规则的 start 跳过 BOM）', () => {
+    const withBom = `\uFEFFA1 { bold }`;
+    const { rules } = parseStyleCss(withBom);
+    expect(withBom.slice(spanOf(rules, 0).start)).toBe('A1 { bold }');
+    expect(spanOf(rules, 0).start).toBe(1);
+  });
+
+  it('多行 decl 与注释混排：span 仍是整条规则，且不把下一条规则包进来', () => {
+    const text = 'A1 {\n  bold;\n  /* 多\n     行注释 */\n  bg: #ffffff\n}\nC { bold }\n';
+    const { rules, issues } = parseStyleCss(text);
+    expect(issues).toEqual([]);
+    expect(text.slice(spanOf(rules, 0).start, spanOf(rules, 0).end)).toBe(
+      'A1 {\n  bold;\n  /* 多\n     行注释 */\n  bg: #ffffff\n}',
+    );
+    expect(text.slice(spanOf(rules, 1).start, spanOf(rules, 1).end)).toBe('C { bold }');
+    // 注释里的 `{` / `}` 不算结构
+    expect(rules).toHaveLength(2);
+  });
+});
+
+function spanOf(rules: readonly { span: { start: number; end: number } }[], index: number) {
+  return (rules[index] as { span: { start: number; end: number } }).span;
+}

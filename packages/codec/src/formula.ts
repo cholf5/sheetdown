@@ -7,7 +7,14 @@
  * 文件形态：一行一个公式格，正好两列 `坐标<TAB>公式`；两列都走 02 的转义规则，不引入新转义。
  * 坐标是 A1 记法（大写列字母 + 1 起始行号），公式必须以 `=` 开头并原样保存。
  */
-import type { DataIssue, FormulaCell, ParsedFormula, SheetExtent } from '@sheetdown/model';
+import type {
+  CellPosition,
+  DataIssue,
+  FormulaCell,
+  FormulaLine,
+  ParsedFormula,
+  SheetExtent,
+} from '@sheetdown/model';
 import { MAX_COLUMNS, MAX_ROWS, textCell } from '@sheetdown/model';
 import { decodeCell, encodeCell } from './escape.js';
 import { splitLines } from './lines.js';
@@ -56,10 +63,11 @@ export function parseFormulaTsv(source: string): ParsedFormula {
       code: 'formula/empty-file',
       message: 'formula.tsv 存在但没有内容；这个文件应该删掉。',
     });
-    return { formulas: [], issues };
+    return { formulas: [], lines: [], issues };
   }
 
   const formulas: FormulaCell[] = [];
+  const entries: FormulaLine[] = [];
   const seen = new Set<string>();
   const lines = splitLines(text);
 
@@ -70,6 +78,7 @@ export function parseFormulaTsv(source: string): ParsedFormula {
 
     const rawCells = line.split('\t');
     if (rawCells.length !== 2) {
+      entries.push({ line: index, formula: null });
       issues.push({
         level: 'error',
         code: 'formula/bad-row',
@@ -88,6 +97,7 @@ export function parseFormulaTsv(source: string): ParsedFormula {
     const column = match === null ? null : colIndex(match[1] as string);
     const row = match === null ? 0 : Number(match[2] as string);
     if (match === null || column === null || row < 1 || column > MAX_COLUMNS || row > MAX_ROWS) {
+      entries.push({ line: index, formula: null });
       issues.push({
         level: 'error',
         code: 'formula/bad-coord',
@@ -100,6 +110,7 @@ export function parseFormulaTsv(source: string): ParsedFormula {
 
     const formulaSource = formulaCell.value;
     if (!formulaSource.startsWith('=')) {
+      entries.push({ line: index, formula: null });
       issues.push({
         level: 'error',
         code: 'formula/missing-equals',
@@ -123,7 +134,9 @@ export function parseFormulaTsv(source: string): ParsedFormula {
     seen.add(key);
 
     // 读入照旧：两条都留下。error 拦的是"能不能产出可保存的文本"，不是把数据悄悄删一条。
-    formulas.push({ coordinate: { row, col: column }, source: formulaSource });
+    const formula = { coordinate: { row, col: column }, source: formulaSource };
+    formulas.push(formula);
+    entries.push({ line: index, formula });
   }
 
   if (formulas.length > 0) {
@@ -134,7 +147,7 @@ export function parseFormulaTsv(source: string): ParsedFormula {
     });
   }
 
-  return { formulas, issues };
+  return { formulas, lines: entries, issues };
 }
 
 /**
@@ -170,8 +183,25 @@ export function serializeFormulaTsv(formulas: readonly FormulaCell[]): string {
   return out;
 }
 
+/**
+ * 单独解析一个 A1 坐标（`B2` / `A01`）：大写列字母 + 1 起始行号，且在 Excel 上限内。
+ *
+ * 事务里"给某格设公式"的坐标走这一个判定，与 `parseFormulaTsv` 用同一套模式与上限值。
+ */
+export function parseFormulaCoordinate(text: string): CellPosition | null {
+  const match = COORDINATE_PATTERN.exec(text);
+  if (match === null) return null;
+  const col = colIndex(match[1] as string);
+  const row = Number(match[2] as string);
+  if (col === null || col > MAX_COLUMNS || row < 1 || row > MAX_ROWS) return null;
+  return { row, col };
+}
+
 /** 坐标超出当前数据范围：warn，已裁剪。需要 extent 才能判，所以不在解析里做。 */
-export function checkFormulas(parsed: ParsedFormula, extent: SheetExtent): DataIssue[] {
+export function checkFormulas(
+  parsed: { readonly formulas: readonly FormulaCell[] },
+  extent: SheetExtent,
+): DataIssue[] {
   const issues: DataIssue[] = [];
   for (const formula of parsed.formulas) {
     const { row, col } = formula.coordinate;

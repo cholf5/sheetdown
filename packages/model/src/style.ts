@@ -79,6 +79,33 @@ export interface StyleRule {
   readonly decl: string;
 }
 
+/**
+ * 一条规则在**原文**里的区间。`parseStyleCss` 交出来，是"就地改这条规则"的唯一权威。
+ *
+ * 偏移是传给 `parseStyleCss` 的那个字符串（含 BOM 时含 BOM：首条规则的 `start` 会跳过它）的
+ * UTF-16 偏移。四个位置的写法：
+ *
+ * - `start`：选择器第一个字符（跳过前导空白与块注释）；
+ * - `end`：闭括号 `}` 之后**一个字符的位置**（`}` 属于规则，其后一个字符不属于）；
+ *   不包含 `}` 之后的空白、注释与行终符。
+ * - `bodyStart` / `bodyEnd`：`{` 与 `}` 之间的区间（不含两个括号本身）。
+ *   改 decl 只替换 `[bodyStart, bodyEnd)` 里被 trim 掉空白后的那一段。
+ *
+ * 为什么不让调用方自己扫：解析器剥注释时把注释字符换成了等长空格，偏移看着能对齐，
+ * 但那是实现细节，不是承诺。span 由解析器直接给出，调用方不必做任何推断。
+ */
+export interface RuleSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly bodyStart: number;
+  readonly bodyEnd: number;
+}
+
+/** 解析出来的规则：`selector` / `decl` 加上它在原文里的区间。 */
+export interface ParsedStyleRule extends StyleRule {
+  readonly span: RuleSpan;
+}
+
 export interface ParsedDecl {
   readonly decl: Decl | null;
   /** 解析失败时的诊断；成功为 `null` */
@@ -92,7 +119,7 @@ export interface ParsedSelector {
 }
 
 export interface ParsedStyle {
-  readonly rules: readonly StyleRule[];
+  readonly rules: readonly ParsedStyleRule[];
   readonly issues: readonly DataIssue[];
 }
 

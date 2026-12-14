@@ -12,7 +12,7 @@
  *
  * 判类别看的是解析结果，不是文本：`width: auto` 也算"用了 width"。
  */
-import type { DataIssue, ParsedStyle, Selector, SheetExtent } from '@sheetdown/model';
+import type { DataIssue, Selector, SheetExtent, StyleRule } from '@sheetdown/model';
 import { MIN_COLUMN_WIDTH_PX } from '@sheetdown/model';
 import { parseDecl } from './decl.js';
 import { parseSelector, selectorKind } from './selector.js';
@@ -32,7 +32,10 @@ function withinExtent(selector: Selector, extent: SheetExtent): boolean {
   }
 }
 
-export function checkStyle(style: ParsedStyle, extent: SheetExtent): DataIssue[] {
+export function checkStyle(
+  style: { readonly rules: readonly StyleRule[] },
+  extent: SheetExtent,
+): DataIssue[] {
   const issues: DataIssue[] = [];
 
   for (const rule of style.rules) {

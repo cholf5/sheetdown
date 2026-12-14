@@ -180,3 +180,25 @@ describe('越界检查', () => {
     expect(checkFormulas(parsed, { rows: 2, cols: 2 })).toEqual([]);
   });
 });
+
+describe('物理行条目（保存路径按行增删换）', () => {
+  it('空行不产生条目；坏行在 lines 里是 null，但仍占一个物理行号', () => {
+    const { lines } = parse('A1\t=1\n\nB2\t=2\nB3\tnope\n');
+    expect(lines).toEqual([
+      { line: 0, formula: { coordinate: { row: 1, col: 1 }, source: '=1' } },
+      { line: 2, formula: { coordinate: { row: 2, col: 2 }, source: '=2' } },
+      { line: 3, formula: null },
+    ]);
+  });
+
+  it('CRLF 与 BOM 下物理行号不变（行号只按 \\n 数）', () => {
+    const { lines } = parse('\uFEFFA1\t=1\r\nB2\t=2\r\n');
+    expect(lines.map((entry) => entry.line)).toEqual([0, 1]);
+  });
+
+  it('A01 归一成 A1（重复判定与写出都按归一后的坐标）', () => {
+    const { lines, formulas } = parse('A01\t=1\n');
+    expect(formulas[0]?.coordinate).toEqual({ row: 1, col: 1 });
+    expect(lines[0]?.formula?.coordinate).toEqual({ row: 1, col: 1 });
+  });
+});

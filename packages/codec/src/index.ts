@@ -13,11 +13,12 @@ export { decodeCell, decodeCellText, encodeCell, escapeText, isQuotedCell } from
 export {
   canonicalizeFormula,
   checkFormulas,
+  parseFormulaCoordinate,
   parseFormulaTsv,
   serializeFormulaTsv,
 } from './formula.js';
 export { canonicalizeIndex, loadIndex, saveIndex } from './index-sd.js';
-export { loadMeta, saveMeta } from './meta.js';
+export { loadMeta, saveMeta, saveMetaTable } from './meta.js';
 export { parseTsv } from './parse.js';
 export { colIndex, colName, parseSelector, selectorKind } from './selector.js';
 export { serializeRow, serializeTsv } from './serialize.js';

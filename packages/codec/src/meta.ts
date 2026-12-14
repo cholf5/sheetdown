@@ -112,8 +112,16 @@ export function loadMeta(source: string): ParsedSheetMeta {
  * 写不出来（undefined / NaN / 循环引用之类）属于调用方构造错了，抛 `TypeError`。
  */
 export function saveMeta(meta: SheetMeta): string {
-  assertSerializable(meta.raw, new Set(), 'meta');
-  // 空表要写成空文件：smol-toml 对空表会吐一个换行，凭空多出一行就没法"空进空出"。
-  if (Object.keys(meta.raw).length === 0) return '';
-  return stringify(meta.raw);
+  return saveMetaTable(meta.raw);
+}
+
+/**
+ * 直接写一张表（`meta.set` 只拿到表，没有 `SheetMeta` 那张规范化视图）。
+ *
+ * 空表写成空文件：smol-toml 对空表会吐一个换行，凭空多出一行就没法"空进空出"。
+ */
+export function saveMetaTable(raw: MetaTable): string {
+  assertSerializable(raw, new Set(), 'meta');
+  if (Object.keys(raw).length === 0) return '';
+  return stringify(raw);
 }

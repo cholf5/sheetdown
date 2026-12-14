@@ -30,15 +30,22 @@ export type {
   DocumentSnapshot,
   DocumentUnit,
   FileWrite,
+  FormulaSetOp,
+  FormulaUnit,
+  MetaSetOp,
+  MetaUnit,
   SavePlan,
   SaveResult,
   SheetSnapshot,
   Splice,
+  StyleClearOp,
+  StyleSetOp,
+  StyleUnit,
   Transaction,
   TransactionProblem,
 } from './document.js';
 export { CURRENT_FORMAT_VERSION } from './format.js';
-export type { FormulaCell, ParsedFormula } from './formula.js';
+export type { FormulaCell, FormulaLine, ParsedFormula } from './formula.js';
 export type { IndexFile, ParsedIndexFile } from './index-file.js';
 export type { InvalidEscape } from './invalid-escape.js';
 export { type DataIssue, hasError, type IssueLevel } from './issue.js';
@@ -61,8 +68,10 @@ export {
   type ParsedDecl,
   type ParsedSelector,
   type ParsedStyle,
+  type ParsedStyleRule,
   type RectRange,
   type RowRange,
+  type RuleSpan,
   type Selector,
   type SelectorKind,
   type SheetExtent,
