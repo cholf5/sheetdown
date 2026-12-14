@@ -6,12 +6,13 @@
  */
 import { existsSync, statSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
-import type { CheckReport, ExportSheetInput, ImportResult } from '@sheetdown/model';
+import type { CheckReport, ImportResult } from '@sheetdown/model';
 import {
   applyFormat,
   baseName,
   checkWorkbook,
   createFileSystemStorage,
+  exportInputFromOpened,
   openWorkbook,
   planFormat,
   sheetNameProblem,
@@ -275,21 +276,13 @@ async function runExport(args: readonly string[], io: RunIo): Promise<number> {
 
   try {
     const opened = await openWorkbook(storage, dir);
-    const sheets: readonly ExportSheetInput[] = opened.sheets.map((sheet) => ({
-      // Excel 表名用目录名（sheet 的规范名）；meta.name 是显示名，不参与
-      name: sheet.dir,
-      rows: sheet.data,
-      formulas: sheet.formulas,
-      ...(sheet.freezeRows === null && sheet.freezeCols === null
-        ? {}
-        : { freeze: { rows: sheet.freezeRows ?? 0, cols: sheet.freezeCols ?? 0 } }),
-    }));
-    const bytes = await exportXlsx({ sheets });
+    const input = exportInputFromOpened(opened);
+    const bytes = await exportXlsx(input);
     await writeFile(output, bytes);
     io.stdout(
       formatExportHuman(
         output,
-        sheets.map((sheet) => ({
+        input.sheets.map((sheet) => ({
           name: sheet.name,
           rows: sheet.rows.length,
           cols: sheet.rows[0]?.length ?? 0,

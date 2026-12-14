@@ -15,6 +15,12 @@ export {
   openDocument,
 } from './document.js';
 export {
+  type ExportableSheet,
+  exportInputFromOpened,
+  exportInputFromSnapshot,
+  exportSheetInputOf,
+} from './export-input.js';
+export {
   compareUnits,
   diffSnapshots,
   unitChanges,

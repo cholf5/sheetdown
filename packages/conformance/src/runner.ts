@@ -16,18 +16,13 @@
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type {
-  Cell,
-  DiscardItem,
-  ExportSheetInput,
-  FormulaCell,
-  ImportedSheet,
-} from '@sheetdown/model';
+import type { Cell, DiscardItem, FormulaCell, ImportedSheet } from '@sheetdown/model';
 import { colName } from '@sheetdown/model';
 import {
   applyFormat,
   checkWorkbook,
   createFileSystemStorage,
+  exportInputFromOpened,
   openWorkbook,
   planFormat,
   WriteWorkbookError,
@@ -93,19 +88,6 @@ function snapshotOf(sheets: readonly ImportedSheet[]): Snapshot {
 }
 
 /** CLI 的 `export` 把 sheet 目录名当 Excel 表名（`meta.name` 只是显示名）。 */
-function exportInput(
-  sheets: Awaited<ReturnType<typeof openWorkbook>>['sheets'],
-): ExportSheetInput[] {
-  return sheets.map((sheet) => ({
-    name: sheet.dir,
-    rows: sheet.data,
-    formulas: sheet.formulas,
-    ...(sheet.freezeRows === null && sheet.freezeCols === null
-      ? {}
-      : { freeze: { rows: sheet.freezeRows ?? 0, cols: sheet.freezeCols ?? 0 } }),
-  }));
-}
-
 function compareSheets(expected: readonly string[], actual: readonly string[]): string[] {
   if (expected.length === actual.length && expected.every((name, i) => name === actual[i])) {
     return [];
@@ -166,7 +148,7 @@ export async function runCase(loaded: LoadedCase): Promise<CaseResult> {
         const target = path.join(workspace, 'target');
         await cp(targetFixture, target, { recursive: true });
 
-        const bytes = await exportXlsx({ sheets: exportInput(opened.sheets) });
+        const bytes = await exportXlsx(exportInputFromOpened(opened));
         const imported = await importXlsx(bytes);
         try {
           await writeWorkbook(storage, target, {
@@ -208,7 +190,7 @@ export async function runCase(loaded: LoadedCase): Promise<CaseResult> {
           exitCode = 1;
           break;
         }
-        const bytes = await exportXlsx({ sheets: exportInput(opened.sheets) });
+        const bytes = await exportXlsx(exportInputFromOpened(opened));
         const imported = await importXlsx(bytes);
         let expectedSnapshot: unknown;
         try {
