@@ -1,0 +1,27 @@
+{
+  "name": "@sheetdown/workbook",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Document 引擎：快照、事务、SavePlan、外部改动调和。",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@sheetdown/check": "*",
+    "@sheetdown/codec": "*",
+    "@sheetdown/model": "*",
+    "@sheetdown/xlsx": "*"
+  }
+}

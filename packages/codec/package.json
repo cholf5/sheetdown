@@ -1,0 +1,24 @@
+{
+  "name": "@sheetdown/codec",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "data.tsv / style.css / meta.toml / formula.tsv 的解析与序列化（纯函数）。",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@sheetdown/model": "*"
+  }
+}

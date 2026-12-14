@@ -1,0 +1,25 @@
+{
+  "name": "@sheetdown/conformance",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "语言无关的黄金用例与 runner。",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@sheetdown/model": "*",
+    "@sheetdown/workbook": "*"
+  }
+}
