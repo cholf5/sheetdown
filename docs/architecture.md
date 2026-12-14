@@ -87,7 +87,7 @@ ui ──> contracts（类型 + RPC 接口），不依赖 Node / Electron
 
 ### 5.2 Document 引擎
 
-- `WorkbookDocument`：快照（sheets / styles / meta / formulas）+ `revision` + `dirty`。
+- `Document`：快照（sheets / styles / meta / formulas）+ `revision` + `dirty`。
 - `Transaction`：单元格、样式、meta、sheet 操作；`apply` / `revert` / `validate`。
 - `SavePlan`：变化的文件 + 每个文件的内容或行级 patch + 诊断；`commit` 原子写。
 - 外部改动：`DiskSnapshot` → `reconcile` → `Conflict`；3-way merge（base / ours / theirs）。

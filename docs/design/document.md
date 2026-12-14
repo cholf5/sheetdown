@@ -1,6 +1,6 @@
 # Document 引擎设计（v0.1）
 
-> 状态：设计稿（五条决定已定稿，见第 8 节）· 未实现 · 对应 [architecture.md](../architecture.md) §5.2 / §6 / §7
+> 状态：切片一已实现（打开与快照 · 单元格事务 · `data.tsv` 行级 patch 保存；其余见 §7）· 五条决定已定稿，见第 8 节 · 对应 [architecture.md](../architecture.md) §5.2 / §6 / §7
 > 读者：作者与实现者。这里给结论，不给菜单；决定与规范落差集中在第 8 节。
 
 ## 0. 结论先行
@@ -73,6 +73,13 @@ type DirtySet = ReadonlySet<string>;  // UnitKey 的稳定序列化
 
 一个例外要写死：`cell` 的比较单位是 `(row, col)`，但**patch 的单位是整行**——两者不同，见 §4.2。
 
+**保存时吸收外部改动（临时口径，冲突检测落地前）**：写成之后 baseline 前进到"我们刚写下的字节"，
+磁盘上那些**我们没碰、但值已经不是快照那份**的行会被快照吸收——不吸收它们会立刻变成 dirty，
+下一次保存就把别人改的行写回旧值，那才是真正的吞数据。但吸收必须**看得见**：`save()` 的返回值带
+`absorbedExternal`（如 `['items:2', 'items:5-6']`，1 起算行号，同 sheet 连续行合成区间），
+UI 要告诉用户"这次存盘顺带变了哪几行"。只有语义不等才算吸收（CRLF → LF 这类写法变化不算）。
+将来这条会被 §2.3 的 reconcile + 可选审阅取代，届时 `absorbedExternal` 退场。
+
 ### 1.2 状态机
 
 ```
@@ -93,7 +100,8 @@ Loading ──ok──> Ready(clean) ⇄ Ready(dirty)
 | Ready | `apply(tx)` 校验通过 | `Ready(dirty \| clean)` | `revision + 1`；dirty 重新推导（可能仍是 clean） |
 | Ready | `apply(tx)` 校验失败 | Ready（不变） | 返回问题列表，快照一个字节不改 |
 | Ready | `save()` | `Saving` | `buildSavePlan()` |
-| Saving | check 有 error / 自检失败 | `Ready(dirty)` | **不写任何文件**，返回 issues |
+| Saving | check 有 error | `Ready(dirty)` | **不写任何文件**，返回 issues |
+| Saving | patch 自检失败 | 抛 `DocumentSelfCheckError` | 内部不变式被破坏：**不写任何文件、不进 issues**；调用方应当上报而不是重试 |
 | Saving | 冲突（同一区间两边都改） | `Conflict` | 不写；等用户选重载 / 覆盖 |
 | Saving | 全部写成功 | `Ready(clean \| dirty)` | 每写成一个文件就前进它的 baseline；保存期间的编辑留在 dirty |
 | Saving | 中途写失败 | `Ready(dirty)` | 已写文件的 baseline 前进，报告已写 / 未写；**不进 Error** |
@@ -282,16 +290,25 @@ interface Splice { readonly start: number; readonly end: number; readonly text: 
 - 末尾没有 LF 的文件改一行，**不会凭空多出一个换行**；
 - 文件继续是"非规范形态"，`layout/not-canonical` 继续报——这是对的，`sd fmt` 才是收敛写法的那个。
 
-行内容怎么生成：`serializeRow(row)`（行末空单元格省略，spec 02 §8.1）。现在它是 `serialize.ts` 里的私有函数，下一单要导出——否则 Document 会复制一份转义逻辑，那就是第二条序列化路径。
+行内容怎么生成：`serializeRow(row)`（行末空单元格省略，spec 02 §8.1）。它是 `serialize.ts` 里的导出
+函数（切片一导出了它），否则 Document 会复制一份转义逻辑，那就是第二条序列化路径。
+
+**行数优先于末尾字节。** 一条物理行 = 一行数据，所以"空内容 + 没有行终符"等于**这一行不存在**。
+当末尾没有换行的文件里最后一行内容变空、或往这种文件追加一条空行时，允许在 EOF 补一个行终符：
+宁可多一个换行，也不能吞掉一行（事务没请求过行删除）。这与 spec 02 §8 是同一口径。
 
 **样式规则**：`selector { <decl> }`。`<decl>` 由 `declToString` 生成（spec 03 §1 已经规定"事务产生新 decl 时走 `declToString`"）。就地改只替换该规则 `{ }` 里的 decl 区间，选择器文字与大括号不动；追加时按文末新行插入，同样遵守"末尾是否有行终符"。
 
 ### 4.4 自检（这一节是 §0-1 的落地）
 
-写之前，对每个 `splice` 计划做**两个方向的断言**，任一不过就 `blocked`：
+写之前，对每个 `splice` 计划做**两个方向的断言**：
 
 1. **dirty 单元 == 期望**：把 `applySplices(base, splices)` 解析回来，我们改过的每个 unit 必须等于快照里的值。
 2. **未变单元 == 原样**：所有**不在** patch 区间内的 unit，必须与 `parse(base)` 的对应值逐项相等。
+
+任一不过就**直接抛 `DocumentSelfCheckError`**（带文件与行号），一个字节不写，**不进 `issues`**：
+自检失败说明 patch 构造错了，写下去就是损坏文件；把它降级成一条诊断等于带着已知损坏去写盘。
+base 里本来就有的病（比如未触碰行里的非法转义）**不算**自检失败——那是 §5 的 check 闸门该报的诊断。
 
 第 2 条就是"没碰未变字节"的语义侧证明；字节侧的证明靠 patch 构造（只覆盖 dirty 区间、偏移来自 `base`）加一条 property test：随机文档 + 随机改一格 → 应用 patch 后，**所有非目标行的字节片段与 `base` 逐字节相同**。
 
@@ -331,12 +348,15 @@ interface Splice { readonly start: number; readonly end: number; readonly text: 
 ### 6.1 文件末尾不是 LF，或整份是 CRLF，用户又改了一行
 
 **只改行内容，行终符继承**（§4.3）。CRLF 文件改出来的行仍是 CRLF；末尾无换行的文件改完仍然无换行。文件保持非规范形态，`layout/not-canonical` 继续报，只有 `sd fmt` 能收拢。混合行尾的文件：以"出现过 `\r\n` 就用 `\r\n`"定一种，不在保存路径上做统一。
+例外见 §4.3：末行变空（或追加空行）时**行数优先于末尾字节**，会补一个行终符。
 
 ### 6.2 外部手改了同一行，Document 里也有未保存修改
 
 **`save/conflict`，不写。** 冲突单位是**会被整块重写的区间**：`data.tsv` 是行，`style.css` 是规则，`meta.toml` 是整份文件。所以同一行里两个人改不同列也算冲突——我们写回是整行替换，放行就等于吞掉对方那一列。
 
-外部改的是**别的行**：放行，只写我们的行，对方原样保留（§2.3）。UI 三选：重载（丢本地）/ 覆盖（整文件重写，已明确同意）/ 取消。
+外部改的是**别的行**：放行，只写我们的行，对方原样保留（§2.3）。被保留的那些行会随后**被快照吸收**，
+并在 `save()` 的 `absorbedExternal` 里报出（§1.1）；不吸收它们下一次保存就会把对方的值洗回去。
+UI 三选：重载（丢本地）/ 覆盖（整文件重写，已明确同意）/ 取消。
 
 ### 6.3 只改了样式，`data.tsv` 一个字节都不改
 
@@ -411,10 +431,12 @@ interface Splice { readonly start: number; readonly end: number; readonly text: 
 
 - **spec 02 §8**：补了限定——"写出一律 `\n`"只管整份文件的序列化（`serializeTsv` / `sd fmt`）；行级 patch 不改未触碰行的行终符，新增行沿用该文件原有的行终符。不补这句，§6.1（CRLF 文件改一行）在文字上没有依据。
 - **`packages/codec/src/meta.ts`**：把"Document 保存要走行级 patch"改成与 spec 01 §6 一致的口径（整文件重写、不保留注释）。
+- **spec 02 §8 / §4.3**：补了"**行数优先于末尾字节**"——空内容 + 没有行终符等于这一行不存在，必要时在 EOF 补一个行终符。
+- **spec codes.md 应用层**：补了 `transaction/*`（只由 `apply` 产生，`sd check` 不会出现），并写明 patch 自检失败是抛错、不是诊断。
 
 ### 8.3 仍然存在的落差（只记录，不改）
 
 - **spec 01 §5「`index.sd` 文件不存在时才主动创建」× `openWorkbook` 把缺 `index.sd` 判成 error。** 两条一起看，Document 永远走不到"创建 `index.sd`"那一步。建议把 spec 那条限定为 `sd init` / `writeWorkbook`，免得实现者以为保存也该创建它。
 - **spec 05 §6「不做'删公式时同步删条目'：那是保存路径的事」措辞容易被读成"谁都不做"。** 实际口径是 codec 不做、Document（= 保存路径）做（决定 4）。将来改这句话时把主语写出来。
 - **裸 CR 不是行尾**：`splitLines` 只认 `\r\n` / `\n`，单元格里的裸 `\r` 会被当成内容，`sd fmt` 会把它写成 `\r` 转义（语义相同，字节变了）。行级 patch 不碰未变的行，所以保存不会引发这个问题——它正好是"为什么必须 patch 而不是整份重写"的活例子。
-- **下一单必须补的实现缺口**（都不是格式语义变化）：`serializeRow` 未导出；`ParsedStyle` 没有规则 span（就地改规则要用）；`openWorkbook` 只能从 `Storage` 读（保存前 check 需要从内存文件表读）；`Storage` 只有 `readText`（baseline 要字节，需要 `readBytes` 或"读文本 + 校验可逆"的能力）。
+- **实现缺口**：切片一已补上 `serializeRow` 导出、`Storage.readBytes`、`withFiles` 内存覆盖层（保存前 check 从内存文件表读）；仍缺的是 `ParsedStyle` 没有规则 span（切片二就地改规则要用）。都不是格式语义变化。

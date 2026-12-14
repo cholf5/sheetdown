@@ -33,7 +33,15 @@ formula/out-of-range         formula/not-verified        layout/not-canonical
 ```
 save/conflict  save/dir-taken  save/illegal-sheet-dir  save/illegal-sheet-name
 save/notice  save/path-outside  save/trash-failed  ipc/session-missing
+transaction/sheet-not-found  transaction/out-of-range  transaction/bad-op  transaction/bad-cell
 ```
+
+`transaction/*` **只由 Document 的 `apply` 产生**（拒绝一笔事务时随问题列表返回），`sd check` 不会出现，
+也不进 `--json` 契约；桌面的 `ipc/*` 同理。它们仍然固定名字、只新增不改名。
+
+保存路径上的 **patch 自检失败不是诊断**：那是内部不变式被破坏（写下去就是损坏文件），
+直接抛 `DocumentSelfCheckError` 并且一个字节不写，不进 `issues`。 `save/notice` 只用来提示
+“这一单保存做了什么非平凡的事”（如新建/整文件重写），不要拿它承载自检失败。
 
 ## 已实现的码
 
