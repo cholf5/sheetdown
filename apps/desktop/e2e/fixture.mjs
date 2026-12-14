@@ -5,7 +5,9 @@
  *
  * - `zzz-notes`：`order = 0`，目录名却排在最后 —— 用来证明侧栏按 `order` 而不是按名字排；
  * - `monsters`：`order = 1`，带一条公式 → `checkWorkbook` 会报 `formula/not-verified`（warn）；
- * - `items`：没有 `meta.toml`，按目录名参与排序；B2 = 史莱姆。
+ * - `items`：没有 `order`，按目录名参与排序；`freeze_rows = 1` / `freeze_cols = 1`；
+ *   B2 = 史莱姆；D 列专门放"看起来一样、类型不一样"的三个格：
+ *   `001`（数字）、`1.50`（数字）、`"123"`（文本）。
  */
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -19,8 +21,20 @@ function row(...values) {
   );
 }
 
-function meta(order) {
-  return { version: null, name: null, order, freezeRows: null, freezeCols: null, raw: { order } };
+/** 只写传进来的键；`raw` 决定 `meta.toml` 的真实内容（`saveMeta` 走的是它）。 */
+function meta({ order, freezeRows, freezeCols } = {}) {
+  const raw = {};
+  if (order !== undefined) raw.order = order;
+  if (freezeRows !== undefined) raw.freeze_rows = freezeRows;
+  if (freezeCols !== undefined) raw.freeze_cols = freezeCols;
+  return {
+    version: null,
+    name: null,
+    order: order ?? null,
+    freezeRows: freezeRows ?? null,
+    freezeCols: freezeCols ?? null,
+    raw,
+  };
 }
 
 export async function createFixtureWorkbook() {
@@ -32,19 +46,25 @@ export async function createFixtureWorkbook() {
       {
         name: 'zzz-notes',
         rows: [row('备忘'), row('样式渲染下一轮')],
-        meta: meta(0),
+        meta: meta({ order: 0 }),
       },
       {
         name: 'monsters',
         rows: [row('name', 'atk'), row('史莱姆王', 12), row('哥布林酋长', 20)],
-        meta: meta(1),
+        meta: meta({ order: 1 }),
         // 一条公式就是为了让 check 报一条 warn：`formula/not-verified`。
         // `CellPosition` 是 1 起算（与 A1 记法一致），所以 `{row:2, col:2}` 是 B2。
         formulas: [{ coordinate: { row: 2, col: 2 }, source: '=1+1' }],
       },
       {
         name: 'items',
-        rows: [row('id', 'name', 'hp'), row(1, '史莱姆', 30), row(2, '哥布林', 50)],
+        rows: [
+          row('id', 'name', 'hp', 'literal'),
+          [numberCell('1'), textCell('史莱姆'), numberCell('30'), numberCell('001')],
+          [numberCell('2'), textCell('哥布林'), numberCell('50'), numberCell('1.50')],
+          [numberCell('3'), textCell('哥布林王'), numberCell('70'), textCell('123')],
+        ],
+        meta: meta({ freezeRows: 1, freezeCols: 1 }),
       },
     ],
   });

@@ -4,22 +4,34 @@
  * 三条约束（架构 §5.4）：
  * 1. 只吃快照类型，不认识 codec、不认识 `data.tsv` 的语法——这里没有一个字节的解析。
  * 2. 只有 `toGrid`；`fromGrid` 要等编辑回路，这轮没有。
- * 3. 单元格一律投影成**字符串**：数字取原始字面量（`001` 不会被吃成 `1`），
- *    数字类型 / 数字格式随"样式渲染下一轮"一起做。
+ * 3. 单元格带**判别式**：`['number', '001']` 与 `['text', '123']` 是两种东西，哪怕显示出来
+ *    一个是 `001`、一个是 `123`。类型这轮不参与渲染，但必须跟着走过投影——否则下一轮的
+ *    `fromGrid` 只能靠"看起来像不像数字"去猜，那是第二条序列化路径（`data.tsv` 里
+ *    `1` 与 `"1"` 字节不同，猜错就静默改数据）。
  */
-import { cellValue, type SheetSnapshot } from '@sheetdown/model';
+import { type Cell, cellValue, type SheetSnapshot } from '@sheetdown/model';
+
+/** `[类型, 字面量文本]`。文本取 `value`，数字取原始字面量（`001` / `1.50` 逐字保留）。 */
+export type GridCell = readonly [kind: Cell['kind'], text: string];
+
+/** 冻结的前 N 行 / N 列；`0` 表示不冻结。 */
+export interface GridFreeze {
+  readonly rows: number;
+  readonly columns: number;
+}
 
 export interface Grid {
   /** sheet 目录名（身份） */
   readonly sheet: string;
   /** 显示名：`meta.name`，缺省是目录名 */
   readonly title: string;
-  /** 值矩阵；空单元格是 `''`，行可以不等长 */
-  readonly rows: readonly (readonly string[])[];
+  /** 值矩阵；空单元格是 `['text', '']`，行可以不等长 */
+  readonly rows: readonly (readonly GridCell[])[];
   readonly rowCount: number;
   readonly columnCount: number;
   /** 每列宽度（像素）；`null` = 用默认列宽 */
   readonly columnWidths: readonly (number | null)[];
+  readonly freeze: GridFreeze;
 }
 
 /** `toGrid` 需要的最小输入：快照 + 主进程算好的列宽。`WorkbookSnapshot` 天然满足它。 */
@@ -39,7 +51,7 @@ export function toGrid(source: GridSource, sheet: string): Grid {
     throw new Error(`快照里没有 sheet：${sheet}`);
   }
 
-  const rows = found.data.map((row) => row.map((cell) => cellValue(cell)));
+  const rows = found.data.map((row) => row.map((cell): GridCell => [cell.kind, cellValue(cell)]));
   const widest = rows.reduce((max, row) => Math.max(max, row.length), 0);
   const columnCount = Math.max(found.extent.cols, widest);
   const declared = source.columnWidths[sheet] ?? [];
@@ -52,5 +64,9 @@ export function toGrid(source: GridSource, sheet: string): Grid {
     rowCount: Math.max(found.extent.rows, rows.length),
     columnCount,
     columnWidths,
+    freeze: {
+      rows: found.meta?.freezeRows ?? 0,
+      columns: found.meta?.freezeCols ?? 0,
+    },
   };
 }

@@ -10,31 +10,36 @@
  * 3. 每次只挂一张 sheet，切表就是换一份工作簿——没有"第二张表在后台被改"的可能；
  * 4. 数据源是快照的**副本**，改 Univer 里的东西也不会回流到任何地方（没有写回路径）。
  *
- * 样式这轮不渲染：只落值与列宽。
+ * 样式这轮不渲染：只落值与列宽，外加冻结行列。`GridCell` 的类型字段本轮**不参与渲染**，
+ * 一律按文本落格（数字也落成 `STRING`）：显示与文件逐字一致，`001` 不会被 Univer 改成 1。
  */
 
 import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core';
-import UniverPresetSheetsCoreEnUS from '@univerjs/preset-sheets-core/locales/en-US';
+import UniverPresetSheetsCoreENUS from '@univerjs/preset-sheets-core/locales/en-US';
 import {
   CellValueType,
+  createUniver,
   defaultTheme,
   type IWorkbookData,
   LocaleType,
   mergeLocales,
 } from '@univerjs/presets';
 import '@univerjs/preset-sheets-core/lib/index.css';
-import { createUniver } from '@univerjs/presets';
 import type { Grid } from '../grid-projection';
 
 const SHEET_ID = 'sheetdown-sheet';
 
 /** e2e 读断言用的只读探针：不提供任何写能力。 */
 export interface SheetdownProbe {
-  /** A1 记法的单元格值；取不到返回 `null` */
+  /** A1 记法的单元格值（Univer 的 A1 解析）；取不到返回 `null` */
   cell(a1: string): string | number | boolean | null;
+  /** 该格在**投影结果**里的类型（`'number' | 'text'`）；取不到返回 `null` */
+  cellType(a1: string): 'number' | 'text' | null;
   /** 当前挂着的 sheet 目录名 */
   sheet(): string | null;
   rowCount(): number;
+  /** 实际生效的冻结（读的是 Univer 的状态，不是我们的意图） */
+  freeze(): { rows: number; columns: number };
 }
 
 export interface GridAdapter {
@@ -46,10 +51,11 @@ function toWorkbookData(grid: Grid, index: number): Partial<IWorkbookData> {
   const cellData: Record<number, Record<number, { v: string; t: CellValueType }>> = {};
   grid.rows.forEach((row, rowIndex) => {
     const line: Record<number, { v: string; t: CellValueType }> = {};
-    row.forEach((value, columnIndex) => {
-      if (value === '') return;
-      // 一律按字符串落格：数字保留原始字面量（`001` / `1.50`），不被 Univer 重新格式化。
-      line[columnIndex] = { v: value, t: CellValueType.STRING };
+    row.forEach(([kind, text], columnIndex) => {
+      if (kind === 'text' && text === '') return;
+      // 一律按字符串落格：显示与 `data.tsv` 的字面量逐字一致。类型字段留在 `GridCell` 里
+      // 跟着走（下一轮 fromGrid 要用），但不据此做数字格式——那是样式那一轮的事。
+      line[columnIndex] = { v: text, t: CellValueType.STRING };
     });
     if (Object.keys(line).length > 0) cellData[rowIndex] = line;
   });
@@ -71,6 +77,12 @@ function toWorkbookData(grid: Grid, index: number): Partial<IWorkbookData> {
         columnCount: Math.max(grid.columnCount, 1),
         cellData,
         columnData,
+        freeze: {
+          xSplit: grid.freeze.columns,
+          ySplit: grid.freeze.rows,
+          startColumn: grid.freeze.columns,
+          startRow: grid.freeze.rows,
+        },
         defaultColumnWidth: 96,
         defaultRowHeight: 26,
       },
@@ -81,7 +93,7 @@ function toWorkbookData(grid: Grid, index: number): Partial<IWorkbookData> {
 export function createGridAdapter(container: HTMLElement): GridAdapter {
   const { univerAPI } = createUniver({
     locale: LocaleType.EN_US,
-    locales: { [LocaleType.EN_US]: mergeLocales(UniverPresetSheetsCoreEnUS) },
+    locales: { [LocaleType.EN_US]: mergeLocales(UniverPresetSheetsCoreENUS) },
     theme: defaultTheme,
     presets: [
       UniverSheetsCorePreset({
@@ -95,7 +107,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     ],
   });
 
-  let mounted: string | null = null;
+  let shown: Grid | null = null;
   let counter = 0;
 
   const probe: SheetdownProbe = {
@@ -105,11 +117,23 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       const range = workbook.getActiveSheet()?.getRange(a1);
       return range?.getValue() ?? null;
     },
-    sheet: () => mounted,
+    cellType(a1) {
+      const workbook = univerAPI.getActiveWorkbook();
+      const range = workbook?.getActiveSheet()?.getRange(a1);
+      if (shown === null || range === undefined) return null;
+      const cell = shown.rows[range.getRow()]?.[range.getColumn()];
+      return cell === undefined ? null : cell[0];
+    },
+    sheet: () => shown?.sheet ?? null,
     rowCount() {
       const workbook = univerAPI.getActiveWorkbook();
       if (workbook === null) return 0;
       return workbook.getActiveSheet()?.getMaxRows() ?? 0;
+    },
+    freeze() {
+      const workbook = univerAPI.getActiveWorkbook();
+      const freeze = workbook?.getActiveSheet()?.getFreeze();
+      return { rows: freeze?.ySplit ?? 0, columns: freeze?.xSplit ?? 0 };
     },
   };
   window.sheetdownProbe = probe;
@@ -120,11 +144,11 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       univerAPI.getActiveWorkbook()?.dispose();
       const workbook = univerAPI.createWorkbook(toWorkbookData(grid, ++counter));
       workbook.setEditable(false);
-      mounted = grid.sheet;
+      shown = grid;
     },
     dispose(): void {
       univerAPI.getActiveWorkbook()?.dispose();
-      mounted = null;
+      shown = null;
     },
   };
 }

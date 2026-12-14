@@ -23,6 +23,14 @@ const items = sheet({
     [numberCell('001'), textCell('哥布林'), numberCell('1.50')],
   ],
   extent: { rows: 3, cols: 3 },
+  meta: {
+    version: null,
+    name: null,
+    order: null,
+    freezeRows: 1,
+    freezeCols: 2,
+    raw: { freeze_rows: 1, freeze_cols: 2 } as MetaTable,
+  },
 });
 
 const named = sheet({
@@ -45,21 +53,53 @@ const source: GridSource = {
 };
 
 describe('toGrid', () => {
-  it('投影出值矩阵，数字保留原始字面量', () => {
+  it('值带类型判别式，文本与数字不会互相抹平', () => {
     const grid = toGrid(source, 'items');
     expect(grid.sheet).toBe('items');
     expect(grid.rows).toEqual([
-      ['id', 'name', 'hp'],
-      ['1', '史莱姆', '30'],
-      ['001', '哥布林', '1.50'],
+      [
+        ['text', 'id'],
+        ['text', 'name'],
+        ['text', 'hp'],
+      ],
+      [
+        ['number', '1'],
+        ['text', '史莱姆'],
+        ['number', '30'],
+      ],
+      // `001` 是数字、`1.50` 也是数字：字面量逐字保留，类型另存
+      [
+        ['number', '001'],
+        ['text', '哥布林'],
+        ['number', '1.50'],
+      ],
     ]);
     expect(grid.rowCount).toBe(3);
     expect(grid.columnCount).toBe(3);
   });
 
+  it('看起来像数字的文本仍然是文本', () => {
+    const texty = sheet({
+      dir: 'texty',
+      data: [[textCell('001'), textCell('123'), numberCell('123')]],
+      extent: { rows: 1, cols: 3 },
+    });
+    const grid = toGrid({ sheets: [texty], columnWidths: {} }, 'texty');
+    expect(grid.rows[0]).toEqual([
+      ['text', '001'],
+      ['text', '123'],
+      ['number', '123'],
+    ]);
+  });
+
   it('列宽按列数补齐，多余的截掉，缺的用 null', () => {
     expect(toGrid(source, 'items').columnWidths).toEqual([120, null, 64]);
     expect(toGrid(source, 'notes').columnWidths).toEqual([200]);
+  });
+
+  it('冻结行列跟着快照走，没有 meta 就是 0', () => {
+    expect(toGrid(source, 'items').freeze).toEqual({ rows: 1, columns: 2 });
+    expect(toGrid(source, 'notes').freeze).toEqual({ rows: 0, columns: 0 });
   });
 
   it('显示名取 meta.name，没有就用目录名', () => {

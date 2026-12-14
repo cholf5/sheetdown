@@ -1,10 +1,13 @@
 /**
  * 桌面壳的第一条 e2e：**打开一个 workbook，看它画出来**。
  *
- * 断言的是三件事，与验收口径一一对应：
+ * 断言的是四件事，与验收口径一一对应：
  * 1. 侧栏列出三张 sheet，顺序是 `order` 优先（`zzz-notes` 排第一，虽然它名字最后）；
- * 2. 当前 sheet 的已知单元格值（Univer 画在 canvas 上，用只读探针 `window.sheetdownProbe` 读）；
- * 3. 诊断区**原样**显示 `checkWorkbook` 的结果（这里有 fixture 故意种的 `formula/not-verified`）。
+ * 2. 当前 sheet 的已知单元格值（Univer 画在 canvas 上，用只读探针 `window.sheetdownProbe` 读），
+ *    含 `001` / `1.50` / `"123"` 三个"看起来一样、类型不一样"的格：显示逐字一致，
+ *    类型判别式在 IPC 载荷与投影结果里都没被吃掉；
+ * 3. 诊断区**原样**显示 `checkWorkbook` 的结果（这里有 fixture 故意种的 `formula/not-verified`）；
+ * 4. 冻结行列真的落到了 Univer（读 `getFreeze()`，不是读我们的意图）。
  *
  * 外加一条只读断言：在网格上敲字不会改掉任何值。
  */
@@ -68,6 +71,31 @@ test('打开 workbook：侧栏 / 单元格 / 诊断 / 只读', async (t) => {
   assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('B3')), '哥布林');
   // 数字按字面量呈现（不是被格式化过的 30.00 之类）
   assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('C2')), '30');
+
+  // 字面量与类型：显示逐字一致，类型字段没有被投影吃掉
+  assert.deepEqual(
+    await page.evaluate(() => ['D2', 'D3', 'D4'].map((a1) => window.sheetdownProbe.cell(a1))),
+    ['001', '1.50', '123'],
+    '001 / 1.50 / "123" 必须逐字显示',
+  );
+  assert.deepEqual(
+    await page.evaluate(() => ['D2', 'D3', 'D4'].map((a1) => window.sheetdownProbe.cellType(a1))),
+    ['number', 'number', 'text'],
+    '001 与 1.50 是数字，"123" 是文本',
+  );
+  // 载荷里也一样：`getSnapshot()` 的 Cell 带 kind，不是字符串
+  const payloadKinds = await page.evaluate(async () => {
+    const snapshot = await window.sheetdown.getSnapshot();
+    const items = snapshot?.sheets.find((sheet) => sheet.dir === 'items');
+    return [1, 2, 3].map((row) => items?.data[row]?.[3]?.kind ?? null);
+  });
+  assert.deepEqual(payloadKinds, ['number', 'number', 'text'], 'IPC 载荷里必须保留 Cell 类型');
+
+  // 冻结行列：读的是 Univer 的状态，不是我们的意图
+  assert.deepEqual(await page.evaluate(() => window.sheetdownProbe.freeze()), {
+    rows: 1,
+    columns: 1,
+  });
 
   // 诊断区：只展示、不改判
   const warn = page.locator('[data-testid="diagnostics"] [data-code="formula/not-verified"]');
