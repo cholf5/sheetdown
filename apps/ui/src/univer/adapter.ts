@@ -26,7 +26,7 @@ import {
   VerticalAlign,
   WrapStrategy,
 } from '@univerjs/core';
-import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core';
+import { CalculationMode, UniverSheetsCorePreset } from '@univerjs/preset-sheets-core';
 import UniverPresetSheetsCoreENUS from '@univerjs/preset-sheets-core/locales/en-US';
 import {
   CellValueType,
@@ -40,6 +40,7 @@ import '@univerjs/preset-sheets-core/lib/index.css';
 import type { ResolvedCellStyle, Transaction } from '@sheetdown/model';
 import { selectorForColumns, selectorForRows } from '@sheetdown/model';
 import { fromGrid, type GridEdit } from '../grid-edit';
+import { type RecalcResult, recalcResult } from '../grid-formula';
 import type { Grid } from '../grid-projection';
 import type { ResizeAxis, ResizeRequest } from '../grid-resize';
 import type { StyleSelection } from '../grid-style';
@@ -100,6 +101,19 @@ export type EditHandler = (transaction: Transaction) => boolean | Promise<boolea
 /** 松手那次拖拽：折成事务的活在上层（`grid-resize.ts` 是纯函数）。 */
 export type ResizeHandler = (request: ResizeRequest) => void;
 
+/**
+ * 重算收尾的报告。
+ *
+ * `absorbed` 是**变了值**的公式格数（不是公式格总数）；`rounds` 是「结果已应用」事件数，
+ * 用一个数证明“等到了静默”而不是随手取一个瞬间的值；`timedOut` = 引擎没静默，被兜底定时器收掉。
+ */
+export interface RecalcReport {
+  readonly absorbed: number;
+  readonly rounds: number;
+  readonly warnings: readonly string[];
+  readonly timedOut: boolean;
+}
+
 /** e2e 用的探针：读值、定位光标（定位不动数据）。 */
 export interface SheetdownProbe {
   /** A1 记法的单元格值（Univer 的 A1 解析）；取不到返回 `null` */
@@ -132,6 +146,10 @@ export interface SheetdownProbe {
   selectRows(from: number, count: number): boolean;
   /** 当前工作簿对象 id（e2e 用它断言“没有重建”） */
   workbookId(): string | null;
+  /** 该格的公式源原文（引擎模型里的 `f`）；不是公式格返回 `''`。e2e 靠它钉住“源被注进去了” */
+  formula(a1: string): string | null;
+  /** 最近一次重算收尾的结果，以及现在是不是还在等引擎静默 */
+  recalc(): RecalcReport & { readonly pending: boolean };
   /** 当前选区（读 Univer 的选择模型，含整行/整列/整表类型） */
   selection(): SheetdownSelection | null;
   /**
@@ -195,6 +213,10 @@ export interface GridAdapter {
   cancelPendingResize(): void;
   /** 记一笔“交给主进程的事务”（e2e 靠它断言拖拽期间 0 笔、松手 1 笔） */
   noteApply(): void;
+  /** 重算收尾完成：吸收了几格 / 引擎有没有被超时收掉 / 有哪些警告 */
+  onRecalc(handler: (report: RecalcReport) => void): void;
+  /** 选区变了（公式栏要跟着走）；重复注册替换旧的 */
+  onSelectionChange(handler: (selection: SheetdownSelection | null) => void): void;
   /** 公式编辑这轮不做：用户敲进来的 `=…` 不进事务，只用这句话告诉他为什么 */
   onNotice(listener: (message: string) => void): void;
   dispose(): void;
@@ -254,6 +276,8 @@ interface WritableCell {
   v?: string;
   t?: CellValueType;
   s?: string;
+  /** 公式原文（带 `=`）。注入之后引擎会重算它——重算结果只走收尾那一笔事务 */
+  f?: string;
 }
 
 function toWorkbookData(grid: Grid, index: number): Partial<IWorkbookData> {
@@ -285,6 +309,23 @@ function toWorkbookData(grid: Grid, index: number): Partial<IWorkbookData> {
     });
     if (Object.keys(line).length > 0) cellData[rowIndex] = line;
   });
+
+  // 公式源：`formula.tsv` 的原文（带 `=`）注到对应格上。
+  //
+  // 缓存值（`data.tsv` 里那份）一并带上：算出新值之前格子先显示它，不留一片空白。
+  // 带 `v` 时引擎默认只算“有公式没值”的格（`CalculationMode.WHEN_EMPTY`），
+  // 所以建工作簿时显式要 `FORCED`——否则“缓存值陈旧”的项目一打开就是不重算的。
+  for (const [key, source] of Object.entries(grid.formulas)) {
+    const [rowText = '-1', colText = '-1'] = key.split(':');
+    const row = Number(rowText);
+    const col = Number(colText);
+    if (!Number.isInteger(row) || !Number.isInteger(col)) continue;
+    if (row < 0 || col < 0 || row >= rowCount || col >= columnCount) continue;
+    const line = cellData[row] ?? {};
+    const cached = line[col]?.v;
+    line[col] = cached === undefined ? { f: source } : { f: source, v: cached };
+    cellData[row] = line;
+  }
 
   // 层叠结果直接按格写入；空格子有背景色 / 边框样式的也要建 cellData 条目。
   for (const [key, style] of Object.entries(grid.cellStyles)) {
@@ -424,6 +465,10 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         footer: false,
         contextMenu: false,
         formulaBar: false,
+        // 公式栏是我们自己的（只读，`App.tsx` 里那条），引擎那条不渲染。
+        // **强制重算**：默认 `WHEN_EMPTY` 只算子“有公式但没缓存值”的格，正是“缓存值陈旧”那种
+        // 项目最需要重算的情形（`data.tsv` 里有旧值，`formula.tsv` 才是真来源）。
+        formula: { initialFormulaComputing: CalculationMode.FORCED },
       }),
     ],
   });
@@ -448,6 +493,18 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     cancelledResize = false;
   };
   window.addEventListener('pointerdown', onPointerDown, { capture: true });
+
+  /* ---------------------------------------------------------------- 重算收尾 */
+
+  /** 还在等引擎静默：这期间的值变事件一律不折成事务（否则每一轮重算都会写一笔）。 */
+  let recalcPending = false;
+  /** 收到过几次“结果已应用”：给 e2e 一个“真的等到静默”的证据 */
+  let recalcRounds = 0;
+  let recalcQuietTimer: ReturnType<typeof setTimeout> | null = null;
+  let recalcDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
+  let recalcHandler: ((report: RecalcReport) => void) | null = null;
+  let selectionHandler: ((selection: SheetdownSelection | null) => void) | null = null;
+  let lastRecalc: RecalcReport = { absorbed: 0, rounds: 0, warnings: [], timedOut: false };
 
   const probe: SheetdownProbe = {
     cell(a1) {
@@ -507,6 +564,11 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     selectColumns: (from, count) => selectLines('columns', from, count),
     selectRows: (from, count) => selectLines('rows', from, count),
     workbookId: () => univerAPI.getActiveWorkbook()?.getId() ?? null,
+    formula(a1) {
+      const range = univerAPI.getActiveWorkbook()?.getActiveSheet()?.getRange(a1);
+      return range === undefined ? null : range.getFormula();
+    },
+    recalc: () => ({ ...lastRecalc, pending: recalcPending }),
     selection: () => activeSelectionInfo(),
     applies: () => applyCount,
     columnBoundary: (columnIndex) => boundaryOf('columns', columnIndex),
@@ -527,6 +589,137 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     transactions: () => transactionCount,
   };
   window.sheetdownProbe = probe;
+
+  /** 静默判据：最后一次“结果已应用”之后这么久没有新事件，就认为这轮算完了。 */
+  const RECALC_QUIET_MS = 120;
+  /**
+   * 兜底：引擎永远不静默（依赖链很长 / 异步函数 / 我们自己写错监听）时，到这个点也收尾。
+   * 收尾时不静默也算一个可见事实：报告里 `timedOut = true`。
+   */
+  const RECALC_DEADLINE_MS = 2500;
+
+  /** 订阅引擎自己的两个信号：“每份结果已应用”与“这轮算完了”。 */
+  const formulaEngine = univerAPI.getFormula();
+  const formulaSubscriptions = [
+    formulaEngine.calculationResultApplied(() => {
+      if (!recalcPending) return;
+      recalcRounds += 1;
+      scheduleSettle();
+    }),
+    formulaEngine.calculationEnd(() => {
+      if (recalcPending) scheduleSettle();
+    }),
+  ];
+  const selectionSubscription = [
+    univerAPI.addEvent(univerAPI.Event.SelectionChanged, () =>
+      selectionHandler?.(activeSelectionInfo()),
+    ),
+    // 点击 / 方向键走的是 `selectionMoveEnd$`（`SelectionChanged` 不一定发），两个都听。
+    univerAPI.addEvent(univerAPI.Event.SelectionMoveEnd, () =>
+      selectionHandler?.(activeSelectionInfo()),
+    ),
+  ];
+  /**
+   * 选区轮询（池底）。
+   *
+   * 引擎的选区事件只覆盖它自己驱出来的交互：`activate()` 这种程序化选中、
+   * 以及一部分画布点击路径不会发 `selectionChanged$`——公式栏于是停在上一格。
+   * 轮询只读一个 range，比“猜哪些路径会发事件”便宜也可靠。
+   */
+  let lastSelectionKey = '';
+  const selectionPoller = setInterval(() => {
+    if (selectionHandler === null) return;
+    const info = activeSelectionInfo();
+    const key =
+      info === null ? '' : `${info.kind}|${info.row}|${info.col}|${info.rows}|${info.cols}`;
+    if (key === lastSelectionKey) return;
+    lastSelectionKey = key;
+    selectionHandler(info);
+  }, 150);
+
+  function clearRecalcTimers(): void {
+    if (recalcQuietTimer !== null) clearTimeout(recalcQuietTimer);
+    if (recalcDeadlineTimer !== null) clearTimeout(recalcDeadlineTimer);
+    recalcQuietTimer = null;
+    recalcDeadlineTimer = null;
+  }
+
+  /**
+   * 打开一张带公式的表：从现在到引擎静默之前，值变事件都**不属于用户**。
+   *
+   * 这一窗口是必要的：引擎把重算结果“和用户编辑走同一条命令”写回单元格，
+   * 但那不是第二条写盘路径——只靠这一段把两类事件分开，收尾只认窗口内那一笔。
+   */
+  function beginRecalc(grid: Grid): void {
+    clearRecalcTimers();
+    recalcRounds = 0;
+    lastRecalc = { absorbed: 0, rounds: 0, warnings: [], timedOut: false };
+    if (Object.keys(grid.formulas).length === 0) {
+      recalcPending = false;
+      return;
+    }
+    recalcPending = true;
+    recalcDeadlineTimer = setTimeout(() => settleRecalc(true), RECALC_DEADLINE_MS);
+  }
+
+  function scheduleSettle(): void {
+    if (!recalcPending) return;
+    if (recalcQuietTimer !== null) clearTimeout(recalcQuietTimer);
+    recalcQuietTimer = setTimeout(() => settleRecalc(false), RECALC_QUIET_MS);
+  }
+
+  /**
+   * 收尾：把引擎算完之后的值与快照比一遍，**只把公式格的新值**吸收成一笔事务。
+   *
+   * 三件事一次做完：不接受的格子（非公式格 / 算不出值）还原成基线、网格写回收尾后的矩阵、
+   * 被接受的格子发**一笔** `cells.set`。写成之后 baseline 就是这份矩阵——它真实反映了
+   * “现在和磁盘不一样的那几格”，dirty 因此是诚实的（不把重算偷成 clean，理由见 `grid-formula.ts`）。
+   */
+  function settleRecalc(timedOut: boolean): void {
+    clearRecalcTimers();
+    if (!recalcPending) return;
+    recalcPending = false;
+    const target = shown;
+    if (target === null) return;
+
+    const values = readValues();
+    const result: RecalcResult = recalcResult(target, values);
+    const previous = baseline;
+    baseline = result.display.map((line) => [...line]);
+
+    // 只写回**不接受**的格子（被拒绝的公式值 / 被引擎改动的非公式格）。
+    // 被接受的公式格留在引擎算出来的样子（连 `f` 一起），所以之后再改 A2 引擎仍然会重算 C2。
+    const restore: { row: number; col: number; text: string }[] = [
+      ...result.touched.map((cell) => ({ row: cell.row, col: cell.col, text: cell.before })),
+      ...result.rejected.map((cell) => ({ row: cell.row, col: cell.col, text: cell.before })),
+    ];
+    if (restore.length > 0) restoreCells(restore);
+
+    const report: RecalcReport = {
+      absorbed: result.absorbed.length,
+      rounds: recalcRounds,
+      warnings: result.warnings,
+      timedOut,
+    };
+    lastRecalc = report;
+
+    const transaction = result.transaction;
+    if (transaction === null || handler === null) {
+      recalcHandler?.(report);
+      return;
+    }
+    transactionCount += 1;
+    void Promise.resolve(handler(transaction)).then((accepted) => {
+      // 主进程拒了（校验没过）：网格与基线退回收尾之前，别让界面显示一个不存在的事实。
+      if (!accepted) {
+        baseline = previous;
+        writeValues(previous);
+      }
+      // 报告放在事务落地**之后**：上层收到新快照时会把自己的状态行清空（`setStatus(null)`），
+      // 先说话会被后到的清理盖掉——那样“已重算 N 个公式格”就永远看不见了。
+      recalcHandler?.(report);
+    });
+  }
 
   /**
    * 选中整行 / 整列：`B:C` / `2:4` 本身就是行 / 列区间的 A1 写法，而且与 `style.set` 用的是同一个
@@ -790,6 +983,31 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   }
 
   /** 把值写回网格（`muted` 期间不会反过来触发一次事务）。 */
+  /**
+   * 把公式重新注回引擎。
+   *
+   * `setValues` 是**整块覆盖**，会把格子上的 `f` 一起抹掉——引擎于是不再认为那格是公式，
+   * 之后改 A2 也不会重算 C2（界面静默地停在旧值上）。`f` 的唯一来源是快照里那份 `formula.tsv`，
+   * 所以每次整块写值之后都把它补回去，而不是指望引擎自己记住。
+   */
+  function reapplyFormulas(): void {
+    const grid = shown;
+    const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (grid === null || sheet === undefined) return;
+    for (const [key, source] of Object.entries(grid.formulas)) {
+      const [rowText = '-1', colText = '-1'] = key.split(':');
+      const row = Number(rowText);
+      const col = Number(colText);
+      if (!Number.isInteger(row) || !Number.isInteger(col)) continue;
+      const range = sheet.getRange(row, col, 1, 1);
+      const cached = range.getValue();
+      range.setValue({
+        f: source,
+        ...(cached === null || cached === undefined ? {} : { v: cached }),
+      });
+    }
+  }
+
   function writeValues(values: readonly (readonly string[])[]): void {
     const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
     if (sheet === undefined) return;
@@ -801,6 +1019,25 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       sheet
         .getRange(0, 0, rows, cols)
         .setValues(values.map((line) => Array.from({ length: cols }, (_, i) => line[i] ?? '')));
+      reapplyFormulas();
+    } finally {
+      muted = false;
+    }
+  }
+
+  /**
+   * 逐格写回：只在收尾里用（把被拒绝的公式值 / 被改动的非公式格还原）。
+   *
+   * 不能整块覆盖：那会把别的公式格上的 `f` 一并抹掉（`writeValues` 因此要 `reapplyFormulas`）。
+   */
+  function restoreCells(cells: readonly { row: number; col: number; text: string }[]): void {
+    const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (sheet === undefined) return;
+    muted = true;
+    try {
+      for (const cell of cells) {
+        sheet.getRange(cell.row, cell.col, 1, 1).setValue({ v: cell.text });
+      }
     } finally {
       muted = false;
     }
@@ -825,7 +1062,8 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
 
   function flush(): void {
     flushTimer = null;
-    if (muted || shown === null || handler === null) return;
+    // 重算窗口里的值变事件来自引擎，不是用户：收尾会把它们一次性吸收成一笔。
+    if (muted || recalcPending || shown === null || handler === null) return;
     const current = readValues();
     const edits = diffEdits(baseline, current);
     if (edits.length === 0) return;
@@ -900,9 +1138,21 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     onNotice(listener: (message: string) => void): void {
       notice = listener;
     },
+    onRecalc(next: (report: RecalcReport) => void): void {
+      recalcHandler = next;
+    },
+    onSelectionChange(next: (selection: SheetdownSelection | null) => void): void {
+      selectionHandler = next;
+      selectionHandler?.(activeSelectionInfo());
+    },
     dispose(): void {
       if (flushTimer !== null) clearTimeout(flushTimer);
       flushTimer = null;
+      clearRecalcTimers();
+      recalcPending = false;
+      for (const dispose of formulaSubscriptions) dispose.dispose();
+      for (const dispose of selectionSubscription) dispose.dispose();
+      clearInterval(selectionPoller);
       window.removeEventListener('pointerdown', onPointerDown, { capture: true });
       for (const dispose of listeners.splice(0)) dispose();
       univerAPI.getActiveWorkbook()?.dispose();
@@ -937,6 +1187,9 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     // 值变事件只负责“把这次动作标成有事发生”，真正的 diff 排到栈退完之后算一次。
     const subscription = univerAPI.addEvent(univerAPI.Event.SheetValueChanged, () => schedule());
     listeners.push(() => subscription.dispose());
+    // 公式注入之后立刻开重算窗口（没公式就什么也不做），窗口内不发事务。
+    beginRecalc(grid);
+    selectionHandler?.(activeSelectionInfo());
   }
 
   /** 同一张表、同一形状：只推变了的值与样式（含隐藏 / 宽高），不 dispose 工作表。 */

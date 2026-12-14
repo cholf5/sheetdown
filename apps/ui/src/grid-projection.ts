@@ -44,6 +44,13 @@ export interface Grid {
   readonly hiddenRows: readonly boolean[];
   /** 稀疏的单元格最终属性（key `row:col`，0 起算；含显式取消 `null`） */
   readonly cellStyles: Readonly<Record<string, ResolvedCellStyle>>;
+  /**
+   * 公式源原文（key `row:col`，0 起算；没有公式的格子不在表里）。
+   *
+   * 只用于**显示**（公式栏）与**注入引擎**（`formula.tsv` 是源、`data.tsv` 是值，spec 05 §1）。
+   * 它不参与脏判定：脏是值的比较，公式条目自己的脏由主进程的 `dirtyUnits()` 报。
+   */
+  readonly formulas: Readonly<Record<string, string>>;
   readonly freeze: GridFreeze;
 }
 
@@ -56,6 +63,15 @@ export interface GridSource {
 /** 侧栏 / 标题用的显示名。 */
 export function sheetTitle(sheet: SheetSnapshot): string {
   return sheet.meta?.name ?? sheet.dir;
+}
+
+/** `formula.tsv` 的坐标是 1 起算，网格的 key 是 0 起算：换算只在这一处做。 */
+export function formulasOf(sheet: SheetSnapshot): Readonly<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const formula of sheet.formulas) {
+    out[`${formula.coordinate.row - 1}:${formula.coordinate.col - 1}`] = formula.source;
+  }
+  return out;
 }
 
 export function toGrid(source: GridSource, sheet: string): Grid {
@@ -99,6 +115,7 @@ export function toGrid(source: GridSource, sheet: string): Grid {
     hiddenColumns,
     hiddenRows,
     cellStyles: resolved?.cells ?? {},
+    formulas: formulasOf(found),
     freeze: {
       rows: found.meta?.freezeRows ?? 0,
       columns: found.meta?.freezeCols ?? 0,

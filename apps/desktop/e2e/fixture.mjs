@@ -91,6 +91,78 @@ export async function createFixtureWorkbook(options = {}) {
 }
 
 /**
+ * 公式 e2e 的夹具：一张 `calc` 表，C2 的**缓存值是过期的**。
+ *
+ * A2 = 100、B2 = `keep`（非公式格）、C2 的 `data.tsv` 值是 5，而 `formula.tsv` 里写着 `=A2*2`。
+ * 打开之后引擎必须算出 200，且只把 C2 吸收成一笔事务；B2 一格都不许动。
+ */
+export async function createFormulaFixtureWorkbook(name = 'formula-book') {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-formula-e2e-'));
+  const dir = path.join(root, name);
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'calc',
+        rows: [row('v', 'w', 'doubled'), row(100, 'keep', 5)],
+        // `CellPosition` 1 起算：`{row:2, col:3}` = C2
+        formulas: [{ coordinate: { row: 2, col: 3 }, source: '=A2*2' }],
+      },
+    ],
+  });
+
+  const dataPath = path.join(dir, 'calc', 'data.tsv');
+  const formulaPath = path.join(dir, 'calc', 'formula.tsv');
+  return {
+    dir,
+    async data() {
+      return readFile(dataPath);
+    },
+    async dataText() {
+      return readFile(dataPath, 'utf8');
+    },
+    async formulaText() {
+      return readFile(formulaPath, 'utf8');
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
+ * 算不出值的夹具：D2 的公式调一个不存在的函数，`data.tsv` 里的缓存值是 7。
+ *
+ * 口径是“宁可保留磁盘原值，也不静默写一个说不清的值”：打开后 D2 还是 7、不产生脏、
+ * 状态栏必须报一句人话。
+ */
+export async function createBrokenFormulaFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-formula-broken-e2e-'));
+  const dir = path.join(root, 'broken-book');
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'calc',
+        rows: [row('v', 'broken'), row(100, 7)],
+        formulas: [{ coordinate: { row: 2, col: 2 }, source: '=NOSUCHFUNC(1)' }],
+      },
+    ],
+  });
+
+  const dataPath = path.join(dir, 'calc', 'data.tsv');
+  return {
+    dir,
+    async dataText() {
+      return readFile(dataPath, 'utf8');
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
  * 样式渲染 e2e 的 fixture：一张 `styled` 表 + 一份 `style.css`。
  *
  * 规则故意互相重叠：矩形给底色 / 字号 / 颜色，B 列取消加粗并改颜色，B2 单格又加回来；

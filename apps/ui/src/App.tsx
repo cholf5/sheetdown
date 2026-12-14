@@ -15,6 +15,7 @@ import type {
   WorkbookSnapshot,
 } from '../../desktop/src/shared/ipc';
 import { CommandRegistry } from './commands';
+import { a1Of, recalculatedDirtyCells } from './grid-formula';
 import { type Grid, sheetTitle, toGrid } from './grid-projection';
 import { type ResizeRequest, resizeTransactionForCommand } from './grid-resize';
 import { type SelectionKind, type StyleCommand, styleTransactionForCommand } from './grid-style';
@@ -24,7 +25,7 @@ import {
   type VisibilityCommand,
   visibilityTransactionForCommand,
 } from './grid-visibility';
-import { createGridAdapter, type GridAdapter } from './univer/adapter';
+import { createGridAdapter, type GridAdapter, type SheetdownSelection } from './univer/adapter';
 
 /** 失败结论的人读形态：有 code 就把 code 摆前面，让人能搜。 */
 function codeText(code: string | null, message: string): string {
@@ -97,6 +98,8 @@ export function App(): JSX.Element {
     readonly y: number;
     readonly kind: SelectionKind | null;
   } | null>(null);
+  /** 当前选区（公式栏要跟着它走）：只用来显示，不参与任何判定 */
+  const [selection, setSelection] = useState<SheetdownSelection | null>(null);
 
   // 命令的 `enabled` 与快捷键匹配要读"现在"的状态，所以状态同时留在 ref 里。
   const stateRef = useRef<{ snapshot: WorkbookSnapshot | null; activeSheet: string | null }>({
@@ -354,9 +357,16 @@ export function App(): JSX.Element {
       reportOutcome(await window.sheetdown.reload());
     });
     registry.register(COMMAND_ID.save, async () => {
+      // 保存**前**先数一遍：这一笔里有多少处是“公式重算改出来的值”。只告知，不阻断。
+      const recalculated = recalculatedDirtyCells(
+        stateRef.current.snapshot ?? { sheets: [], dirty: [] },
+      );
       const outcome = await window.sheetdown.save();
       if (outcome.snapshot !== null) applySnapshot(outcome.snapshot);
-      setStatus(saveStatus(outcome));
+      const verdict = saveStatus(outcome);
+      setStatus(
+        recalculated === 0 ? verdict : `${recalculated} 个公式格的值被重算改动；${verdict}`,
+      );
     });
     registry.register(COMMAND_ID.importXlsx, beginImport);
     registry.register(COMMAND_ID.exportXlsx, runExport);
@@ -484,6 +494,18 @@ export function App(): JSX.Element {
       void runResize(request);
     });
     adapter.onNotice((text) => setStatus(text));
+    // 重算收尾：只说“变了几个公式格”。它不落在盘上——保存时才写（值以 data.tsv 为准）。
+    adapter.onRecalc((report) => {
+      const parts: string[] = [];
+      if (report.absorbed > 0) {
+        parts.push(`已重算 ${report.absorbed} 个公式格（值变了，保存时才会写盘）`);
+      }
+      if (report.timedOut) parts.push('引擎重算没有静下来，按超时收尾');
+      parts.push(...report.warnings);
+      if (parts.length > 0) setStatus(parts.join('；'));
+    });
+    // 公式栏：选区一变就重读（只读的显示，不接编辑）。
+    adapter.onSelectionChange(setSelection);
     adapterRef.current = adapter;
     return () => {
       adapter.dispose();
@@ -531,6 +553,21 @@ export function App(): JSX.Element {
           ...hiddenSpans(grid.hiddenRows, 'rows'),
           ...hiddenSpans(grid.hiddenColumns, 'columns'),
         ]);
+
+  // 公式栏：选中的那一格（只取矩形选区的左上格，整行 / 整列 / 整表不显示）。
+  const activeCell =
+    selection !== null && selection.kind === 'cells'
+      ? { row: selection.row, col: selection.col }
+      : null;
+  const formulaSource =
+    grid === null || activeCell === null
+      ? null
+      : (grid.formulas[`${activeCell.row}:${activeCell.col}`] ?? null);
+  const cellText =
+    grid === null || activeCell === null
+      ? ''
+      : (grid.rows[activeCell.row]?.[activeCell.col]?.[1] ?? '');
+  const barText = formulaSource ?? cellText;
 
   return (
     <div className="app">
@@ -762,6 +799,25 @@ export function App(): JSX.Element {
                 {span.label} · 显示
               </button>
             ))}
+          </div>
+        )}
+        {snapshot !== null && (
+          <div className="formula-bar" data-testid="formula-bar">
+            <span className="formula-bar-ref" data-testid="formula-bar-ref">
+              {activeCell === null ? '' : a1Of(activeCell.row, activeCell.col)}
+            </span>
+            <input
+              className="formula-bar-input"
+              data-testid="formula-bar-input"
+              aria-label="公式（只读）"
+              readOnly
+              value={barText}
+              title={
+                formulaSource === null
+                  ? '当前格的值（只读）'
+                  : '公式源原文（只读；改公式下一轮再做）'
+              }
+            />
           </div>
         )}
         <div className="grid-wrap" data-testid="grid-wrap">

@@ -151,6 +151,18 @@ describe('toGrid', () => {
     expect(grid.cellStyles).toEqual({});
   });
 
+  it('公式源按 0 起算的 key 投影出来（formula.tsv 的坐标是 1 起算）', () => {
+    const calc = sheet({
+      dir: 'calc',
+      data: [[textCell('v')], [numberCell('5')]],
+      extent: { rows: 2, cols: 1 },
+      formulas: [{ coordinate: { row: 2, col: 1 }, source: '=A2*2' }],
+    });
+    expect(toGrid({ sheets: [calc], styles: {} }, 'calc').formulas).toEqual({ '1:0': '=A2*2' });
+    // 没有公式就是空表（不是 undefined，调用方不必再判空）
+    expect(toGrid(source, 'items').formulas).toEqual({});
+  });
+
   it('冻结行列跟着快照走，没有 meta 就是 0', () => {
     expect(toGrid(source, 'items').freeze).toEqual({ rows: 1, columns: 2 });
     expect(toGrid(source, 'notes').freeze).toEqual({ rows: 0, columns: 0 });

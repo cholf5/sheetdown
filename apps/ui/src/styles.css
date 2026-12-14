@@ -209,6 +209,46 @@ body {
   background: #fdf1cf;
 }
 
+/* 公式栏：只读。左边是坐标，右边是公式源原文（没公式就是当前格的值）。 */
+.formula-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-bottom: 1px solid #e4e7eb;
+  background: #ffffff;
+}
+
+.formula-bar-ref {
+  flex: 0 0 auto;
+  min-width: 44px;
+  padding: 2px 6px;
+  border: 1px solid #e4e7eb;
+  border-radius: 4px;
+  background: #f7f8fa;
+  color: #374151;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.formula-bar-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: #ffffff;
+  color: #111827;
+  font: inherit;
+  font-size: 12px;
+}
+
+.formula-bar-input:hover {
+  border-color: #e4e7eb;
+}
+
 /* 网格的右键菜单（Univer 的 contextMenu 关掉了，这份是我们自己的）。 */
 .grid-menu {
   position: fixed;
