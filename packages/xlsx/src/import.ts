@@ -24,6 +24,8 @@ import type {
 } from '@sheetdown/model';
 import { colName, isNumberLiteral, numberCell, textCell } from '@sheetdown/model';
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
+import { checkImportLimits, MAX_FILE_BYTES } from './limits.js';
 
 /** 报告里的固定顺序，保证同内容出同序。 */
 const FEATURE_ORDER: readonly DiscardFeature[] = [
@@ -38,6 +40,7 @@ const FEATURE_ORDER: readonly DiscardFeature[] = [
   '布尔值',
   '错误值',
   '公式',
+  '超大数值',
 ];
 
 /**
@@ -73,9 +76,17 @@ function formatDate(value: Date): string {
   return millis === '000' ? `${date} ${time}` : `${date} ${time}.${millis}`;
 }
 
-function numberCellOrText(value: number): Cell {
+/**
+ * 数值字面量就是 `String(n)`。超 2^53 的整数在 xlsx 里本来就是 double，精度丢在 Excel 侧。
+ *
+ * String() 对 |x| ≥ 1e21 或 < 1e-7 会给指数形式，不匹配 v2 数字语法 → 只能落成文本，
+ * 这是**类型降级**，必须报，不能悄悄变。
+ */
+function numberCellOrText(value: number, tally: SheetTally, where: string): Cell {
   const literal = String(value);
-  return isNumberLiteral(literal) ? numberCell(literal) : textCell(literal);
+  if (isNumberLiteral(literal)) return numberCell(literal);
+  tallyCase(tally, '超大数值', where);
+  return textCell(literal);
 }
 
 function address(sheet: string, row: number, col: number): string {
@@ -97,7 +108,7 @@ function toCell(
 
   switch (cell.type) {
     case ExcelJS.ValueType.Number:
-      return numberCellOrText(cell.value as number);
+      return numberCellOrText(cell.value as number, tally, where);
     case ExcelJS.ValueType.String:
       return textCell(value as string);
     case ExcelJS.ValueType.Date:
@@ -118,7 +129,7 @@ function toCell(
       const result = (value as { result?: unknown }).result;
       if (result === undefined || result === null) return textCell('');
       if (result instanceof Date) return textCell(formatDate(result));
-      if (typeof result === 'number') return numberCellOrText(result);
+      if (typeof result === 'number') return numberCellOrText(result, tally, where);
       if (typeof result === 'boolean') {
         tallyCase(tally, '布尔值', where);
         return textCell(result ? 'TRUE' : 'FALSE');
@@ -259,9 +270,40 @@ function trimRows(rows: Cell[][]): SheetData {
   return kept.map((row) => row.slice(0, width));
 }
 
+/** 只读 central directory 里声明的解压后大小，不真正解压。读不到就当 0（交给 exceljs 报错）。 */
+async function declaredZipSize(data: Uint8Array): Promise<number> {
+  try {
+    const zip = await JSZip.loadAsync(data);
+    let total = 0;
+    for (const entry of Object.values(zip.files)) {
+      const size = (entry as unknown as { _data?: { uncompressedSize?: number } })._data
+        ?.uncompressedSize;
+      if (typeof size === 'number') total += size;
+    }
+    return total;
+  } catch {
+    return 0;
+  }
+}
+
 export async function importXlsx(data: Uint8Array): Promise<ImportResult> {
+  if (data.byteLength > MAX_FILE_BYTES) {
+    checkImportLimits({ fileBytes: data.byteLength, uncompressedBytes: 0, sheets: [] });
+  }
+  const uncompressedBytes = await declaredZipSize(data);
+
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(Buffer.from(data) as unknown as ExcelJS.Buffer);
+
+  // 先按声明形状拒，再动手解析：拒就是整份不导，不静默截断
+  checkImportLimits({
+    fileBytes: data.byteLength,
+    uncompressedBytes,
+    sheets: workbook.worksheets.map((worksheet) => ({
+      rows: worksheet.rowCount,
+      cols: worksheet.columnCount,
+    })),
+  });
 
   const sheets: ImportedSheet[] = [];
   const discards: DiscardItem[] = [];
@@ -275,7 +317,7 @@ export async function importXlsx(data: Uint8Array): Promise<ImportResult> {
         sheet: name,
         feature: '隐藏 sheet',
         location: name,
-        detail: '共 1 处，首个在 ' + name,
+        detail: `共 1 处，首个在 ${name}`,
         count: 1,
       });
       continue;

@@ -17,7 +17,8 @@ export type DiscardFeature =
   | '样式'
   | '布尔值'
   | '错误值'
-  | '公式';
+  | '公式'
+  | '超大数值';
 
 /**
  * 一条丢弃报告：按 sheet × 特性聚合，不是一个格子一条。
@@ -49,6 +50,28 @@ export interface ImportedSheet {
  *
  * 不造 Project：没有 index.sd / meta 语义，写盘是下一轮的事。
  */
+/**
+ * 导入被拒（不是数据问题，是容量/形状问题）。
+ *
+ * 拒就是不导，不做静默截断：截断后的表看起来正常，错在哪没人查得到。
+ */
+export type ImportRejectReason =
+  | 'file-too-large'
+  | 'uncompressed-too-large'
+  | 'too-many-sheets'
+  | 'sheet-too-large'
+  | 'too-many-cells';
+
+export class XlsxImportError extends Error {
+  readonly reason: ImportRejectReason;
+
+  constructor(reason: ImportRejectReason, message: string) {
+    super(message);
+    this.name = 'XlsxImportError';
+    this.reason = reason;
+  }
+}
+
 export interface ImportResult {
   readonly sheets: readonly ImportedSheet[];
   readonly discards: readonly DiscardItem[];
