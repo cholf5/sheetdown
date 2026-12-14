@@ -1,8 +1,8 @@
 /**
  * @sheetdown/workbook — workbook 层的读写切片：打开、校验、从 xlsx 新建、规范化（`sd fmt`）、
- * 以及 Document 引擎的第一个切片（单元格事务 + `data.tsv` 行级 patch 保存）。
+ * 以及 Document 引擎（单元格 / 样式 / formula / meta 事务，四个受管文件的 SavePlan）。
  *
- * 还没实现：样式 / meta / formula / sheet 结构事务、冲突调和、watch、草稿。
+ * 还没实现：sheet 结构事务（`trash`）、冲突调和、watch、草稿。
  */
 
 export { checkWorkbook } from './check-workbook.js';

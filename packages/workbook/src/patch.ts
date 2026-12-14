@@ -124,14 +124,20 @@ export function appendSplices(
 }
 
 /**
- * 把 splice 应用到 base 上。从后往前应用，避免偏移漂移。
+ * splice 计划的静态检查：越界、`start > end`、重叠。
  *
- * 非法的 splice（越界、重叠、`start > end`）直接抛错：那是调用方构造错了值，不是格式问题。
+ * 在**构造期**就查（不是写盘时才炸），因为最容易错的是"同一文件里两条规则的位置之间差了一个字符"：
+ * 那会让一条规则的替换打穿另一条。`start` 相同的两条插入不算重叠（它们都插在同一点，
+ * 排在前面的先落在文本里——这正是"补一条规则"与"追加到文末"能共存的原因）。
+ *
+ * 返回具体到区间的说明；空数组表示计划合法。
  */
-export function applySplices(base: string, splices: readonly Splice[]): string {
+export function spliceProblems(base: string, splices: readonly Splice[]): string[] {
+  const problems: string[] = [];
   const ordered = [...splices].sort((a, b) => a.start - b.start || a.end - b.end);
 
   let previousEnd = 0;
+  let previous: Splice | null = null;
   for (const splice of ordered) {
     if (
       !Number.isInteger(splice.start) ||
@@ -140,13 +146,30 @@ export function applySplices(base: string, splices: readonly Splice[]): string {
       splice.start > splice.end ||
       splice.end > base.length
     ) {
-      throw new Error(`splice 越界：[${splice.start}, ${splice.end})，base 长度 ${base.length}`);
+      problems.push(`splice 越界：[${splice.start}, ${splice.end})，base 长度 ${base.length}。`);
+      continue;
     }
     if (splice.start < previousEnd) {
-      throw new Error(`splice 重叠：[${splice.start}, ${splice.end}) 与前一段相交`);
+      problems.push(
+        `splice 重叠：[${splice.start}, ${splice.end}) 与前一段 [${previous?.start}, ${previous?.end}) 相交。`,
+      );
     }
-    previousEnd = splice.end;
+    previousEnd = Math.max(previousEnd, splice.end);
+    previous = splice;
   }
+  return problems;
+}
+
+/**
+ * 把 splice 应用到 base 上。从后往前应用，避免偏移漂移。
+ *
+ * 非法的 splice（越界、重叠、`start > end`）直接抛错：那是调用方构造错了值，不是格式问题。
+ */
+export function applySplices(base: string, splices: readonly Splice[]): string {
+  const problems = spliceProblems(base, splices);
+  if (problems.length > 0) throw new Error(problems[0] as string);
+
+  const ordered = [...splices].sort((a, b) => a.start - b.start || a.end - b.end);
 
   let out = base;
   for (let index = ordered.length - 1; index >= 0; index -= 1) {

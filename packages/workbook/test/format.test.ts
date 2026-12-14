@@ -93,9 +93,10 @@ describe('applyFormat', () => {
     expect(after.sheets.map((sheet) => trimTrailingEmpties(sheet.data))).toEqual(
       before.sheets.map((sheet) => trimTrailingEmpties(sheet.data)),
     );
-    expect(after.sheets.map((sheet) => sheet.style?.rules)).toEqual(
-      before.sheets.map((sheet) => sheet.style?.rules),
-    );
+    const plainRules = (sheet: {
+      style?: { rules: readonly { selector: string; decl: string }[] } | null;
+    }) => sheet.style?.rules.map(({ selector, decl }) => ({ selector, decl })) ?? null;
+    expect(after.sheets.map(plainRules)).toEqual(before.sheets.map(plainRules));
     expect(after.sheets.map((sheet) => sheet.meta?.raw)).toEqual(
       before.sheets.map((sheet) => sheet.meta?.raw),
     );
