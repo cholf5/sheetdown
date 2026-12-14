@@ -8,15 +8,9 @@
 import type { Cell, DataIssue, ParsedTsv } from '@sheetdown/model';
 import { EMPTY_CELL, isNumberLiteral, numberCell, textCell } from '@sheetdown/model';
 import { decodeCell, isQuotedCell } from './escape.js';
+import { splitLines } from './lines.js';
 
 const BOM = '\uFEFF';
-
-/** 物理行切分：接受 `\r\n` 与 `\n`；末尾换行不额外产生空行。 */
-function splitLines(text: string): string[] {
-  const lines = text.split(/\r\n|\n/);
-  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
-  return lines;
-}
 
 export function parseTsv(source: string): ParsedTsv {
   const issues: DataIssue[] = [];
