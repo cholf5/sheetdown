@@ -136,6 +136,15 @@ export interface SaveResult {
   readonly conflict: { readonly file: string } | null;
   readonly failed: { readonly file: string; readonly message: string } | null;
   readonly issues: readonly CheckIssue[];
+  /**
+   * 保存时从磁盘"吸收"的外部改动：我们没碰、但磁盘上的值已经不是快照里那份的行。
+   *
+   * 形如 `[`items:2`, `items:5-6`]`，`sheet 目录名:1 起算的行号[区间]`。它能出现，是因为
+   * baseline 前进后这些行会被当成 clean，用户需要知道"这次存盘顺带变了哪几行"。
+   *
+   * 这是冲突检测落地前的临时口径（设计 §1.1）：将来会变成 reconcile + 可选审阅。
+   */
+  readonly absorbedExternal: readonly string[];
 }
 
 /**

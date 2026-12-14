@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   createFileSystemStorage,
   DocumentOpenError,
+  DocumentSelfCheckError,
   openDocument,
   type Storage,
 } from '../src/index.js';
@@ -264,7 +265,7 @@ describe('check 闸门与自检', () => {
     expect(document.dirty).toBe(true);
   });
 
-  it('未触碰的行本身有非法转义：patch 自检拦住，一个字节不写', async () => {
+  it('未触碰的行本身有非法转义：保存被拦住，一个字节不写（由 check 闸门报诊断）', async () => {
     const original = 'id\tname\n1\tbad\\q\n2\tslime\n';
     const dir = await makeWorkbook({ 'index.sd': INDEX, 'items/data.tsv': original });
     const document = await openDocument(storage, dir);
@@ -275,8 +276,20 @@ describe('check 闸门与自检', () => {
     const result = await document.save();
     expect(result.blocked).toBe(true);
     expect(result.written).toEqual([]);
-    expect(result.issues.some((issue) => issue.level === 'error')).toBe(true);
+    expect(
+      result.issues.some((issue) => issue.level === 'error' && issue.code === 'tsv/unknown-escape'),
+    ).toBe(true);
     expect(await textOf(dir, 'items/data.tsv')).toBe(original);
+  });
+
+  it('patch 自检失败是抛错，不是一条 issue（写下去就是损坏文件）', () => {
+    const error = new DocumentSelfCheckError('items/data.tsv', [
+      '第 2 行（我们改的行）读回来不是期望值。',
+    ]);
+    expect(error.name).toBe('DocumentSelfCheckError');
+    expect(error.file).toBe('items/data.tsv');
+    expect(error.message).toContain('items/data.tsv');
+    expect(error.message).toContain('第 2 行');
   });
 
   it('check 跑在**拟写字节**上：sheet 长高后，磁盘上的 formula/out-of-range 不再出现', async () => {
@@ -323,6 +336,8 @@ describe('外部改动', () => {
     expect(result.ok).toBe(true);
     expect(await textOf(dir, 'items/data.tsv')).toBe('id\tname\n1\torc\n2\tslime\n');
     expect(document.dirty).toBe(false);
+    // CRLF → LF 只是写法变了（语义相等），不算吸收外部改动
+    expect(result.absorbedExternal).toEqual([]);
   });
 
   it('外部改了别的行：放行，只写我们的行，对方原样保留', async () => {
@@ -341,8 +356,31 @@ describe('外部改动', () => {
     expect(result.ok).toBe(true);
     expect(await textOf(dir, 'items/data.tsv')).toBe('id\tname\n1\torc\n2\tslime king\n');
     expect(document.dirty).toBe(false);
+    // 吸收的外部改动必须看得见：第 3 行变了，用户得知道
+    expect(result.absorbedExternal).toEqual(['items:3']);
     // 外部那一行被快照吸收，不会在下一次保存里被写回旧值
     expect(document.snapshot().sheets.get('items')?.data[2]?.[1]).toEqual(textCell('slime king'));
+  });
+
+  it('外部改了两行并被吸收：合成一个行号区间', async () => {
+    const dir = await makeWorkbook({
+      'index.sd': INDEX,
+      'items/data.tsv': 'id\tname\n1\tgoblin\n2\tslime\n3\twolf\n',
+    });
+    const document = await openDocument(storage, dir);
+    document.apply({
+      ops: [{ op: 'cells.set', sheet: 'items', row: 1, col: 1, rows: [[textCell('orc')]] }],
+    });
+
+    await writeFile(
+      fileOf(dir, 'items/data.tsv'),
+      'id\tname\n1\tgoblin\n2\tslime king\n3\twolf king\n',
+      'utf8',
+    );
+
+    const result = await document.save();
+    expect(result.ok).toBe(true);
+    expect(result.absorbedExternal).toEqual(['items:3-4']);
   });
 
   it('计划之后、写盘之前文件又变了：报 conflict，不写', async () => {

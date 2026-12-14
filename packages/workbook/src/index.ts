@@ -6,7 +6,7 @@
  */
 
 export { checkWorkbook } from './check-workbook.js';
-export { DocumentOpenError, openDocument } from './document.js';
+export { DocumentOpenError, DocumentSelfCheckError, openDocument } from './document.js';
 export { createFileSystemStorage } from './filesystem.js';
 export {
   applyFormat,

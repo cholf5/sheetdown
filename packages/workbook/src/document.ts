@@ -15,7 +15,7 @@
  *
  * 不做：样式 / meta / formula / sheet 结构操作、冲突检测与 3-way merge、watch、草稿。
  */
-import { parseTsv, serializeRow, serializeTsv } from '@sheetdown/codec';
+import { parseTsv, serializeTsv } from '@sheetdown/codec';
 import type {
   ApplyResult,
   Cell,
@@ -32,16 +32,16 @@ import type {
   SaveResult,
   SheetData,
   SheetSnapshot,
-  Splice,
   Transaction,
   TransactionProblem,
   WorkbookIssue,
 } from '@sheetdown/model';
-import { EMPTY_CELL, isEmptyCell, isNumberLiteral, MAX_COLUMNS, MAX_ROWS } from '@sheetdown/model';
+import { EMPTY_CELL, isNumberLiteral, MAX_COLUMNS, MAX_ROWS } from '@sheetdown/model';
 import { checkWorkbook } from './check-workbook.js';
+import { cellsEqual, dirtyRows, planDataPatch, rowsEqual, trimRow } from './data-patch.js';
 import { openWorkbook } from './open.js';
 import { withFiles } from './overlay.js';
-import { appendSplices, applySplices, replaceLineSplice, scanLines } from './patch.js';
+import { applySplices } from './patch.js';
 import {
   DATA_FILE,
   FORMULA_FILE,
@@ -67,6 +67,25 @@ export class DocumentOpenError extends Error {
     this.name = 'DocumentOpenError';
     this.code = code;
     this.issues = issues;
+  }
+}
+
+/**
+ * patch 自检失败：**内部不变式被破坏**，不是诊断。
+ *
+ * 这意味着"写下去的文件读回来不是我们算的那份"。把它降级成一条 issue 再继续，就是带着已知
+ * 损坏去写盘。所以直接抛错，并且不写任何文件：`file` 是受影响的 workbook 相对路径，
+ * `problems` 是具体到行号的说明。
+ */
+export class DocumentSelfCheckError extends Error {
+  readonly file: string;
+  readonly problems: readonly string[];
+
+  constructor(file: string, problems: readonly string[]) {
+    super(`patch 自检失败（${file}）：${problems.join('；')}。没有写任何文件。`);
+    this.name = 'DocumentSelfCheckError';
+    this.file = file;
+    this.problems = problems;
   }
 }
 
@@ -177,42 +196,6 @@ async function readBaseline(storage: Storage, dir: string): Promise<Baseline> {
 }
 
 /* ------------------------------------------------------------------ 值比较 */
-
-/** 行末空单元格不是语义（spec 02 §8.1），比较前一律裁掉。 */
-function trimRow(row: readonly Cell[] | undefined): readonly Cell[] {
-  if (row === undefined) return [];
-  let end = row.length;
-  while (end > 0 && isEmptyCell(row[end - 1] as Cell)) end -= 1;
-  return end === row.length ? row : row.slice(0, end);
-}
-
-function cellsEqual(left: Cell | undefined, right: Cell | undefined): boolean {
-  const a = left ?? EMPTY_CELL;
-  const b = right ?? EMPTY_CELL;
-  if (a.kind === 'text' && b.kind === 'text') return a.value === b.value;
-  if (a.kind === 'number' && b.kind === 'number') return a.literal === b.literal;
-  return false;
-}
-
-function rowsEqual(left: readonly Cell[] | undefined, right: readonly Cell[] | undefined): boolean {
-  const a = trimRow(left);
-  const b = trimRow(right);
-  if (a.length !== b.length) return false;
-  for (let index = 0; index < a.length; index += 1) {
-    if (!cellsEqual(a[index], b[index])) return false;
-  }
-  return true;
-}
-
-/** 有差别的物理行号（0 起算）。patch 的单位是整行，所以只算到行。 */
-function dirtyRows(target: SheetData, base: SheetData): number[] {
-  const count = Math.max(target.length, base.length);
-  const rows: number[] = [];
-  for (let row = 0; row < count; row += 1) {
-    if (!rowsEqual(target[row], base[row])) rows.push(row);
-  }
-  return rows;
-}
 
 function dirtyUnitsOf(
   current: ReadonlyMap<string, SheetSnapshot>,
@@ -461,83 +444,23 @@ function notice(file: string, message: string, level: IssueLevel): CheckIssue {
   return { level, code: 'save/notice', file, message };
 }
 
-/**
- * 自检（设计 §4.4）：把写出的字节解析回来，
- * - 我们改过的行必须等于快照里的值；
- * - 没碰的行必须等于 `parse(base)` 的值。
- *
- * 第二条就是"没动未触碰字节"的语义侧证明（字节侧的证明靠 patch 构造：只覆盖 dirty 行的
- * content 区间，偏移来自 base）。
- */
-function verifyPatch(
-  baseRows: SheetData,
-  nextText: string,
-  targetRows: SheetData,
-  dirty: ReadonlySet<number>,
-): string[] {
-  const parsed = parseTsv(nextText);
-  const errors = parsed.issues.filter((issue) => issue.level === 'error');
-  if (errors.length > 0) {
-    return [`patch 写出的字节解析出了 error：${errors.map((item) => item.code).join(', ')}`];
-  }
-
-  const problems: string[] = [];
-  const count = Math.max(baseRows.length, targetRows.length, parsed.data.length);
-  for (let row = 0; row < count; row += 1) {
-    const expected = dirty.has(row) ? targetRows[row] : baseRows[row];
-    if (!rowsEqual(parsed.data[row], expected)) {
-      const which = dirty.has(row) ? '我们改的行' : '未触碰的行';
-      problems.push(`patch 自检失败：第 ${row + 1} 行（${which}）读回来不是期望值。`);
-      if (problems.length >= 3) break;
-    }
-  }
-  return problems;
-}
-
-interface DataPatch {
-  readonly splices: readonly Splice[];
-  readonly text: string;
-  readonly problems: readonly string[];
-}
-
-/**
- * 在 `base`（保存时重读的磁盘文本）上构造 patch。
- *
- * - dirty 行 → 只替换该行的 **content**，行终符不动；
- * - 新增行（行号 ≥ base 的行数）→ 按原文件的行终符习惯追加；中间的空行也要补出来，
- *   否则后面的行会错位（行号就是物理行号）。
- */
-function planDataPatch(
-  base: string,
-  baseRows: SheetData,
-  targetRows: SheetData,
-  dirty: readonly number[],
-): DataPatch {
-  const lines = scanLines(base);
-  const splices: Splice[] = [];
-  const appended: string[] = [];
-  let appendedAt = lines.length;
-
-  for (const row of dirty) {
-    if (row < lines.length) {
-      splices.push(replaceLineSplice(lines, row, serializeRow(targetRows[row] ?? [])));
+/** 把行号（0 起算）合成 1 起算的连续区间：`items:2`、`items:5-6`。 */
+function absorbedRanges(sheetDir: string, rows: readonly number[]): string[] {
+  if (rows.length === 0) return [];
+  const out: string[] = [];
+  let start = rows[0] as number;
+  let previous = start;
+  for (const row of rows.slice(1)) {
+    if (row === previous + 1) {
+      previous = row;
       continue;
     }
-    if (row < appendedAt) continue;
-    for (let index = appendedAt; index <= row; index += 1) {
-      appended.push(serializeRow(targetRows[index] ?? []));
-    }
-    appendedAt = row + 1;
+    out.push(`${sheetDir}:${start + 1}${previous === start ? '' : `-${previous + 1}`}`);
+    start = row;
+    previous = row;
   }
-
-  if (appended.length > 0) splices.push(...appendSplices(base, lines, appended));
-
-  const text = applySplices(base, splices);
-  return {
-    splices,
-    text,
-    problems: verifyPatch(baseRows, text, targetRows, new Set(dirty)),
-  };
+  out.push(`${sheetDir}:${start + 1}${previous === start ? '' : `-${previous + 1}`}`);
+  return out;
 }
 
 /* ------------------------------------------------------------------ Document */
@@ -583,7 +506,6 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
     const writes: FileWrite[] = [];
     const proposed = new Map<string, string>();
     const issues: CheckIssue[] = [];
-    let selfCheckFailed = false;
 
     for (const sheet of sheets.values()) {
       const baseSheet = baselineSheets.get(sheet.dir)?.data ?? [];
@@ -615,17 +537,11 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
 
       const patch = planDataPatch(decoded.text, parseTsv(decoded.text).data, sheet.data, dirty);
       if (patch.problems.length > 0) {
-        selfCheckFailed = true;
-        for (const message of patch.problems) issues.push(notice(file, message, 'error'));
-        continue;
+        // 内部不变式被破坏：不许降级成一条 issue，也不许写盘。
+        throw new DocumentSelfCheckError(file, patch.problems);
       }
       writes.push({ kind: 'splice', file, base: decoded.text, splices: patch.splices });
       proposed.set(file, patch.text);
-    }
-
-    if (selfCheckFailed) {
-      // 写之前就发现"写下去会不对"：一个字节都不写。
-      return { revision, writes: [], issues, blocked: true };
     }
 
     if (writes.length === 0) {
@@ -646,38 +562,50 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
    *
    * 快照也顺带吸收 base 里我们没碰的行（外部改动）：不吸收的话，那些行会立刻变成 dirty，
    * 下一次保存就会把它们写回旧值——那才是真正的吞数据。保存期间的新编辑留在 dirty 里。
+   *
+   * 返回被吸收的行（`items:2` / `items:5-6`），好让调用方告诉用户"这次存盘顺带变了哪几行"：
+   * 静默地改变用户看到的表，和吞数据一样不可接受。
    */
-  const adopt = (file: string, text: string, dirty: ReadonlySet<number>): void => {
+  const adopt = (file: string, text: string, dirty: ReadonlySet<number>): readonly string[] => {
     const bytes = new TextEncoder().encode(text);
     baselineFiles.set(file, { bytes, text, patchable: true });
 
     const slash = file.lastIndexOf('/');
-    if (slash === -1 || file.slice(slash + 1) !== DATA_FILE) return;
+    if (slash === -1 || file.slice(slash + 1) !== DATA_FILE) return [];
     const sheetDir = file.slice(0, slash);
     const written = normalizeSheets(parseTsv(text).data);
     baselineSheets.set(sheetDir, sheetFromData(sheetDir, written));
 
     const current = sheets.get(sheetDir);
-    if (current === undefined) return;
+    if (current === undefined) return [];
 
     const rows: Cell[][] = [];
+    const absorbed: number[] = [];
     const count = Math.max(current.data.length, written.length);
     for (let row = 0; row < count; row += 1) {
-      rows.push((dirty.has(row) ? current.data[row] : written[row])?.slice() ?? []);
+      const ours = dirty.has(row);
+      rows.push((ours ? current.data[row] : written[row])?.slice() ?? []);
+      // 我们没碰、但磁盘上这一行已经不是快照里的值：这就是吸收进来的外部改动。
+      if (!ours && !rowsEqual(current.data[row], written[row])) absorbed.push(row);
     }
     sheets.set(sheetDir, sheetWith(current, rows));
+    return absorbedRanges(sheetDir, absorbed);
   };
 
   const save = async (): Promise<SaveResult> => {
+    const written: string[] = [];
+    const absorbed: string[] = [];
+
     const plan = await buildSavePlan();
     if (plan.blocked) {
       return {
         ok: false,
         blocked: true,
-        written: [],
+        written,
         conflict: null,
         failed: null,
         issues: plan.issues,
+        absorbedExternal: absorbed,
       };
     }
 
@@ -687,7 +615,6 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
       dirtyBySheet.set(sheet.dir, new Set(dirtyRows(sheet.data, base)));
     }
 
-    const written: string[] = [];
     for (const write of plan.writes) {
       const path = joinPath(dir, ...write.file.split('/'));
 
@@ -702,6 +629,7 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
             conflict: { file: write.file },
             failed: null,
             issues: plan.issues,
+            absorbedExternal: absorbed,
           };
         }
       }
@@ -718,16 +646,25 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
           conflict: null,
           failed: { file: write.file, message },
           issues: plan.issues,
+          absorbedExternal: absorbed,
         };
       }
 
       written.push(write.file);
       const slash = write.file.lastIndexOf('/');
       const sheetDir = slash === -1 ? '' : write.file.slice(0, slash);
-      adopt(write.file, text, dirtyBySheet.get(sheetDir) ?? new Set());
+      absorbed.push(...adopt(write.file, text, dirtyBySheet.get(sheetDir) ?? new Set()));
     }
 
-    return { ok: true, blocked: false, written, conflict: null, failed: null, issues: plan.issues };
+    return {
+      ok: true,
+      blocked: false,
+      written,
+      conflict: null,
+      failed: null,
+      issues: plan.issues,
+      absorbedExternal: absorbed,
+    };
   };
 
   return {
