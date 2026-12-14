@@ -1,11 +1,19 @@
 /**
- * @sheetdown/workbook — 打开 workbook 的最小切片：发现 sheet、读 index.sd / data.tsv / meta.toml。
+ * @sheetdown/workbook — workbook 层的读写切片：打开、校验、从 xlsx 新建、规范化（`sd fmt`）。
  *
- * 只读不写。Document 引擎（事务、SavePlan、冲突调和）还没开始。
+ * Document 引擎（事务、SavePlan、冲突调和）还没开始。
  */
 
 export { checkWorkbook } from './check-workbook.js';
 export { createFileSystemStorage } from './filesystem.js';
+export {
+  applyFormat,
+  type FormatBlocked,
+  type FormatBlockReason,
+  type FormatChange,
+  type FormatPlan,
+  planFormat,
+} from './format.js';
 export { openWorkbook } from './open.js';
 export {
   compareCodeUnits,
