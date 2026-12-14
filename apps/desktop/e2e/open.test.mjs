@@ -54,7 +54,8 @@ test('打开 workbook：侧栏 / 单元格 / 诊断 / 冻结', async (t) => {
 
   await page.getByTestId('welcome-open').click();
 
-  await page.getByTestId('sheet-list').waitFor();
+  // 不要只等 `sheet-list`：那个 `<nav>` 在空状态就存在，等它等于什么都没等（并行跑时会撞上这个竞态）。
+  await page.getByTestId('sheet-zzz-notes').waitFor({ timeout: 30_000 });
   const dirs = await page
     .locator('[data-sheet-dir]')
     .evaluateAll((elements) => elements.map((element) => element.getAttribute('data-sheet-dir')));
