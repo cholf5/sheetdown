@@ -1,0 +1,69 @@
+# electron-builder：只产"能装、能跑"的本地包。不发版、不签名、不接自动更新。
+#
+# 三件必须知道的事：
+# 1. **打包进去的只有 `out/`**：主进程 / preload / 渲染层都是 electron-vite 的产物，
+#    `@sheetdown/*` 与 exceljs / jszip 已经打进 `out/main/index.js`（见 electron.vite.config.ts
+#    的 externalizeDepsPlugin 排除表），所以运行时不需要任何 node_modules，asar 里也没有第二份源码。
+# 2. **asar 开着**：没有原生模块、没有子进程、不 spawn 任何东西，主进程只 `require` 内建模块与
+#    electron 本身，所以不需要 asarUnpack。
+# 3. **版本号只有一个来源**：`apps/desktop/package.json` 的 `version`。这里不写字面量。
+appId: app.sheetdown
+productName: Sheetdown
+copyright: Copyright © 2026 Sheetdown contributors
+
+directories:
+  buildResources: build
+  output: release
+
+# 白名单，不是黑名单：仓库里的 src / test / e2e / docs / spec / .git 没有一个能进来。
+files:
+  - out/**/*
+  - package.json
+  - "!**/*.map"
+
+asar: true
+# 没有原生模块，就别跑 node-gyp（CI 上少一个 Python 依赖，也少一次 rebuild 的失败面）。
+npmRebuild: false
+# 直接用 `npm ci` 已经装好的 Electron（相对 apps/desktop），不走 @electron/get 的下载路径：
+# 打包机上往往拉不到 GitHub Release，而这份 dist 本来就在。
+electronDist: ../../node_modules/electron/dist
+
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: zip
+      arch: [x64]
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Sheetdown
+  artifactName: ${productName}-${version}-setup-${arch}.${ext}
+
+# 未签名：没有 Developer ID，也没有公证。用户会看到 Gatekeeper 的"无法验证开发者"。
+mac:
+  icon: build/icon.png
+  category: public.app-category.productivity
+  identity: null
+  notarize: false
+  target:
+    - target: dmg
+      arch: [arm64]
+
+dmg:
+  artifactName: ${productName}-${version}-mac-${arch}.${ext}
+
+linux:
+  icon: build/icon.png
+  category: Office
+  target:
+    - target: AppImage
+      arch: [x64]
+
+appImage:
+  artifactName: ${productName}-${version}-linux-${arch}.${ext}
