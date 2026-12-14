@@ -36,6 +36,9 @@ demo/
 
 因为判定靠 `data.tsv`，不需要任何"排除清单"：没有 `data.tsv` 的目录自然被忽略。
 
+读取时一个 sheet 出错（`meta.toml` 坏了、`data.tsv` 有非法转义）**不阻断其他 sheet**：
+出错的那个进诊断，其余照常读出来。
+
 ## 3. 每个 sheet 一个子目录，名字就是目录名
 
 - **sheet 名 = 目录名**：文件里不写、也不允许重写 sheet 名。
@@ -66,12 +69,16 @@ workbook 根目录下的 TOML 文件，**首职是"这个目录是 workbook"的�
 
 - **允许是空文件**，空文件也是合法 workbook。
 - **空进空出**：空文件保存后仍是空文件，不允许凭空多出一行 `version = 2` 制造 diff。
+- **文件不存在时才主动创建**，写 `version = 2`——这是 v2 里唯一允许“凭空写文件”的地方。
 - **禁止** `sheets` 数组（v1 形状）与 `file` 字段（v2 没有路径语义）：出现即 error。
-- 未知顶层键：忽略 + warn，保存时原样写回。
+- `version` 只校验“是整数”；缺省当 2；高于本版只 warn（`workbook/future-version`）。
+- 未知顶层键：忽略 + warn（`workbook/unknown-key`，逐键一条），保存时原样写回。
+- 写回时**丢掉** `sheets` / `file`：读的时候它们是 error，写的时候不能自己又造一个出来。
+- 规范化（`sd fmt`）只重排字节，**不改 version 的值**：v3 文件 fmt 后还是 v3，降级是保存路径的事。
 - 不要为未来先占位编字段。
 
-对应的诊断码由 workbook 层产生（`workbook/missing-index`、`workbook/invalid-index`、
-`workbook/legacy-sd-file` 等，见 [codes.md](codes.md)），本层尚未实现。
+诊断码：`workbook/invalid-index`、`workbook/v1-layout`、`workbook/unknown-key`、
+`workbook/future-version`（见 [codes.md](codes.md)）；缺少 index.sd 与旧版标记的判定见第 9 节。
 
 ## 6. `meta.toml`
 
@@ -79,8 +86,8 @@ workbook 根目录下的 TOML 文件，**首职是"这个目录是 workbook"的�
 
 | 键 | 类型 | 必填 | 语义 |
 | --- | --- | --- | --- |
-| `version` | 整数 | 建议 | v2 为 `2`；高于本版只 warn（`sheet/future-version`） |
-| `name` | 字符串 | 否 | 显示名；缺省 = 目录名 |
+| `version` | 整数 | 建议 | v2 为 `2`；只校验整数，高于本版只 warn（`sheet/future-version`） |
+| `name` | 非空字符串 | 否 | 显示名；缺省 = 目录名。`name = ""` 是 error，不是空名字 |
 | `order` | 整数 | 否 | 排序键，见第 7 节 |
 | `freeze_rows` | 非负整数 | 否 | 冻结前 N 行；显式写多少就是多少，缺省不冻结 |
 | `freeze_cols` | 非负整数 | 否 | 冻结前 N 列，同上 |
@@ -96,6 +103,9 @@ workbook 根目录下的 TOML 文件，**首职是"这个目录是 workbook"的�
   内联表 → 表段、日期补全小数位。语义不变，写法可能变。
 - 类型或取值不对（`version = "2"`、`order = 1.5`、`freeze_rows = -1` 之类）是
   `sheet/invalid-meta`（error）。
+- `version = 1` 不报也不 warn：v1 的判定在目录结构层（见 9 节），meta 里的 version 不承担迁移语义。
+- TOML 的 `1.0` 与 `1` 在 JS 层不可区分（解析器都给出 `1`）：落在整数位上的浮点写法按值接受，
+  不去原始文本上再扫一遍。`1.5` 这类非整数仍然报错。
 - **不要自己加字段**：`hidden`、`width`、`tab_color` 之类都不存在。要加走 RFC。
 
 ## 7. sheet 的显示顺序
@@ -123,8 +133,11 @@ workbook 根目录下的 TOML 文件，**首职是"这个目录是 workbook"的�
 ## 9. 格式版本与旧布局
 
 - 当前格式是 **v2**，已冻结。
-- **不读 v1**：遇到旧布局报错并给迁移提示（`workbook/legacy-sd-file`），不猜着读。
-- 开源版**不提供迁移器**（见架构文档 §6.1、§8）。
+- 旧布局的判定在**目录结构层**，不在 `meta.toml` / `index.sd` 的 `version` 字段上：
+  - 目录里有 `X.sd` 却没有 `index.sd` → `workbook/legacy-sd-file`（error）；
+  - `index.sd` 里出现 `sheets` 数组（v1 的 `.sd` 形状）→ `workbook/v1-layout`（error）。
+- **不读 v1**：遇到旧布局只报错并提示，不猜着读，也不自动改写。
+- 开源版**不提供迁移器**（见架构文档 §6.1、§8）：v0.1 报错 + 提示手工迁移。
 
 ## 10. 没有的东西
 
