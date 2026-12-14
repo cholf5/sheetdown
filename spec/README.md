@@ -26,7 +26,8 @@
 
 `sd check --json` 的**字段形状**同样是契约：顶层 `version` / `issues` / `summary`，issue 固定
 `level` / `code` / `file` / `message`，`sheet` / `row` / `col` 有才出现；`file` 是 workbook 相对路径，
-JSON 里不得出现绝对路径。字段变化要 +`version`。
+JSON 里不得出现绝对路径。字段变化要 +`version`。输出以一个换行结尾（`JSON.stringify` 的结果 + `\n`），
+便于终端与 shell 管道，也让快照能按字节断言。
 
 ## 写法约定
 
