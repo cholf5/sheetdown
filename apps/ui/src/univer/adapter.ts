@@ -228,6 +228,14 @@ export interface GridAdapter {
    * 松手那次拖拽（列宽 / 行高）。适配器已经把引擎的两条 resize 命令接管掉，
    * 这里拿到的是**语义**（哪一行 / 列、从多少到多少），不产生任何事务。
    */
+  /**
+   * 把光标放到某个格子上（0 起算）。
+   *
+   * 存在的理由只有一个：**末尾加行之后要能马上开始录**。加行会让形状变化、投影整份重建，
+   * 选区会回到 A1；不把人送回去，用户就得自己在网格里重新找那一行。
+   * 形状重建是异步的（下一次 `project`），所以这里记一个"待生效的选区"，重建完再落。
+   */
+  selectCell(row: number, col: number): void;
   onResize(handler: ResizeHandler): void;
   /**
    * 下一笔宽度 / 高度变化**丢掉**（Esc）。只标一个旗，由下一次 pointerdown 清掉，
@@ -303,6 +311,37 @@ interface WritableCell {
   f?: string;
 }
 
+/**
+ * 网格实际画出来的行 / 列数 = 数据范围 + 末尾的草稿区。
+ *
+ * 草稿区是"在最后一行的下面 / 最后一列的右边直接输入"的落点：引擎只会画到 rowCount，
+ * 少画那一格，用户就永远点不到边界外（只能先点加行）。草稿区里没有内容、也不算 extent：
+ * 一旦敲进去，值会以 extent 之外的 `cells.set` 交给主进程，Document 再把行扩出来。
+ */
+function renderedRows(grid: Grid): number {
+  return Math.max(grid.rowCount + grid.draftRows, 1);
+}
+
+function renderedColumns(grid: Grid): number {
+  return Math.max(grid.columnCount + grid.draftColumns, 1);
+}
+
+/** 数据范围的形状（不含草稿区）。写回与"变没变"都只在这个范围里算。 */
+function dataRows(grid: Grid): number {
+  return Math.max(grid.rowCount, 1);
+}
+
+function dataColumns(grid: Grid): number {
+  return Math.max(grid.columnCount, 1);
+}
+
+/** 取左上角那块**数据范围**（丢掉草稿区那几行 / 列）。 */
+function dataPart(grid: Grid, matrix: readonly (readonly string[])[]): string[][] {
+  return Array.from({ length: dataRows(grid) }, (_, row) =>
+    Array.from({ length: dataColumns(grid) }, (_, col) => matrix[row]?.[col] ?? ''),
+  );
+}
+
 function toWorkbookData(grid: Grid, index: number): Partial<IWorkbookData> {
   const styles: Record<string, IStyleData> = {};
   const styleIds = new Map<string, string>();
@@ -319,8 +358,8 @@ function toWorkbookData(grid: Grid, index: number): Partial<IWorkbookData> {
     return id;
   };
 
-  const rowCount = Math.max(grid.rowCount, 1);
-  const columnCount = Math.max(grid.columnCount, 1);
+  const rowCount = renderedRows(grid);
+  const columnCount = renderedColumns(grid);
   const cellData: Record<number, Record<number, WritableCell>> = {};
   grid.rows.forEach((row, rowIndex) => {
     const line: Record<number, WritableCell> = {};
@@ -514,6 +553,8 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   let applyCount = 0;
   let muted = false;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 待生效的选区（形状重建之后才落得上）：只有一个来源——末尾加行。 */
+  let pendingSelection: { row: number; col: number } | null = null;
   let handler: EditHandler | null = null;
   let resizeHandler: ResizeHandler | null = null;
   /** Esc 过：下一笔宽度 / 高度变化丢掉；每个 pointerdown 清一次 */
@@ -1066,6 +1107,29 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
    * 选中整行 / 整列：`B:C` / `2:4` 本身就是行 / 列区间的 A1 写法，而且与 `style.set` 用的是同一个
    * 构造函数，所以“选中的东西”和“写进 style.css 的东西”不会对不上。
    */
+  /**
+   * 把记下的选区落到网格上（重建之后调用；**落成功才清掉**）。
+   *
+   * 落不上是**正常**的：刚加完行时引擎那边还是旧形状（少一行），`getRange` 会越界。
+   * 那就在下一份投影里再落——重建是异步的，这里不能把"待生效"丢了，也不能抛给上层
+   * （抛出去就是一个没人接的异常，用户看到的只是"光标没过去"）。
+   */
+  function applyPendingSelection(): void {
+    if (pendingSelection === null) return;
+    const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (sheet === undefined) return;
+    const target = pendingSelection;
+    let range: { activate(): void } | undefined;
+    try {
+      range = sheet.getRange(target.row, target.col, 1, 1);
+    } catch {
+      return;
+    }
+    if (range === undefined) return;
+    range.activate();
+    pendingSelection = null;
+  }
+
   function selectLines(kind: 'rows' | 'columns', from: number, count: number): boolean {
     const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
     if (sheet === undefined) return false;
@@ -1366,25 +1430,61 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     writeCells(cells);
   }
 
+  /**
+   * 只写**真的变了**的那几块（`diffEdits` 的结果）。
+   *
+   * 为什么不整份写：整块 `setValues` 会把没变的格子也重写一遍，于是"用户刚敲进去的数字"
+   * 会被我们自己的写回改成文本格（`{v, t: STRING}`）——界面上看到的是 `50` 变成 `'50'`。
+   * 值没变就不该碰它，这条对公式格更重要（整块写会把格子上的 `f` 抹掉，只能靠 `healFormulas` 补）。
+   */
+  function writeEdits(edits: readonly GridEdit[]): void {
+    const cells: WriteCell[] = [];
+    for (const edit of edits) {
+      edit.values.forEach((line, rowOffset) => {
+        line.forEach((text, colOffset) => {
+          cells.push({ row: edit.row + rowOffset, col: edit.col + colOffset, text });
+        });
+      });
+    }
+    writeCells(cells);
+  }
+
   function restoreCells(cells: readonly { row: number; col: number; text: string }[]): void {
     writeCells(cells.map((cell) => ({ row: cell.row, col: cell.col, text: cell.text })));
   }
 
-  /** 当前网格里的文本矩阵（按基线的形状读，超出的格子本来就不在投影里）。 */
-  function readValues(): string[][] {
+  /**
+   * 当前网格里的文本矩阵。
+   *
+   * 默认只读**数据范围**（`shown` 的 extent）：草稿区不是数据，把它掺进只有引擎关心的路径
+   * （重算收尾 / 变化判定 / 整块写回）里，等于凭空多出一行一列让引擎算——
+   * 那正是"改完 A2、A2 却变成文本格"这类怪事最容易钻进来的地方。
+   * 需要连草稿区一起读的只有一处：`flush`（用户可能正好敲在边界外的那一格上）。
+   */
+  function readValues(rows?: number, cols?: number): string[][] {
     const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
     if (sheet === undefined) return baseline;
-    const rows = Math.max(baseline.length, 1);
-    const cols = Math.max(
-      baseline.reduce((max, line) => Math.max(max, line.length), 0),
-      1,
-    );
-    const values = sheet.getRange(0, 0, rows, cols).getValues();
+    const rowCount = rows ?? (shown === null ? Math.max(baseline.length, 1) : dataRows(shown));
+    const colCount =
+      cols ??
+      (shown === null
+        ? Math.max(
+            baseline.reduce((max, line) => Math.max(max, line.length), 0),
+            1,
+          )
+        : dataColumns(shown));
+    const values = sheet.getRange(0, 0, rowCount, colCount).getValues();
     return sized(
       values.map((line) => line.map((value) => literalOf(value))),
-      rows,
-      cols,
+      rowCount,
+      colCount,
     );
+  }
+
+  /** 连**草稿区**一起读：只在 `flush` 里用（边界外那一格敲进去的值也得看得见）。 */
+  function readRenderedValues(): string[][] {
+    if (shown === null) return readValues();
+    return readValues(renderedRows(shown), renderedColumns(shown));
   }
 
   function flush(): void {
@@ -1392,7 +1492,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     // 重算窗口 / 引擎正在算：这两种期间的值变都来自引擎，不是用户；收尾会吸收成一笔。
     if (muted || recalcPending || calculating || shown === null || handler === null) return;
     const engine = engineFormulas();
-    const current = readValues();
+    const current = readRenderedValues();
 
     // 公式格读出来是空值，只可能是"还在算"（新公式刚落地、`v` 还没回来）。
     // 那不是"用户清空了这一格"：保留基线里的值，等算完那一次 flush 再来。
@@ -1472,6 +1572,10 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         cols: info.cols,
       };
     },
+    selectCell(row: number, col: number): void {
+      pendingSelection = { row, col };
+      applyPendingSelection();
+    },
     selectColumns(from: number, count: number): boolean {
       return selectLines('columns', from, count);
     },
@@ -1525,6 +1629,8 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       grid.freeze.columns,
       grid.rowCount,
       grid.columnCount,
+      grid.draftRows,
+      grid.draftColumns,
     ].join('|');
   }
 
@@ -1539,13 +1645,15 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     rejectedFormulas.clear();
     shown = grid;
     shownKey = key;
-    baseline = sized(matrixOf(grid), Math.max(grid.rowCount, 1), Math.max(grid.columnCount, 1));
+    baseline = sized(matrixOf(grid), renderedRows(grid), renderedColumns(grid));
+
     for (const dispose of listeners.splice(0)) dispose();
     // 值变事件只负责“把这次动作标成有事发生”，真正的 diff 排到栈退完之后算一次。
     const subscription = univerAPI.addEvent(univerAPI.Event.SheetValueChanged, () => schedule());
     listeners.push(() => subscription.dispose());
     // 公式注入之后立刻开重算窗口（没公式就什么也不做），窗口内不发事务。
     beginRecalc(grid);
+    applyPendingSelection();
     selectionHandler?.(activeSelectionInfo());
   }
 
@@ -1553,11 +1661,12 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   function sync(grid: Grid): void {
     const previous = shown;
     shown = grid;
-    const next = sized(matrixOf(grid), Math.max(grid.rowCount, 1), Math.max(grid.columnCount, 1));
-    const current = readValues();
-    const changed = diffEdits(current, next).length > 0;
+    const next = sized(matrixOf(grid), renderedRows(grid), renderedColumns(grid));
+    // 只对**数据范围**判变化、也只写**真的变了**的那几块：草稿区不是数据，
+    // 没变的格子也不该被重写一遍（重写会改掉格子类型、抹掉 `f`，只为了写出同一份文本）。
+    const edits = diffEdits(readValues(), dataPart(grid, next));
     baseline = next;
-    if (changed) writeValues(next);
+    if (edits.length > 0) writeEdits(edits);
     if (previous !== null) {
       muted = true;
       try {
@@ -1566,6 +1675,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         muted = false;
       }
     }
+    applyPendingSelection();
     // 快照落地之后对一遍 `f`：引擎的 undo 回灌 / 整块 setValues 都可能把它丢掉。
     healFormulas();
   }

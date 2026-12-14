@@ -19,6 +19,8 @@ function gridOf(
     rows,
     rowCount: rows.length,
     columnCount: Math.max(1, ...rows.map((row) => row.length)),
+    draftRows: 1,
+    draftColumns: 1,
     columnWidths: [],
     rowHeights: [],
     hiddenColumns: [],

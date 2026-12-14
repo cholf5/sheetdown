@@ -15,6 +15,7 @@ import type {
   WorkbookSnapshot,
 } from '../../desktop/src/shared/ipc';
 import { CommandRegistry } from './commands';
+import { appendCount, appendedColumns, appendRowsTransaction } from './grid-extent';
 import { a1Of, recalculatedDirtyCells } from './grid-formula';
 import { type Grid, sheetTitle, toGrid } from './grid-projection';
 import { type ResizeRequest, resizeTransactionForCommand } from './grid-resize';
@@ -74,6 +75,9 @@ const VISIBILITY_ITEMS: readonly { command: VisibilityCommand; id: CommandId }[]
   { command: 'show-columns', id: COMMAND_ID.showColumns },
 ];
 
+/** 右键菜单最上面两项：末尾加行 / 加列（不要求选区，所以永远可用）。 */
+const EXTENT_ITEMS: readonly CommandId[] = [COMMAND_ID.appendRows, COMMAND_ID.appendColumns];
+
 /**
  * 一个 workbook 的视图：左边 sheet 列表、中间网格、底下诊断与状态栏。
  *
@@ -100,6 +104,15 @@ export function App(): JSX.Element {
   } | null>(null);
   /** 当前选区（公式栏要跟着它走）：只用来显示，不参与任何判定 */
   const [selection, setSelection] = useState<SheetdownSelection | null>(null);
+  /**
+   * 每张表"加列"拓出来的列数（key = sheet 目录名）。
+   *
+   * 这是一份**视图状态**，不是数据：空列在 `data.tsv` 里无法表达（列数 = 全表最大列数，
+   * 行末空单元格写出时一律省略）。加列只是把可编辑范围往右拓，等真的写进内容才落盘。
+   * 所以它不进快照、不进 dirty，重开窗口就回到默认的一格草稿列。
+   */
+  const [draftColumns, setDraftColumns] = useState<Record<string, number>>({});
+  const workbookDirRef = useRef<string | null>(null);
 
   // 命令的 `enabled` 与快捷键匹配要读"现在"的状态，所以状态同时留在 ref 里。
   const stateRef = useRef<{ snapshot: WorkbookSnapshot | null; activeSheet: string | null }>({
@@ -117,6 +130,11 @@ export function App(): JSX.Element {
   const bgInputRef = useRef<HTMLInputElement | null>(null);
 
   const applySnapshot = useCallback((next: WorkbookSnapshot | null) => {
+    // 换了一个 workbook：加列拓出来的宽度不再属于新文档（D 列存不存在是每张表自己的事）。
+    if ((next?.dir ?? null) !== workbookDirRef.current) {
+      workbookDirRef.current = next?.dir ?? null;
+      setDraftColumns({});
+    }
     setSnapshot(next);
     setActiveSheet((current) => {
       if (next === null) return null;
@@ -342,6 +360,55 @@ export function App(): JSX.Element {
     [runVisibility],
   );
 
+  /**
+   * 末尾加行：真的改数据（空行 = 文件里的一个行终符，spec 02 §3）。
+   *
+   * 不弹输入框、不问加几行以外的任何事：加完就是 dirty，`Ctrl/Cmd+S` 落盘，重开还在。
+   */
+  const runAppendRows = useCallback(
+    async (argument?: string): Promise<void> => {
+      const sheet = stateRef.current.activeSheet;
+      if (sheet === null) return;
+      const count = appendCount(argument);
+      if (count === null) {
+        setStatus('加几行要写一个 ≥ 1 的整数。');
+        return;
+      }
+      const firstNewRow =
+        stateRef.current.snapshot?.sheets.find((it) => it.dir === sheet)?.extent?.rows ?? 0;
+      const outcome = await applyTransaction(appendRowsTransaction(sheet, count));
+      if (reportApply(outcome)) {
+        // 加行之后把光标送到第一行新增行上：接下来直接敲字就是录新数据，
+        // 不用用户自己再在网格里找回那一行（形状变了会整份重建，选区会回 A1）。
+        adapterRef.current?.selectCell(firstNewRow, 0);
+        setStatus(`已在末尾加 ${count} 行（空行本身也会存盘：它就是 data.tsv 里的一行）`);
+      }
+    },
+    [applyTransaction, reportApply],
+  );
+
+  /**
+   * 末尾加列：只把可编辑范围往右拓（空列写不进 `data.tsv`，见 `grid-extent.ts`）。
+   *
+   * 说人话很重要：这一下**不产生未保存改动**。说成"已加两列"而不解释，用户会以为存盘之后还在。
+   */
+  const runAppendColumns = useCallback((argument?: string): void => {
+    const sheet = stateRef.current.activeSheet;
+    if (sheet === null) return;
+    const count = appendCount(argument);
+    if (count === null) {
+      setStatus('加几列要写一个 ≥ 1 的整数。');
+      return;
+    }
+    setDraftColumns((current) => ({
+      ...current,
+      [sheet]: appendedColumns(current[sheet] ?? 0, count),
+    }));
+    setStatus(
+      `已在末尾加 ${count} 列（空列写不进 data.tsv：往新增的那几列里填内容，那几列才会随内容一起保存）`,
+    );
+  }, []);
+
   /** 右键菜单：Univer 的 contextMenu 是关着的，这里开自己的（不拦就什么都弹不出来）。 */
   const openGridMenu = useCallback((event: MouseEvent): void => {
     event.preventDefault();
@@ -395,6 +462,8 @@ export function App(): JSX.Element {
     registry.register(COMMAND_ID.hideColumns, () => runVisibility('hide-columns'));
     registry.register(COMMAND_ID.showRows, () => runVisibility('show-rows'));
     registry.register(COMMAND_ID.showColumns, () => runVisibility('show-columns'));
+    registry.register(COMMAND_ID.appendRows, (arg) => runAppendRows(arg));
+    registry.register(COMMAND_ID.appendColumns, (arg) => runAppendColumns(arg));
   }, [
     registry,
     reportOutcome,
@@ -404,6 +473,8 @@ export function App(): JSX.Element {
     beginImport,
     runExport,
     runVisibility,
+    runAppendRows,
+    runAppendColumns,
   ]);
 
   // 挂载时拉一次 + 订阅推送：推送与拉取谁先到都不会把界面留空。
@@ -513,9 +584,13 @@ export function App(): JSX.Element {
     };
   }, [hasWorkbook, reportApply, applyTransaction, runResize]);
 
+  const draftOfActive = activeSheet === null ? 0 : (draftColumns[activeSheet] ?? 0);
   const grid = useMemo(
-    () => (snapshot !== null && activeSheet !== null ? toGrid(snapshot, activeSheet) : null),
-    [snapshot, activeSheet],
+    () =>
+      snapshot !== null && activeSheet !== null
+        ? toGrid(snapshot, activeSheet, { columns: draftOfActive + 1 })
+        : null,
+    [snapshot, activeSheet, draftOfActive],
   );
   gridRef.current = grid;
 
@@ -912,6 +987,26 @@ export function App(): JSX.Element {
           style={{ left: gridMenu.x, top: gridMenu.y }}
           onContextMenu={(event) => event.preventDefault()}
         >
+          {EXTENT_ITEMS.map((id) => {
+            const meta = commandById(id);
+            return (
+              <button
+                key={id}
+                type="button"
+                role="menuitem"
+                className="grid-menu-item"
+                data-testid={`menu-${id}`}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  setGridMenu(null);
+                  void registry.run(id);
+                }}
+              >
+                <span>{meta.title}</span>
+              </button>
+            );
+          })}
+          <hr className="grid-menu-sep" />
           {VISIBILITY_ITEMS.map(({ command, id }) => {
             const meta = commandById(id);
             const axis = command.endsWith('columns') ? 'columns' : 'rows';
@@ -942,8 +1037,8 @@ export function App(): JSX.Element {
           })}
           <p className="grid-menu-hint" data-testid="grid-menu-hint">
             {gridMenu.kind === 'rows' || gridMenu.kind === 'columns'
-              ? '作用于当前选中的整行 / 整列'
-              : '先点列标或行号，选中要处理的整行 / 整列'}
+              ? '隐藏 / 取消隐藏作用于当前选中的整行 / 整列'
+              : '加行 / 加列不需要选区；隐藏与取消隐藏要先点列标或行号'}
           </p>
         </div>
       )}

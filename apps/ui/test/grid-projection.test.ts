@@ -185,4 +185,20 @@ describe('toGrid', () => {
   it('快照里没有这张表就抛（调用方拿错了 sheet 名，不该静默画空）', () => {
     expect(() => toGrid(source, 'missing')).toThrow(/没有 sheet/);
   });
+
+  it('默认不额外画草稿行 / 列：加行加列都是显式命令', () => {
+    const grid = toGrid(source, 'items');
+    expect(grid.draftRows).toBe(0);
+    expect(grid.draftColumns).toBe(0);
+    // 草稿区**不进** rowCount / columnCount：那是数据范围，不是画出来的范围。
+    expect(grid.rowCount).toBe(3);
+    expect(grid.columnCount).toBe(3);
+  });
+
+  it('加列只把草稿列数往右拓，数据范围与值都不动', () => {
+    const grid = toGrid(source, 'items', { columns: 3 });
+    expect(grid.draftColumns).toBe(3);
+    expect(grid.columnCount).toBe(3);
+    expect(grid.rows).toHaveLength(3);
+  });
 });

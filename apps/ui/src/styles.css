@@ -295,6 +295,14 @@ body {
   font-size: 11px;
 }
 
+/* 末尾加行 / 加列与“隐藏 / 取消隐藏”是两类事：用一条分割线分开。 */
+.grid-menu-sep {
+  height: 0;
+  margin: 4px 2px;
+  border: 0;
+  border-top: 1px solid #e4e7eb;
+}
+
 .grid-menu-hint {
   margin: 4px 2px 2px;
   padding: 0 6px;

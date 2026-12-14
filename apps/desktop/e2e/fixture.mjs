@@ -405,3 +405,37 @@ export async function createXlsxFixture(name = 'fixture-orders') {
     },
   };
 }
+
+/**
+ * 末尾扩展 e2e 的夹具：一张 **3 行 × 2 列** 的 `grid` 表，字节已知、没有样式与公式。
+ *
+ * 3×2 是故意的：加 3 行之后第 4/5/6 行原本不存在，加 2 列之后 C/D 列原本不存在。
+ * `data.tsv` 的原始字节是 `a\tb\n1\t2\n3\t4\n` —— e2e 拿它做逐字节比对。
+ */
+export async function createExtentFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-extent-e2e-'));
+  const dir = path.join(root, 'extent-book');
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'grid',
+        rows: [row('a', 'b'), row(1, 2), row(3, 4)],
+      },
+    ],
+  });
+
+  const dataPath = path.join(dir, 'grid', 'data.tsv');
+  return {
+    dir,
+    async data() {
+      return readFile(dataPath);
+    },
+    async dataText() {
+      return readFile(dataPath, 'utf8');
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}

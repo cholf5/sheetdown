@@ -14,6 +14,7 @@ apps/ui/
   src/grid-style.ts      # 样式命令 → style.set Transaction（含取消值与选区边界）
   src/grid-visibility.ts # 隐藏 / 取消隐藏行列 → style.set（行 / 列选择器 + 幂等）
   src/grid-resize.ts     # 列宽 / 行高拖拽松手 → style.set（钳位 + 无变化不发）
+  src/grid-extent.ts     # 末尾加行（rows.append）/ 加列（视图宽度）：两者为什么不对称
   src/commands.ts        # 命令注册表（run 的渲染层实现 + 快捷键匹配）
   src/univer/adapter.ts  # 唯一 import @univerjs/* 的地方（两个方向 + 就地样式同步）
   test/                  # toGrid / fromGrid / grid-style / 快捷键匹配的单测
@@ -40,8 +41,10 @@ interface Grid {
   sheet: string;                              // sheet 目录名（身份）
   title: string;                              // meta.name，缺省是目录名
   rows: readonly (readonly GridCell[])[];     // GridCell = [kind, text]
-  rowCount: number;
-  columnCount: number;
+  rowCount: number;                           // 数据行数（不含草稿区）
+  columnCount: number;                        // 数据列数（不含草稿区）
+  draftRows: number;                          // 末尾多画的空白行（不是数据）
+  draftColumns: number;                       // 末尾多画的空白列（不是数据，见“末尾扩展”）
   columnWidths: readonly (number | null)[];   // 像素；null = 默认列宽
   rowHeights: readonly (number | null)[];     // 像素；null = 默认行高
   hiddenColumns: readonly boolean[];          // 隐藏列
@@ -210,6 +213,26 @@ Univer 自带的隐藏 / 显示行列命令（`sheet.command.set-rows-hidden`、
 `set-worksheet-col-width` / `set-worksheet-row-height`，隐藏走 `set-col-hidden|visible` /
 `set-row-hidden|visible`，它们都在前一张表里。
 
+## 末尾扩展：行能存，列只在有内容时存在
+
+网格只会画到快照的 extent，而录新数据总发生在边界上。所以界面上有两件不同的事：
+
+- **右键菜单的"在末尾加行"**：一笔 `rows.append`。空行**能**被文件表达——一条物理行 = 一行数据，
+  行终符就是它，`a\n\n\n` 是 3 行（spec 02 §3）。所以它是脏的、会被保存、重开还在。
+  加完之后**光标直接落在第一行新增行上**（`selectCell` 记一个待生效选区，形状重建完再落），
+  接下来那一笔就是"录下一行"，不用再自己找。
+- **右键菜单的"在末尾加列"**：只把 `draftColumns` 调大（视图状态，不进快照、不进 dirty）。
+  空列在 `data.tsv` 里没有任何写法：列数取全表最大列数，而行末空单元格写出时一律省略。
+  硬要保留只能写尾随制表符，那是非规范形态（`sd fmt` 会吃掉），所以不做。
+  状态栏会直说这件事，不做一个"看起来成功、重开就没了"的按钮。
+
+**为什么没有"末尾常驻一格草稿行"**：本来想让"最后一行下面"直接能点（`draftRows` 默认 1）。
+实测那个多余的行会挤动重算收尾的时序——`=A2*2` 那条 e2e 里，改完被引用的格之后
+公式格上的 `f` 会有一小段时间读不回来。所以这一版把它收回成 0，改由"加行 + 光标落位"承担。
+
+`draftColumns` 按 sheet 记，换 workbook 就清空；`rows.append` 走的是 `Document.apply`，
+与其它事务同一条校验（`count` 是 ≥ 1 的整数、行数不越 Excel 上限）。
+
 ## 命令注册表
 
 `id / title / shortcut / enabled` 只有一份，在 `apps/desktop/src/shared/commands.ts`
@@ -230,6 +253,8 @@ Univer 自带的隐藏 / 显示行列命令（`sheet.command.set-rows-hidden`、
 | `view.hide-columns` | 隐藏列 | CmdOrCtrl+0 | `style.set` `B:C { hidden }` |
 | `view.show-rows` | 取消隐藏行 | CmdOrCtrl+Shift+9 | `style.set` … `{ hidden: false }` |
 | `view.show-columns` | 取消隐藏列 | CmdOrCtrl+Shift+0 | `style.set` … `{ hidden: false }` |
+| `sheet.append-rows` | 在末尾加行 | — | `rows.append`（空行会存盘，它是一行真的数据） |
+| `sheet.append-columns` | 在末尾加列 | — | 只把 `draftColumns` 调大；空列写不进 `data.tsv` |
 
 导入分两段：先只选（文件 + 父目录），再确认目录名。界面只在第二段出现一个提示框，
 不改名字就按"文件名去扩展名"直接导入；导入写进新目录并在**新窗口**打开，当前窗口的 workbook 不动。
@@ -245,7 +270,8 @@ Univer 侧只拆了两道闸：`workbook.setEditable(true)`，以及不渲染工
 工作簿）、数据源是快照的副本、以及**没有写文件的路径**。
 
 右键菜单是**应用层自己的**（Univer 的 `contextMenu` 关着）：一个 `window` 捕获阶段的
-`contextmenu` 监听开菜单，菜单项就是那四条隐藏行列命令。挂在捕获阶段的原因与快捷键一样——
+`contextmenu` 监听开菜单。菜单分两段：上面是"末尾加行 / 加列"（不需要选区），
+下面四条是隐藏 / 取消隐藏（作用于当前整行 / 整列选区）。挂在捕获阶段的原因与快捷键一样——
 落在冒泡阶段可能已经被网格引擎挡住。
 
 ## 脏状态与状态栏
@@ -290,8 +316,10 @@ Univer 侧只拆了两道闸：`workbook.setEditable(true)`，以及不渲染工
 2. **以 `=` 开头的普通文本敲不进去**（spec 05 §1 那种 `session_var("k")>=1`）。引擎的编辑器把
    `=` 开头一律当公式，我们还没有"转义成文本"的输入口径（Excel 用前导 `'`）。这类值目前只能
    从外部文件 / 导入写进 `data.tsv`。
-3. **选不中 extent 之外的格子**：网格的行列数就是快照的 extent，所以界面上**加不了新行 / 新列**。
-   这一条比公式更影响可用性。
+3. **只能往末尾扩，不能中间插入**：末尾加行是一笔真的事务（空行 = 文件里的一个行终符，
+   保存后重开还在）；末尾加列只是把可编辑范围往右拓，**空列写不进 `data.tsv`**
+   （列数 = 全表最大列数，行末空单元格写出时一律省略），等真的填了内容才随内容落盘。
+   中间插入 / 删除行列要重映射样式选择器与公式坐标，还没有做。
 4. **新敲一个公式通常是两笔事务**（源、值各一笔；见上）。两笔的含义都说得清，但"一次动作 = 一笔事务"
    在这条路径上不成立。
 5. 跨表引用的 UI（`Sheet2!A1` 这种选择器）、公式拖拽填充、共享公式展开都不做。

@@ -15,7 +15,7 @@ function key(
 }
 
 describe('命令注册表', () => {
-  it('七个外壳命令 + 十个样式命令 + 四个隐藏行列，id 唯一；保存的快捷键是 CmdOrCtrl+S', () => {
+  it('七个外壳命令 + 十个样式命令 + 四个隐藏行列 + 两个末尾扩展，id 唯一；保存的快捷键是 CmdOrCtrl+S', () => {
     expect(COMMANDS.map((command) => command.id)).toEqual([
       COMMAND_ID.open,
       COMMAND_ID.reload,
@@ -38,6 +38,8 @@ describe('命令注册表', () => {
       COMMAND_ID.hideColumns,
       COMMAND_ID.showRows,
       COMMAND_ID.showColumns,
+      COMMAND_ID.appendRows,
+      COMMAND_ID.appendColumns,
     ]);
     expect(new Set(COMMANDS.map((command) => command.id)).size).toBe(COMMANDS.length);
     expect(commandById(COMMAND_ID.save).shortcut).toBe('CmdOrCtrl+S');

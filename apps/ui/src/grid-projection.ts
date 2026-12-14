@@ -33,8 +33,26 @@ export interface Grid {
   readonly title: string;
   /** 值矩阵；空单元格是 `['text', '']`，行可以不等长 */
   readonly rows: readonly (readonly GridCell[])[];
+  /** 数据行数（不含草稿区） */
   readonly rowCount: number;
+  /** 数据列数（不含草稿区） */
   readonly columnCount: number;
+  /**
+   * 末尾多画出来的**空白行**数（不是数据；默认 0）。
+   *
+   * 它是给"不先加行、直接往边界外敲"留的落点。现在默认关着：凭空多一行会挤动引擎重算收尾的
+   * 时序（见 `DEFAULT_DRAFT_ROWS` 的注释）。打开它时，值会以 extent 之外的 `cells.set`
+   * 交给主进程，Document 再把行扩出来。
+   */
+  readonly draftRows: number;
+  /**
+   * 末尾多画出来的**空白列**数（不是数据；默认 0，"加列"命令会把它调大）。
+   *
+   * 列与行不一样：**空列在 `data.tsv` 里无法表达**（列数 = 全文件最大列数，行末空单元格写出时
+   * 一律省略，spec 02 §3 / §8.1）。所以"加 N 列"只把可编辑范围往右拓到能录东西，本身不落盘；
+   * 真的有一格写进了内容，那两列才随着那些字节出现在文件里。
+   */
+  readonly draftColumns: number;
   /** 每列宽度（像素）；`null` = 用默认列宽 */
   readonly columnWidths: readonly (number | null)[];
   /** 每行高度（像素）；`null` = 用默认行高 */
@@ -74,7 +92,25 @@ export function formulasOf(sheet: SheetSnapshot): Readonly<Record<string, string
   return out;
 }
 
-export function toGrid(source: GridSource, sheet: string): Grid {
+/** `toGrid` 要的草稿区大小：末尾多画几格空白（不是数据）。 */
+export interface GridDraft {
+  readonly rows?: number;
+  readonly columns?: number;
+}
+
+/**
+ * 默认草稿区：**零格**（不凭空多画行 / 列）。
+ *
+ * 一开始的设想是行、列各留一格，让"最后一行下面"直接能点。实测发现代价太大：
+ * 引擎侧凭空多一行会挤动重算收尾的时序——`=A2*2` 那条 e2e 里，改完被引用的格之后
+ * 公式格上的 `f` 有一小段时间读不回来（没人要求这条，也没人受得起它）。
+ * 所以这一版：**加行 / 加列都是显式命令**，加完之后光标落在第一行新增行上，
+ * 接下来那一笔输入就是"录下一行"。要做"常驻草稿行"得先把那段时序收敛干净（另开一单）。
+ */
+export const DEFAULT_DRAFT_ROWS = 0;
+export const DEFAULT_DRAFT_COLUMNS = 0;
+
+export function toGrid(source: GridSource, sheet: string, draft: GridDraft = {}): Grid {
   const found = source.sheets.find((candidate) => candidate.dir === sheet);
   if (found === undefined) {
     throw new Error(`快照里没有 sheet：${sheet}`);
@@ -110,6 +146,8 @@ export function toGrid(source: GridSource, sheet: string): Grid {
     rows,
     rowCount,
     columnCount,
+    draftRows: Math.max(draft.rows ?? DEFAULT_DRAFT_ROWS, 0),
+    draftColumns: Math.max(draft.columns ?? DEFAULT_DRAFT_COLUMNS, 0),
     columnWidths,
     rowHeights,
     hiddenColumns,
