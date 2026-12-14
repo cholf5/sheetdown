@@ -54,7 +54,7 @@ save/notice  save/path-outside  save/trash-failed  ipc/session-missing
 | `workbook/no-sheets` | warn | `openWorkbook` | 一个 sheet 都没有 |
 | `style/invalid-css` | error | `parseStyleCss` | 文件结构：空选择器、未闭合大括号、规则外杂物、嵌套、注释未闭合 |
 | `style/invalid-decl` | error | `parseDecl` | 属性名 / 取值写法非法，未知属性也算 |
-| `style/selector-kind` | error | `parseSelector` | 选择器无法解析、区间颠倒、超出 Excel 行列上限 |
+| `style/selector-kind` | error | `parseStyleCss`（经 `parseSelector`） | 选择器无法解析、区间颠倒、超出 Excel 行列上限 |
 | `style/attr-not-allowed` | error | `checkStyle` | width 非列、height 非行、hidden 用在矩形 |
 | `style/width-min` | error | `checkStyle` | 列宽小于 12px |
 | `style/empty-sheet` | warn | `checkStyle` | 空表（0 行或 0 列） |

@@ -82,8 +82,26 @@ describe('decl 里的问题', () => {
     expect(codes(parseStyleCss('A { bold: }').issues)).toEqual(['style/invalid-decl']);
   });
 
-  it('选择器的问题不在解析器里报（留给检查层）', () => {
-    expect(parseStyleCss('ZZZZ { bold }').issues).toEqual([]);
+  it('选择器写法错误归属于解析层：三档都报 style/selector-kind，并带行号', () => {
+    const cases: readonly (readonly [string, string])[] = [
+      ['A0 { bold }', '行号从 1 开始'],
+      ['C:A { bold }', '颠倒'],
+      ['A:ZZZZ { bold }', '上限'],
+    ];
+    for (const [source, hint] of cases) {
+      const { issues } = parseStyleCss(source);
+      expect(issues.map((issue) => issue.code)).toEqual(['style/selector-kind']);
+      expect(issues[0]?.level).toBe('error');
+      expect(issues[0]?.row).toBe(1);
+      expect(issues[0]?.message).toContain(hint);
+    }
+  });
+
+  it('选择器错误按规则所在行定位，规则本身仍然保留', () => {
+    const { rules, issues } = parseStyleCss('A { bold }\n\nB0 { bold }\n');
+    expect(issues.map((issue) => issue.code)).toEqual(['style/selector-kind']);
+    expect(issues[0]?.row).toBe(3);
+    expect(rules.map((rule) => rule.selector)).toEqual(['A', 'B0']);
   });
 });
 

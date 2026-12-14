@@ -11,6 +11,7 @@
  */
 import type { DataIssue, Decl, ParsedStyle, StyleRule } from '@sheetdown/model';
 import { parseDecl } from './decl.js';
+import { parseSelector } from './selector.js';
 
 const BOM = '\uFEFF';
 const BLOCK_COMMENT_OPEN = '/*';
@@ -149,6 +150,12 @@ export function parseStyleCss(source: string): ParsedStyle {
     }
 
     rules.push({ selector, decl: body.trim() });
+    // 选择器写法的三类错误（认不出 / 颠倒 / 超 Excel 上限）属于解析层：
+    // spec/03 §2 把它们定为语法错误，§6 的检查层清单里没有它们（那里只管"写对了但不合理"）。
+    const parsedSelector = parseSelector(selector);
+    if (parsedSelector.issue !== null) {
+      issues.push({ ...parsedSelector.issue, row: lineOf(text, i) });
+    }
     issues.push(...parseDeclList(body, open + 1, text).issues);
     i = close + 1;
   }

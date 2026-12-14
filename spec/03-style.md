@@ -107,7 +107,8 @@ A { width: 100 }
 ## 6. 校验（检查层，不在解析器里）
 
 解析器只管"这行文本写对了没有"；下面这些是"写对了但不合理"，由检查层按固定顺序判，
-**命中就换下一条 decl**：
+**命中就换下一条 decl**。选择器本身的语法错误不在这里：它们在第 2 节就定了性，属于解析层
+（`style/selector-kind`，带规则所在行号），检查层不重复报。
 
 1. `width` 用在非列选择器 → `style/attr-not-allowed`（error）
 2. `height` 用在非行选择器 → `style/attr-not-allowed`（error）
