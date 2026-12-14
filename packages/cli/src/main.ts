@@ -8,9 +8,14 @@ import { existsSync, statSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import type { CheckReport, ExportSheetInput, ImportResult } from '@sheetdown/model';
 import {
+  applyFormat,
+  baseName,
   checkWorkbook,
   createFileSystemStorage,
   openWorkbook,
+  planFormat,
+  sheetNameProblem,
+  WriteWorkbookError,
   writeWorkbook,
 } from '@sheetdown/workbook';
 import { exportXlsx, importXlsxFile } from '@sheetdown/xlsx';
@@ -27,12 +32,16 @@ export interface RunIo {
 const USAGE = `用法：
   sd check <目录>                人读输出
   sd check <目录> --json         输出 sd check --json 契约（version 1）
+  sd fmt <目录>                  把受管文件写成规范形态（已有 error 就不动）
+  sd fmt <目录> --check          只检查不写：已规范 0，需要格式化 1
+  sd init <目录>                 建一个最小 workbook（只写 index.sd，不编示例表）
   sd import <xlsx> <目标目录> [--json]
                                  把 xlsx 写成新的 workbook 目录（目标必须为空）
   sd export <目录> <输出.xlsx> [--force]
                                  把 workbook 目录导出成 xlsx；源有 error 就不导
 
-退出码：0 = 成功（有 warn 也算 0），1 = 有 error / 写入失败 / 目标已存在，2 = 用法错。
+退出码：0 = 成功（有 warn 也算 0），1 = 有 error / 写入失败 / 目标已存在 / 需要格式化，
+        2 = 用法错。
 `;
 
 function statKind(target: string): 'file' | 'directory' | null {
@@ -51,6 +60,8 @@ interface ParsedArgs {
   readonly positional: readonly string[];
   readonly json: boolean;
   readonly force: boolean;
+  /** `--check`：只检查不写（只有 `sd fmt` 认它） */
+  readonly dryRun: boolean;
   readonly problem: string | null;
 }
 
@@ -58,6 +69,7 @@ function parseArgs(args: readonly string[]): ParsedArgs {
   const positional: string[] = [];
   let json = false;
   let force = false;
+  let dryRun = false;
   for (const arg of args) {
     if (arg === '--json') {
       json = true;
@@ -67,10 +79,15 @@ function parseArgs(args: readonly string[]): ParsedArgs {
       force = true;
       continue;
     }
-    if (arg.startsWith('-')) return { positional, json, force, problem: `未知参数：${arg}` };
+    if (arg === '--check') {
+      dryRun = true;
+      continue;
+    }
+    if (arg.startsWith('-'))
+      return { positional, json, force, dryRun, problem: `未知参数：${arg}` };
     positional.push(arg);
   }
-  return { positional, json, force, problem: null };
+  return { positional, json, force, dryRun, problem: null };
 }
 
 const columnsOf = (rows: readonly (readonly unknown[])[]): number => rows[0]?.length ?? 0;
@@ -137,8 +154,8 @@ async function runCheck(args: readonly string[], io: RunIo): Promise<number> {
     io.stderr(`${parsed.problem}\n${USAGE}`);
     return EXIT_USAGE;
   }
-  if (parsed.force) {
-    io.stderr(`check 不接受 --force\n${USAGE}`);
+  if (parsed.force || parsed.dryRun) {
+    io.stderr(`check 不接受 --force / --check（它本身就是只读的）\n${USAGE}`);
     return EXIT_USAGE;
   }
   if (parsed.positional.length !== 1) {
@@ -168,8 +185,8 @@ async function runImport(args: readonly string[], io: RunIo): Promise<number> {
     io.stderr(`${parsed.problem}\n${USAGE}`);
     return EXIT_USAGE;
   }
-  if (parsed.force) {
-    io.stderr(`import 不接受 --force（目标非空就是不导）\n${USAGE}`);
+  if (parsed.force || parsed.dryRun) {
+    io.stderr(`import 不接受 --force / --check（目标非空就是不导）\n${USAGE}`);
     return EXIT_USAGE;
   }
   if (parsed.positional.length !== 2) {
@@ -223,8 +240,8 @@ async function runExport(args: readonly string[], io: RunIo): Promise<number> {
     io.stderr(`${parsed.problem}\n${USAGE}`);
     return EXIT_USAGE;
   }
-  if (parsed.json) {
-    io.stderr(`export 没有 --json（导出的结果就是那个 xlsx 文件）\n${USAGE}`);
+  if (parsed.json || parsed.dryRun) {
+    io.stderr(`export 没有 --json / --check（导出的结果就是那个 xlsx 文件）\n${USAGE}`);
     return EXIT_USAGE;
   }
   if (parsed.positional.length !== 2) {
@@ -286,9 +303,150 @@ async function runExport(args: readonly string[], io: RunIo): Promise<number> {
   }
 }
 
+/** `sd fmt` 的人读输出：一行一个文件，末尾汇总。 */
+export function formatFileList(verb: string, files: readonly string[]): string {
+  const lines = [`${verb} ${files.length} 个文件：`];
+  for (const file of files) lines.push(`  ${file}`);
+  return `${lines.join('\n')}\n`;
+}
+
+export function formatInitHuman(target: string, written: readonly string[]): string {
+  const lines = [`已创建 workbook：${target}`];
+  for (const file of written) lines.push(`  ${file}`);
+  lines.push('', '下一步（这个 workbook 还没有 sheet）：');
+  lines.push(
+    `  - 手工建：新建 ${target}/<sheet>/data.tsv，第一行是表头、单元格用 TAB 分隔；目录名就是 sheet 名。`,
+  );
+  lines.push(
+    '  - 从 Excel 导入：sd import 表.xlsx <新目录>（import 要求目标为空，会自己建目录）。',
+  );
+  lines.push(`  - 检查与规范化：sd check ${target}、sd fmt ${target}`);
+  return `${lines.join('\n')}\n`;
+}
+
+async function runFmt(args: readonly string[], io: RunIo): Promise<number> {
+  const parsed = parseArgs(args);
+  if (parsed.problem !== null) {
+    io.stderr(`${parsed.problem}\n${USAGE}`);
+    return EXIT_USAGE;
+  }
+  // fmt 不开 --json：机器接口是 sd check --json，再开一套只会多一份要维护的契约。
+  if (parsed.json) {
+    io.stderr(`fmt 没有 --json（机器接口用 sd check --json）\n${USAGE}`);
+    return EXIT_USAGE;
+  }
+  if (parsed.force) {
+    io.stderr(`fmt 不接受 --force\n${USAGE}`);
+    return EXIT_USAGE;
+  }
+  if (parsed.positional.length !== 1) {
+    io.stderr(USAGE);
+    return EXIT_USAGE;
+  }
+
+  const target = parsed.positional[0] as string;
+  const kind = statKind(target);
+  if (kind === null) {
+    io.stderr(`路径不存在：${target}\n`);
+    return EXIT_USAGE;
+  }
+  if (kind !== 'directory') {
+    io.stderr(`不是目录：${target}\n`);
+    return EXIT_USAGE;
+  }
+
+  const storage = createFileSystemStorage();
+
+  // 有 error 就不 fmt：一个字节也不写，先把 error 修掉（只处理 warn 级的 layout/not-canonical）。
+  const report = await checkWorkbook(storage, target);
+  if (report.summary.errors > 0) {
+    io.stderr(formatHuman(report));
+    io.stderr(`有 ${report.summary.errors} 个错误，不格式化（清单见 sd check）。\n`);
+    return EXIT_ERRORS;
+  }
+
+  const plan = await planFormat(storage, target);
+  if (plan.blocked.length > 0) {
+    for (const item of plan.blocked) io.stderr(`  [跳过] ${item.file}  ${item.message}\n`);
+    io.stderr(`有 ${plan.blocked.length} 个文件不能安全规范化，这次一个文件也不写。\n`);
+    return EXIT_ERRORS;
+  }
+
+  if (plan.changes.length === 0) {
+    io.stdout('无需格式化：所有受管文件都是规范形态。\n');
+    return EXIT_OK;
+  }
+
+  const files = plan.changes.map((change) => change.file);
+  if (parsed.dryRun) {
+    io.stdout(formatFileList('需要格式化', files));
+    return EXIT_ERRORS;
+  }
+
+  try {
+    await applyFormat(storage, target, plan.changes);
+  } catch (error) {
+    io.stderr(`${errorMessage(error)}\n`);
+    return EXIT_ERRORS;
+  }
+  io.stdout(formatFileList('已格式化', files));
+  return EXIT_OK;
+}
+
+async function runInit(args: readonly string[], io: RunIo): Promise<number> {
+  const parsed = parseArgs(args);
+  if (parsed.problem !== null) {
+    io.stderr(`${parsed.problem}\n${USAGE}`);
+    return EXIT_USAGE;
+  }
+  if (parsed.json || parsed.force || parsed.dryRun) {
+    io.stderr(`init 不接受 --json / --force / --check\n${USAGE}`);
+    return EXIT_USAGE;
+  }
+  if (parsed.positional.length !== 1) {
+    io.stderr(USAGE);
+    return EXIT_USAGE;
+  }
+
+  const target = (parsed.positional[0] as string).replace(/[\\/]+$/u, '');
+  if (target === '..') {
+    io.stderr(`workbook 名不合法：${target}（要给一个目录名，比如 sd init demo）\n`);
+    return EXIT_USAGE;
+  }
+  // `.` 是"就在这个目录里建"：目录名已经存在，纠结的是它是空的还是非空的，不是名字好不好。
+  if (target !== '.') {
+    const problem = sheetNameProblem(baseName(target));
+    if (problem !== null) {
+      io.stderr(`workbook 名不合法：${baseName(target)}（${problem}）\n`);
+      return EXIT_USAGE;
+    }
+  }
+  if (statKind(target) === 'file') {
+    io.stderr(`目标已存在且不是目录：${target}\n`);
+    return EXIT_ERRORS;
+  }
+
+  try {
+    // 只写 index.sd：不编示例表，不建 sheet 目录（空表会立刻变成"有 0 行数据"的真表）。
+    const { written } = await writeWorkbook(createFileSystemStorage(), target, { sheets: [] });
+    io.stdout(formatInitHuman(target, written));
+    return EXIT_OK;
+  } catch (error) {
+    // 共用 writeWorkbook 的"不覆盖"守卫，只把话说给 init 听
+    if (error instanceof WriteWorkbookError && error.code === 'target-not-empty') {
+      io.stderr(`目标目录非空：${target}（init 不覆盖已有内容）\n`);
+      return EXIT_ERRORS;
+    }
+    io.stderr(`${errorMessage(error)}\n`);
+    return EXIT_ERRORS;
+  }
+}
+
 export async function run(argv: readonly string[], io: RunIo): Promise<number> {
   const [command, ...rest] = argv;
   if (command === 'check') return runCheck(rest, io);
+  if (command === 'fmt') return runFmt(rest, io);
+  if (command === 'init') return runInit(rest, io);
   if (command === 'import') return runImport(rest, io);
   if (command === 'export') return runExport(rest, io);
 

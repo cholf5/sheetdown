@@ -69,7 +69,7 @@ describe('退出码', () => {
     expect(code).toBe(1);
   });
 
-  it('用法错 → 2：缺参数、路径不存在、路径是文件、未知参数、不是 check 命令', async () => {
+  it('用法错 → 2：缺参数、路径不存在、路径是文件、未知参数、不认识的命令', async () => {
     const missingArg = capture();
     expect(await run(['check'], missingArg.io)).toBe(2);
     expect(missingArg.stderr()).toContain('用法');
@@ -87,7 +87,8 @@ describe('退出码', () => {
     expect(await run(['check', root, '--pretty'], unknownFlag.io)).toBe(2);
 
     const wrongCommand = capture();
-    expect(await run(['fmt', root], wrongCommand.io)).toBe(2);
+    expect(await run(['frobnicate', root], wrongCommand.io)).toBe(2);
+    expect(wrongCommand.stderr()).toContain('用法');
   });
 });
 
