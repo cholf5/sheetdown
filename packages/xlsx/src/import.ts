@@ -158,20 +158,36 @@ function imageLocation(sheet: string, range: unknown): string {
   return sheet;
 }
 
+/** 默认字体名与字号（Excel 的 Calibri 11）；只是默认值不算用户设了样式。 */
+const DEFAULT_FONT_NAME = 'Calibri';
+const DEFAULT_FONT_SIZE = 11;
+
+/**
+ * 这条颜色是不是 Excel 的默认黑（主题色 1、没有显式 argb）。
+ *
+ * 只写了 numFmt 的单元格也会被解析库物化出一整份默认字体（`{ theme: 1, name: 'Calibri', size: 11 }`），
+ * 把 `font.color !== undefined` 当“用户设了颜色”会把默认值误判成样式。
+ */
+function isDefaultFontColor(color: { argb?: string; theme?: number } | undefined): boolean {
+  if (color === undefined) return true;
+  return color.argb === undefined && color.theme === 1;
+}
+
 /** 单元格是否带样式（任一维度不是默认值）。 */
 function isStyledCell(cell: ExcelJS.Cell): boolean {
   const font = cell.font;
-  if (
-    font !== undefined &&
-    (font.bold === true ||
+  if (font !== undefined) {
+    if (
+      font.bold === true ||
       font.italic === true ||
       font.underline === true ||
-      (font.strike ?? false) === true ||
-      font.color !== undefined ||
-      (font.name !== undefined && font.name !== 'Calibri') ||
-      (font.size !== undefined && font.size !== 11))
-  ) {
-    return true;
+      (font.strike ?? false) === true
+    ) {
+      return true;
+    }
+    if (!isDefaultFontColor(font.color)) return true;
+    if (font.name !== undefined && font.name !== DEFAULT_FONT_NAME) return true;
+    if (font.size !== undefined && font.size !== DEFAULT_FONT_SIZE) return true;
   }
 
   const fill = cell.fill as { type?: string; pattern?: string } | undefined;
@@ -208,7 +224,12 @@ function isStyledCell(cell: ExcelJS.Cell): boolean {
   }
 
   const numFmt = cell.numFmt;
-  return numFmt !== undefined && numFmt !== 'General';
+  if (numFmt === undefined || numFmt === 'General') return false;
+  // 导出侧给"看起来像数字的文本"写的 `@` 是为了钉住类型（否则往返一圈会变成数字），
+  // 不是用户设的格式：文本格 + 恰为 `@` 不算带样式，否则自己写出去的会反过来叮自己。
+  // 其余 numFmt（百分比、日期、货币）照旧算样式。
+  if (numFmt === '@' && cell.type === ExcelJS.ValueType.String) return false;
+  return true;
 }
 
 /** 工作表级的特性：合并、条件格式、数据验证、批注、图片、图表。 */
