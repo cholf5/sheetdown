@@ -24,3 +24,4 @@ export { colIndex, colName, parseSelector, selectorKind } from './selector.js';
 export { serializeRow, serializeTsv } from './serialize.js';
 export { parseStyleCss, serializeStyleCss } from './style.js';
 export { checkStyle } from './style-check.js';
+export { resolveSheetStyle } from './style-resolve.js';

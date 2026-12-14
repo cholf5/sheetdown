@@ -128,3 +128,66 @@ export interface SheetExtent {
   readonly rows: number;
   readonly cols: number;
 }
+
+/* ------------------------------------------------------------------ 层叠结果 */
+
+/** 单元格属性键（列 / 行 / 矩形三种选择器都能用）。 */
+export type CellStyleKey =
+  | 'bold'
+  | 'italic'
+  | 'underline'
+  | 'strike'
+  | 'wrap'
+  | 'size'
+  | 'color'
+  | 'bg'
+  | 'align'
+  | 'valign';
+
+/**
+ * 一个格子叠层后的最终属性（spec 03 §5 的三态）：
+ *
+ * - 属性**不在对象上** = 没有任何规则提到它（`undefined`）；
+ * - `null` = 显式取消（`bold: false` / `size: auto` / `bg: none`）；
+ * - 具体值 = 设上。
+ *
+ * 取消值与"没提"在渲染上都是默认外观，但语义不同：下一轮样式编辑靠它区分
+ * "这里不要加粗"与"这里没人管"。所以取消值必须留在结果里，不能折叠成缺省。
+ */
+export interface ResolvedCellStyle {
+  readonly bold?: boolean | null;
+  readonly italic?: boolean | null;
+  readonly underline?: boolean | null;
+  readonly strike?: boolean | null;
+  readonly wrap?: boolean | null;
+  readonly size?: number | null;
+  readonly color?: string | null;
+  readonly bg?: string | null;
+  readonly align?: AlignValue | null;
+  readonly valign?: ValignValue | null;
+}
+
+/** 一列叠层后的最终行列属性：同样保留三态（缺省 / `null` 取消 / 具体值）。 */
+export interface ResolvedColumnStyle {
+  readonly width?: number | null;
+  readonly hidden?: boolean | null;
+}
+
+export interface ResolvedRowStyle {
+  readonly height?: number | null;
+  readonly hidden?: boolean | null;
+}
+
+/**
+ * 一张表把所有 `style.css` 规则按属性层叠之后的最终状态。
+ *
+ * `cells` 只出现在规则里被提到过的格子（含显式取消的格子），key 是 `row:col`（0 起算）。
+ * 渲染层只吃这份结果，不遍历规则数组；规则解析与层叠在格式层的纯函数里算完。
+ */
+export interface ResolvedSheetStyle {
+  readonly rows: number;
+  readonly columns: number;
+  readonly columnStyles: readonly ResolvedColumnStyle[];
+  readonly rowStyles: readonly ResolvedRowStyle[];
+  readonly cells: Readonly<Record<string, ResolvedCellStyle>>;
+}
