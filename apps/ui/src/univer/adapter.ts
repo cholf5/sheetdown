@@ -19,6 +19,7 @@
 import {
   BooleanNumber,
   CommandType,
+  CustomCommandExecutionError,
   HorizontalAlign,
   ICommandService,
   type IStyleData,
@@ -26,7 +27,11 @@ import {
   VerticalAlign,
   WrapStrategy,
 } from '@univerjs/core';
-import { CalculationMode, UniverSheetsCorePreset } from '@univerjs/preset-sheets-core';
+import {
+  CalculationMode,
+  LexerTreeBuilder,
+  UniverSheetsCorePreset,
+} from '@univerjs/preset-sheets-core';
 import UniverPresetSheetsCoreENUS from '@univerjs/preset-sheets-core/locales/en-US';
 import {
   CellValueType,
@@ -40,7 +45,13 @@ import '@univerjs/preset-sheets-core/lib/index.css';
 import type { ResolvedCellStyle, Transaction } from '@sheetdown/model';
 import { selectorForColumns, selectorForRows } from '@sheetdown/model';
 import { fromGrid, type GridEdit } from '../grid-edit';
-import { type RecalcResult, recalcResult } from '../grid-formula';
+import { formulaEdits, type RecalcResult, recalcResult } from '../grid-formula';
+import {
+  type FormulaInputProblem,
+  formulaInputProblem,
+  formulaProblemMessage,
+  isFormulaInput,
+} from '../grid-formula-input';
 import type { Grid } from '../grid-projection';
 import type { ResizeAxis, ResizeRequest } from '../grid-resize';
 import type { StyleSelection } from '../grid-style';
@@ -48,6 +59,16 @@ import type { StyleSelection } from '../grid-style';
 const SHEET_ID = 'sheetdown-sheet';
 /** 直接执行 Univer 的 mutation（不进 undo 栈）——样式同步只替代“投影”，不把样式塞进值撤销。 */
 const SET_RANGE_VALUES_MUTATION = 'sheet.mutation.set-range-values';
+/**
+ * 编辑器提交值的**命令**（不是上面那个 mutation）。
+ *
+ * 用户按 Enter 之后引擎发的就是它：`value` 里带 `{f: '=A2*2'}`——也就是说"`=` 开头走公式命令"
+ * 本来就是引擎的行为，我们要做的是**在它落地前把不合法的公式拦下**（`=`、`=A2*`），
+ * 以及把 `'=…` 这种"我要的是文本"的输入退回普通值。
+ */
+const SET_RANGE_VALUES_COMMAND = 'sheet.command.set-range-values';
+/** `Delete` / 清空走的命令：它没有 `value`，意图只能从 ranges 来。 */
+const CLEAR_SELECTION_CONTENT_COMMAND = 'sheet.command.clear-selection-content';
 /**
  * 宽高 / 隐藏用引擎自己的 mutation，**不能用** `set-row-data` / `set-col-data`。
  *
@@ -64,6 +85,8 @@ const SET_COL_VISIBLE_MUTATION = 'sheet.mutation.set-col-visible';
 /** 默认列宽 / 行高（像素）。建表与“回到默认”共用，只写一处。 */
 const DEFAULT_COLUMN_WIDTH = 96;
 const DEFAULT_ROW_HEIGHT = 26;
+/** 判定公式语法的那一个 lexer（引擎自己算的时候用的是同一个）。 */
+const formulaSyntax = new LexerTreeBuilder();
 
 /**
  * Univer 自带的隐藏 / 显示行列命令：**一律关掉**。
@@ -406,6 +429,14 @@ function matrixOf(grid: Grid): string[][] {
   return grid.rows.map((row) => row.map(([, text]) => text));
 }
 
+/** 一次写回网格的最小单位：要么给值（文本 + 类型），要么给公式源。 */
+interface WriteCell {
+  readonly row: number;
+  readonly col: number;
+  readonly text?: string;
+  readonly formula?: string;
+}
+
 /** 一张表按 `rows × cols` 铺开的文本矩阵（缺的补 `''`）。 */
 function sized(
   rows: readonly (readonly string[])[],
@@ -505,6 +536,39 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   let recalcHandler: ((report: RecalcReport) => void) | null = null;
   let selectionHandler: ((selection: SheetdownSelection | null) => void) | null = null;
   let lastRecalc: RecalcReport = { absorbed: 0, rounds: 0, warnings: [], timedOut: false };
+  /**
+   * 引擎正在算：这期间的值变**全是中间态**（新公式刚落地时 `v` 还是 null），一律不折事务。
+   *
+   * 不加这道门，敲一个 `=A2*2` 会先交出一笔 `cells.clear`（读到 `v` 为空），
+   * 而主进程推回快照之后我们又用 `setValues` 把那个 `''` 写回网格——**顺手把刚设好的 `f` 抹掉**，
+   * 公式从此不再重算。算完之后 `calculationEnd` 会再排一次 flush，那时读到的是算完的值。
+   */
+  let calculating = false;
+  /** 公式相关命令只包装一次（命令服务是全局的，重复包装会叠成一串） */
+  let commandsWrapped = false;
+  /**
+   * 算不出值的公式格（`row:col` → 原因）。
+   *
+   * 这些格子我们**故意**不写值、也不把 `f` 注回引擎：注回去就会重算→又算错→又被拒绝，
+   * 来回抖。用户在界面上动过它（值变了）或快照里的源变了，才把它从这张表里放出来。
+   */
+  const rejectedFormulas = new Map<string, string>();
+  /**
+   * 这一次 flush 之前，**引擎自己**写过值的格子（`row:col`）。
+   *
+   * 判据是 mutation 参数里带 `sourceFormulaData`——那是"公式算出来的结果回写"，
+   * 里面有坐标就有它。这些格子**绝不能**被判成"用户把公式换成了值"，
+   * 否则每重算一次就会把 `formula.tsv` 的条目删一遍。
+   */
+  const engineCalculated = new Set<string>();
+  /**
+   * 这一笔**用户**明确写了哪些格子、写的是值还是公式（`row:col`）。
+   *
+   * 删条目是"用户把公式换成了普通值"这个**意图**的直接后果，不能靠"引擎读不到 `f`"去推断：
+   * 引擎的公式矩阵比写入晚一拍（敲 `5` 覆盖公式时它这一刻还认为那格是公式），
+   * 靠推断会漏掉删除，最后留下一个没人管的 `=A2*2`。用完即清。
+   */
+  const userIntents = new Map<string, 'value' | 'formula'>();
 
   const probe: SheetdownProbe = {
     cell(a1) {
@@ -606,8 +670,14 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       recalcRounds += 1;
       scheduleSettle();
     }),
+    formulaEngine.calculationStart(() => {
+      calculating = true;
+    }),
     formulaEngine.calculationEnd(() => {
+      calculating = false;
+      // 算完再收一次：中间态全跳过了，这里读到的才是最终值。
       if (recalcPending) scheduleSettle();
+      else schedule();
     }),
   ];
   const selectionSubscription = [
@@ -636,6 +706,228 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     lastSelectionKey = key;
     selectionHandler(info);
   }, 150);
+
+  /* ------------------------------------------------------- 公式输入（命令层） */
+
+  /**
+   * 公式能不能算：**交给引擎自己的 lexer**。
+   *
+   * `=`、`=A2*`、`=(1+2` 这种写不对的公式不能进 `formula.tsv`（写下去就是"有源无值"）；
+   * 语法只留一处判据：引擎一会儿要拿同一个语法去算它，我们自己再写一套正则必然分歧。
+   */
+  function isFormulaSourceValid(source: string): boolean {
+    try {
+      const tree = formulaSyntax.treeBuilder(source.trim());
+      return tree !== undefined && typeof tree !== 'string';
+    } catch {
+      return false;
+    }
+  }
+
+  /** 一个单元格对象（矩阵、单元格、单值三种入参形状都要认）。 */
+  function walkCells(value: unknown, visit: (cell: Record<string, unknown>) => void): void {
+    const isCell = (candidate: unknown): candidate is Record<string, unknown> => {
+      if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) {
+        return false;
+      }
+      return ['v', 'f', 't', 's', 'si', 'p', 'ft', 'fd'].some(
+        (key) => key in (candidate as object),
+      );
+    };
+    const walkLine = (line: unknown): void => {
+      if (Array.isArray(line)) {
+        for (const cell of line) if (isCell(cell)) visit(cell);
+        return;
+      }
+      if (isCell(line)) {
+        visit(line);
+        return;
+      }
+      if (line === null || typeof line !== 'object') return;
+      for (const cell of Object.values(line as Record<string, unknown>)) {
+        if (isCell(cell)) visit(cell);
+      }
+    };
+    if (Array.isArray(value)) {
+      for (const line of value) walkLine(line);
+      return;
+    }
+    if (isCell(value)) {
+      visit(value);
+      return;
+    }
+    if (value === null || typeof value !== 'object') return;
+    for (const line of Object.values(value as Record<string, unknown>)) walkLine(line);
+  }
+
+  /**
+   * 落盘前的公式闸门：`sheet.command.set-range-values` 里只要有一条写不对的公式，整条命令取消。
+   *
+   * 为什么在**命令层**拦而不是在 `flush` 里拦（注释过的那版）：`=` 开头的输入本来就不走"值"——
+   * 编辑器提交的就是 `{f: '=A2*2'}`，引擎自己去算；等 `flush` 看到值时已经算完了，
+   * 那时再"拦"就只剩一条路：把源写进 `formula.tsv` 却拿不到值。取消发生在 mutation 之前，
+   * 所以格子保持原值、`formula.tsv` 不增加条目，一笔事务都不产生。
+   */
+  function installFormulaGuard(): void {
+    if (commandsWrapped) return;
+    const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (fWorksheet === undefined) return;
+    const commands = fWorksheet.getInject().get(ICommandService);
+    commands.beforeCommandExecuted((command) => {
+      if (command.id === SET_RANGE_VALUES_MUTATION) {
+        markEngineCalculated(command.params);
+        return;
+      }
+      if (muted) return;
+      if (command.id === CLEAR_SELECTION_CONTENT_COMMAND) {
+        markUserClear(command.params);
+        return;
+      }
+      if (command.id !== SET_RANGE_VALUES_COMMAND) return;
+      markUserIntent(command.params);
+      const problem = invalidFormulaIn(command.params);
+      if (problem === null) return;
+      notice?.(formulaProblemMessage(problem));
+      // `CustomCommandExecutionError` 是引擎约定的"这条命令不执行"，会被静默吞成 `false`。
+      throw new CustomCommandExecutionError('formula rejected by sheetdown');
+    });
+    commandsWrapped = true;
+  }
+
+  /** 记下"这次是引擎算出来的值"。参数形状是 `{ [row]: { [col]: cell } }`。 */
+  function markEngineCalculated(params: unknown): void {
+    if (params === null || typeof params !== 'object') return;
+    const looked = params as { cellValue?: unknown; sourceFormulaData?: unknown };
+    if (looked.sourceFormulaData === undefined || looked.cellValue === undefined) return;
+    const cellValue = looked.cellValue as Record<string, Record<string, unknown>>;
+    for (const [row, line] of Object.entries(cellValue)) {
+      if (line === null || typeof line !== 'object') continue;
+      for (const col of Object.keys(line)) engineCalculated.add(`${row}:${col}`);
+    }
+  }
+
+  function isCellLike(value: unknown): value is Record<string, unknown> {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+    return ['v', 'f', 't', 's', 'si', 'p', 'ft', 'fd'].some((key) => key in (value as object));
+  }
+
+  /** `{f: '=…'}` = 用户写的是公式；其余（含清空）都是普通值。 */
+  function intentOf(cell: Record<string, unknown>): 'value' | 'formula' {
+    return typeof cell.f === 'string' && cell.f.startsWith('=') ? 'formula' : 'value';
+  }
+
+  function intentRange(range: Record<string, unknown> | undefined): void {
+    if (range === undefined) return;
+    const startRow = Number(range.startRow ?? 0);
+    const endRow = Number(range.endRow ?? startRow);
+    const startColumn = Number(range.startColumn ?? 0);
+    const endColumn = Number(range.endColumn ?? startColumn);
+    for (let row = startRow; row <= endRow; row += 1) {
+      for (let col = startColumn; col <= endColumn; col += 1)
+        userIntents.set(`${row}:${col}`, 'value');
+    }
+  }
+
+  /** 编辑器提交 / 粘贴：矩阵形状的坐标在键上，单格形状的坐标在 `range` 里。 */
+  function markUserIntent(params: unknown): void {
+    if (params === null || typeof params !== 'object') return;
+    const looked = params as { value?: unknown; range?: Record<string, unknown> };
+    const value = looked.value;
+    if (value === null || typeof value !== 'object') return;
+    if (isCellLike(value)) {
+      const kind = intentOf(value);
+      const range = looked.range;
+      if (range === undefined) return;
+      const startRow = Number(range.startRow ?? 0);
+      const endRow = Number(range.endRow ?? startRow);
+      const startColumn = Number(range.startColumn ?? 0);
+      const endColumn = Number(range.endColumn ?? startColumn);
+      for (let row = startRow; row <= endRow; row += 1) {
+        for (let col = startColumn; col <= endColumn; col += 1)
+          userIntents.set(`${row}:${col}`, kind);
+      }
+      return;
+    }
+    for (const [row, line] of Object.entries(value as Record<string, unknown>)) {
+      if (line === null || typeof line !== 'object' || Array.isArray(line)) continue;
+      for (const [col, cell] of Object.entries(line as Record<string, unknown>)) {
+        if (isCellLike(cell)) userIntents.set(`${row}:${col}`, intentOf(cell));
+      }
+    }
+  }
+
+  /** `Delete` / 清空：ranges 里的每一格都算"写了一个普通值（空）"。 */
+  function markUserClear(params: unknown): void {
+    if (params === null || typeof params !== 'object') return;
+    const ranges = (params as { ranges?: unknown }).ranges;
+    if (!Array.isArray(ranges)) return;
+    for (const range of ranges) {
+      if (range !== null && typeof range === 'object') {
+        intentRange(range as Record<string, unknown>);
+      }
+    }
+  }
+
+  function invalidFormulaIn(params: unknown): FormulaInputProblem | null {
+    if (params === null || typeof params !== 'object') return null;
+    const looked = params as { value?: unknown };
+    if (!('value' in looked)) return null;
+    const found: FormulaInputProblem[] = [];
+    walkCells(looked.value, (cell) => {
+      if (found.length > 0) return;
+      for (const candidate of [cell.f, cell.v]) {
+        if (typeof candidate !== 'string' || !isFormulaInput(candidate)) continue;
+        const problem = formulaInputProblem(candidate, isFormulaSourceValid);
+        if (problem !== null) found.push(problem);
+      }
+    });
+    return found[0] ?? null;
+  }
+
+  /** 引擎现在的公式矩阵（`getFormulas()`，空串 = 不是公式格）。 */
+  function engineFormulas(): string[][] {
+    const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (sheet === undefined) return [];
+    const rows = Math.max(baseline.length, 1);
+    const cols = Math.max(
+      baseline.reduce((max, line) => Math.max(max, line.length), 0),
+      1,
+    );
+    return sheet.getRange(0, 0, rows, cols).getFormulas();
+  }
+
+  /**
+   * 把快照里的 `f` 补回引擎（自愈）。
+   *
+   * 引擎自己的 undo 回灌、以及任何一次整块 `setValues` 都可能让某个格子的 `f` 丢掉；
+   * 丢了之后"改 A2 重算 C2"就静默失效。`f` 的唯一来源是快照的 `formula.tsv`，所以每次快照落地后对一遍。
+   * 补 `f` 会触发重算，所以走重算窗口（结果仍然只吸收公式格、算不出就保留原值）。
+   */
+  function healFormulas(): void {
+    const grid = shown;
+    const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (grid === null || sheet === undefined || recalcPending || calculating) return;
+    const lost: { row: number; col: number; source: string }[] = [];
+    for (const [key, source] of Object.entries(grid.formulas)) {
+      if (rejectedFormulas.has(key) || userIntents.has(key)) continue;
+      const [rowText = '-1', colText = '-1'] = key.split(':');
+      const row = Number(rowText);
+      const col = Number(colText);
+      if (!Number.isInteger(row) || !Number.isInteger(col)) continue;
+      const range = sheet.getRange(row, col, 1, 1);
+      if (range.getFormula() === source) continue;
+      // 值已经不是快照里的那份 = 用户正在改这一格（比如把公式换成一个普通值）：
+      // 这时候补 `f` 等于把用户的编辑撤销掉，交给 `flush` 去处理。
+      const projected = grid.rows[row]?.[col]?.[1] ?? '';
+      const shownText = range.getValue();
+      if (literalOf(shownText) !== projected) continue;
+      lost.push({ row, col, source });
+    }
+    if (lost.length === 0) return;
+    // 补 `f` 会触发重算：走重算窗口，结果仍按"只吸收公式格 / 算不出就保留原值"处理。
+    beginRecalc(grid);
+    writeCells(lost.map((cell) => ({ row: cell.row, col: cell.col, formula: cell.source })));
+  }
 
   function clearRecalcTimers(): void {
     if (recalcQuietTimer !== null) clearTimeout(recalcQuietTimer);
@@ -687,13 +979,54 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     const previous = baseline;
     baseline = result.display.map((line) => [...line]);
 
+    // 用户在窗口内动过的格子是**他的**，不是引擎的：不要还原、也不要拒绝。
+    // 这条窗口是给"引擎算出来的值"用的；把用户的编辑也当成引擎行为，就会出现
+    // "刚改完 A2 又被悄悄改回去"这种事（实测踩过）。
+    const owned = new Set(userIntents.keys());
+    const ownedCell = (cell: { row: number; col: number }): boolean =>
+      owned.has(`${cell.row}:${cell.col}`);
+
     // 只写回**不接受**的格子（被拒绝的公式值 / 被引擎改动的非公式格）。
     // 被接受的公式格留在引擎算出来的样子（连 `f` 一起），所以之后再改 A2 引擎仍然会重算 C2。
     const restore: { row: number; col: number; text: string }[] = [
-      ...result.touched.map((cell) => ({ row: cell.row, col: cell.col, text: cell.before })),
-      ...result.rejected.map((cell) => ({ row: cell.row, col: cell.col, text: cell.before })),
+      ...result.touched
+        .filter((cell) => !ownedCell(cell))
+        .map((cell) => ({
+          row: cell.row,
+          col: cell.col,
+          text: cell.before,
+        })),
+      ...result.rejected
+        .filter((cell) => !ownedCell(cell))
+        .map((cell) => ({
+          row: cell.row,
+          col: cell.col,
+          text: cell.before,
+        })),
     ];
     if (restore.length > 0) restoreCells(restore);
+    for (const cell of result.rejected) {
+      if (!ownedCell(cell)) rejectedFormulas.set(`${cell.row}:${cell.col}`, cell.reason);
+    }
+
+    // 用户动过的格子不能算进新基线：保持旧基线，让紧随其后的 `flush` 把它当普通改动发出去。
+    for (const key of owned) {
+      const [rowText = '-1', colText = '-1'] = key.split(':');
+      const row = Number(rowText);
+      const col = Number(colText);
+      const line = baseline[row];
+      if (line === undefined || !Number.isInteger(col)) continue;
+      line[col] = previous[row]?.[col] ?? '';
+    }
+    if (owned.size > 0) schedule();
+
+    // 源的落地也要在收尾里做：撤消 / 清空这类"引擎走了、我们还没发事务"的路径，
+    // 光吸收值会留下"值新、源旧"的半成品。
+    const changedKeys = new Set(result.absorbed.map((cell) => `${cell.row}:${cell.col}`));
+    const sourceOps = formulaEdits(target.sheet, engineFormulas(), target.formulas, {
+      intents: new Map(),
+      valueChanged: changedKeys,
+    });
 
     const report: RecalcReport = {
       absorbed: result.absorbed.length,
@@ -703,9 +1036,15 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     };
     lastRecalc = report;
 
-    const transaction = result.transaction;
+    const transaction: Transaction | null =
+      result.transaction === null && sourceOps.length === 0
+        ? null
+        : {
+            ops: [...(result.transaction?.ops ?? []), ...sourceOps],
+          };
     if (transaction === null || handler === null) {
       recalcHandler?.(report);
+      healFormulas();
       return;
     }
     transactionCount += 1;
@@ -718,6 +1057,8 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       // 报告放在事务落地**之后**：上层收到新快照时会把自己的状态行清空（`setStatus(null)`），
       // 先说话会被后到的清理盖掉——那样“已重算 N 个公式格”就永远看不见了。
       recalcHandler?.(report);
+      // 引擎算完之后 `f` 可能已经不在格子上了（结果回写只带值），补回去。
+      healFormulas();
     });
   }
 
@@ -984,63 +1325,49 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
 
   /** 把值写回网格（`muted` 期间不会反过来触发一次事务）。 */
   /**
-   * 把公式重新注回引擎。
+   * 所有"我们把值/公式写回网格"的动作只有这一个出口。
    *
-   * `setValues` 是**整块覆盖**，会把格子上的 `f` 一起抹掉——引擎于是不再认为那格是公式，
-   * 之后改 A2 也不会重算 C2（界面静默地停在旧值上）。`f` 的唯一来源是快照里那份 `formula.tsv`，
-   * 所以每次整块写值之后都把它补回去，而不是指望引擎自己记住。
+   * 三条硬要求，缺一条就会出事：
+   *
+   * 1. **走 mutation，不走 `setValues` / `setValue` 命令**：命令会进 Univer 的 undo 栈，
+   *    于是用户按 Ctrl+Z 撤销的是我们自己的"投影同步"，不是他刚才那次编辑（实测：撤销把另一个
+   *    公式格的 `f` 抹了，用户的改动纹丝不动）。
+   * 2. **不碰 `f`**：`covertCellValues` 会把普通值规范化成 `{v, p:null, f:null, si:null}`，
+   *    `f: null` 在 `overwriteCellPropertiesSet` 里就是"把这格不再是公式"——整块写值于是顺手
+   *    抹掉了公式注册，之后改 A2 不再重算 C2。这里只写我们真正要改的属性。
+   * 3. 写公式就只写 `{f}`（`v` 的类型自动保留），写值就只写 `{v, t}`，两边都不越界。
    */
-  function reapplyFormulas(): void {
-    const grid = shown;
-    const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
-    if (grid === null || sheet === undefined) return;
-    for (const [key, source] of Object.entries(grid.formulas)) {
-      const [rowText = '-1', colText = '-1'] = key.split(':');
-      const row = Number(rowText);
-      const col = Number(colText);
-      if (!Number.isInteger(row) || !Number.isInteger(col)) continue;
-      const range = sheet.getRange(row, col, 1, 1);
-      const cached = range.getValue();
-      range.setValue({
-        f: source,
-        ...(cached === null || cached === undefined ? {} : { v: cached }),
-      });
+  function writeCells(cells: readonly WriteCell[]): void {
+    if (cells.length === 0) return;
+    const cellValue: Record<number, Record<number, Record<string, unknown>>> = {};
+    for (const cell of cells) {
+      const line = cellValue[cell.row] ?? {};
+      line[cell.col] =
+        cell.formula === undefined
+          ? { v: cell.text ?? '', t: CellValueType.STRING }
+          : { f: cell.formula };
+      cellValue[cell.row] = line;
+    }
+    muted = true;
+    try {
+      executeMutation(SET_RANGE_VALUES_MUTATION, { cellValue });
+    } finally {
+      muted = false;
     }
   }
 
   function writeValues(values: readonly (readonly string[])[]): void {
-    const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
-    if (sheet === undefined) return;
-    const rows = values.length;
-    const cols = values.reduce((max, line) => Math.max(max, line.length), 0);
-    if (rows === 0 || cols === 0) return;
-    muted = true;
-    try {
-      sheet
-        .getRange(0, 0, rows, cols)
-        .setValues(values.map((line) => Array.from({ length: cols }, (_, i) => line[i] ?? '')));
-      reapplyFormulas();
-    } finally {
-      muted = false;
-    }
+    const cells: WriteCell[] = [];
+    values.forEach((line, row) => {
+      line.forEach((text, col) => {
+        cells.push({ row, col, text });
+      });
+    });
+    writeCells(cells);
   }
 
-  /**
-   * 逐格写回：只在收尾里用（把被拒绝的公式值 / 被改动的非公式格还原）。
-   *
-   * 不能整块覆盖：那会把别的公式格上的 `f` 一并抹掉（`writeValues` 因此要 `reapplyFormulas`）。
-   */
   function restoreCells(cells: readonly { row: number; col: number; text: string }[]): void {
-    const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
-    if (sheet === undefined) return;
-    muted = true;
-    try {
-      for (const cell of cells) {
-        sheet.getRange(cell.row, cell.col, 1, 1).setValue({ v: cell.text });
-      }
-    } finally {
-      muted = false;
-    }
+    writeCells(cells.map((cell) => ({ row: cell.row, col: cell.col, text: cell.text })));
   }
 
   /** 当前网格里的文本矩阵（按基线的形状读，超出的格子本来就不在投影里）。 */
@@ -1062,23 +1389,47 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
 
   function flush(): void {
     flushTimer = null;
-    // 重算窗口里的值变事件来自引擎，不是用户：收尾会把它们一次性吸收成一笔。
-    if (muted || recalcPending || shown === null || handler === null) return;
+    // 重算窗口 / 引擎正在算：这两种期间的值变都来自引擎，不是用户；收尾会吸收成一笔。
+    if (muted || recalcPending || calculating || shown === null || handler === null) return;
+    const engine = engineFormulas();
     const current = readValues();
+
+    // 公式格读出来是空值，只可能是"还在算"（新公式刚落地、`v` 还没回来）。
+    // 那不是"用户清空了这一格"：保留基线里的值，等算完那一次 flush 再来。
+    current.forEach((line, row) => {
+      line.forEach((text, col) => {
+        if (text !== '' || (engine[row]?.[col] ?? '') === '') return;
+        line[col] = baseline[row]?.[col] ?? '';
+      });
+    });
+
     const edits = diffEdits(baseline, current);
-    if (edits.length === 0) return;
 
-    // 公式编辑下一轮才做：`=…` 不进事务，值退回原样并说一句人话，绝不把公式写成文本存盘。
-    const formula = edits.some((edit) =>
-      (edit.values[0] ?? []).some((text) => text.trimStart().startsWith('=')),
-    );
-    if (formula) {
-      notice?.('公式编辑下一轮再做；这一笔没有写入。');
-      writeValues(baseline);
-      return;
+    // 值变了 → `cells.set` / `cells.clear`；源变了 → `formula.set`（同一条动作、同一笔事务）。
+    // 两条分开算的理由见 `grid-formula.ts` 的 `formulaEdits`：值不等于源（spec 05 §3）。
+    const changed = new Set<string>();
+    for (const edit of edits) {
+      edit.values.forEach((line, rowOffset) => {
+        line.forEach((_, colOffset) => {
+          changed.add(`${edit.row + rowOffset}:${edit.col + colOffset}`);
+        });
+      });
     }
+    // 用户动过这个格子就不再“拒绝”：让他自己改值/再敲一次公式。
+    for (const key of changed) rejectedFormulas.delete(key);
+    // 删条目是**用户意图**，不是从"引擎读不到 f"推断出来的：引擎算出来的那几格没有这个资格。
+    const deletable = new Set([...changed].filter((key) => !engineCalculated.has(key)));
+    engineCalculated.clear();
+    const formulaOps = formulaEdits(shown.sheet, engine, shown.formulas, {
+      intents: userIntents,
+      valueChanged: deletable,
+    });
+    userIntents.clear();
+    if (edits.length === 0 && formulaOps.length === 0) return;
 
-    const transaction = fromGrid(shown.sheet, edits);
+    const transaction: Transaction = {
+      ops: [...(edits.length === 0 ? [] : fromGrid(shown.sheet, edits).ops), ...formulaOps],
+    };
     transactionCount += 1;
     const previous = baseline;
     baseline = current;
@@ -1087,12 +1438,16 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       if (!accepted) {
         baseline = previous;
         writeValues(previous);
+        return;
       }
+      // 新条目落地之后对一遍 `f`：引擎在结果回写时可能已经把 `f` 从格子上抹掉了，
+      // 不补回去的话"下次改 A2 自动重算"就静默失效（要等下一次快照推送才自愈，中间是坏窗口）。
+      healFormulas();
     });
   }
 
   function schedule(): void {
-    if (muted || flushTimer !== null) return;
+    if (muted || calculating || flushTimer !== null) return;
     // 0ms 宏任务：Univer 一个动作可能发多次值变事件（撤销会回灌多块），排到栈退完之后统一算一次。
     flushTimer = setTimeout(flush, 0);
   }
@@ -1180,6 +1535,8 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     workbook.setEditable(true);
     disableNativeVisibilityCommands();
     takeOverResizeCommands();
+    installFormulaGuard();
+    rejectedFormulas.clear();
     shown = grid;
     shownKey = key;
     baseline = sized(matrixOf(grid), Math.max(grid.rowCount, 1), Math.max(grid.columnCount, 1));
@@ -1209,5 +1566,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         muted = false;
       }
     }
+    // 快照落地之后对一遍 `f`：引擎的 undo 回灌 / 整块 setValues 都可能把它丢掉。
+    healFormulas();
   }
 }

@@ -195,3 +195,79 @@ export function recalculatedDirtyCells(snapshot: FormulaDirtySource): number {
   }
   return snapshot.dirty.filter((unit) => formulaCells.has(unit)).length;
 }
+
+/**
+ * 一次用户动作里，**公式条目**该变成什么。
+ *
+ * 输入是引擎现在的公式矩阵（`getFormulas()`，`''` = 不是公式格）、快照里的条目、
+ * 以及这次**值真的变了**的格子。规则只有三条：
+ *
+ * 1. 引擎说是公式、快照里没有或不一样 → `formula.set`（新增 / 改源）。
+ *    `=A2*2` 改成 `=A2*3` 就是这一条，与"新敲一个公式"同一条路径。
+ * 2. 引擎说不是公式、快照里有、而且这个格子的值这次变了 → `formula.set null`（删条目）。
+ *    "值变了"是必需的闸门：引擎在某些过渡态会暂时读不到 `f`，没有这道门就会把条目全删掉。
+ * 3. 其它情况一个字都不动——尤其是**不许**因为"读不到值"就把条目删掉。
+ *
+ * 为什么条目要与值分开算：`cells.clear` 只表达"这个格子空了"，`cells.set` 只表达"值变成了这个"；
+ * 而"这个格子还是同一个公式"和"这格不再是公式了"是**来源**的事（spec 05 §3）。
+ * 两者在同一次动作里发生，所以塞进**同一笔**事务，`apply` 是原子的。
+ */
+export function formulaEdits(
+  sheet: string,
+  engineFormulas: readonly (readonly string[])[],
+  known: Readonly<Record<string, string>>,
+  options: {
+    /** 用户这一笔明确写过的格子：`value` = 写了普通值（要删条目），`formula` = 写了公式（要记源） */
+    readonly intents: ReadonlyMap<string, 'value' | 'formula'>;
+    /** 值这次真的变了的格子（引擎回写的不算，见 `engineCalculated`） */
+    readonly valueChanged: ReadonlySet<string>;
+  },
+): Transaction['ops'][number][] {
+  const ops: Transaction['ops'][number][] = [];
+  const decided = new Set<string>();
+
+  engineFormulas.forEach((line, row) => {
+    line.forEach((cell, col) => {
+      const key = `${row}:${col}`;
+      const source = cell ?? '';
+      const before = known[key];
+      const intent = options.intents.get(key);
+
+      // ① 用户往一个公式格里写了普通值：删条目（不看引擎这一刻还认不认为它是公式——
+      //    引擎的公式矩阵比我们晚一拍，靠它判断会把这条删除漏掉）。
+      if (intent === 'value' && before !== undefined) {
+        ops.push({ op: 'formula.set', sheet, coord: a1Of(row, col), source: null });
+        decided.add(key);
+        return;
+      }
+      if (source === '') {
+        // ② 没有意图、但引擎说不是公式了，而值确实变了（Delete / 清空）→ 删条目。
+        //    `engineCalculated` 的格子已经被排除在 `valueChanged` 外面，所以这里不会被重算误伤。
+        if (before !== undefined && options.valueChanged.has(key)) {
+          ops.push({ op: 'formula.set', sheet, coord: a1Of(row, col), source: null });
+          decided.add(key);
+        }
+        return;
+      }
+      // ③ 新增 / 改源：整条路径只有这一处。
+      if (source !== before) {
+        ops.push({ op: 'formula.set', sheet, coord: a1Of(row, col), source });
+        decided.add(key);
+      }
+    });
+  });
+
+  // ④ 引擎矩阵之外、但有明确意图的格子（例如整行超出引擎范围）：照样按意图办。
+  for (const [key, intent] of options.intents) {
+    if (decided.has(key) || intent !== 'value') continue;
+    const before = known[key];
+    if (before === undefined) continue;
+    const [rowText = '', colText = ''] = key.split(':');
+    const row = Number(rowText);
+    const col = Number(colText);
+    if (!Number.isInteger(row) || !Number.isInteger(col)) continue;
+    ops.push({ op: 'formula.set', sheet, coord: a1Of(row, col), source: null });
+  }
+
+  return ops;
+}
