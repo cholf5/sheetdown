@@ -1,6 +1,7 @@
 /**
- * @sheetdown/check — 诊断规则与稳定的诊断码。
+ * @sheetdown/check — 把一个 workbook 校验成 `sd check --json` 的形状。
  *
- * 骨架阶段：只有包边界，没有实现。
+ * 这里不做读取（`@sheetdown/workbook` 负责），也不输出（CLI 负责）。
  */
-export {};
+
+export { checkWorkbook } from './check-workbook.js';

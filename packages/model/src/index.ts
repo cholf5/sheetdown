@@ -12,6 +12,12 @@ export {
   type TextCell,
   textCell,
 } from './cell.js';
+export {
+  CHECK_JSON_VERSION,
+  type CheckIssue,
+  type CheckReport,
+  type CheckSummary,
+} from './check.js';
 export type { DecodedText } from './decoded-text.js';
 export { CURRENT_FORMAT_VERSION } from './format.js';
 export type { FormulaCell, ParsedFormula } from './formula.js';
