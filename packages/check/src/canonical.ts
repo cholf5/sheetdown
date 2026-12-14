@@ -51,16 +51,24 @@ function canonicalText(kind: ManagedFileKind, source: string): string | null {
 }
 
 /**
+ * 一个受管文件的规范形态（`sd fmt` 要写的文本）。
+ *
+ * 返回 `null` 有两种情况：不是受管文件，或内容本身有 error——有 error 就不存在"可保存的规范形态"。
+ * `sd check` 的 `layout/not-canonical` 与 `sd fmt` 必须共用这一个定义，否则 fmt 完之后 check 还会告警。
+ */
+export function canonicalizeManagedFile(file: string, source: string): string | null {
+  const kind = managedFileKind(file);
+  return kind === null ? null : canonicalText(kind, source);
+}
+
+/**
  * 字节不是规范形态但语义没问题 → 一条 `layout/not-canonical`（warn）。
  *
  * 返回 `null` 有三种情况：不认识的受管文件、内容本身有 error（谈不上"只是格式不规范"）、
  * 以及已经是规范形态。
  */
 export function checkCanonical(file: string, text: string): CheckIssue | null {
-  const kind = managedFileKind(file);
-  if (kind === null) return null;
-
-  const canonical = canonicalText(kind, text);
+  const canonical = canonicalizeManagedFile(file, text);
   if (canonical === null || canonical === text) return null;
 
   return {

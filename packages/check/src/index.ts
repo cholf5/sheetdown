@@ -6,4 +6,10 @@
  */
 
 export { buildReport } from './build-report.js';
-export { checkCanonical, type ManagedFileKind, managedFileKind } from './canonical.js';
+export {
+  canonicalizeManagedFile,
+  checkCanonical,
+  type ManagedFileKind,
+  managedFileKind,
+} from './canonical.js';
+export { managedFileSemanticsEqual } from './semantics.js';
