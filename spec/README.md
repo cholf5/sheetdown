@@ -24,6 +24,10 @@
 - [codes.md](codes.md)：诊断码全表。这是对外契约（`sd check --json` 逐字兼容），
   不占章节号，只新增码，不改名、不合并、不造同义词。
 
+`sd check --json` 的**字段形状**同样是契约：顶层 `version` / `issues` / `summary`，issue 固定
+`level` / `code` / `file` / `message`，`sheet` / `row` / `col` 有才出现；`file` 是 workbook 相对路径，
+JSON 里不得出现绝对路径。字段变化要 +`version`。
+
 ## 写法约定
 
 - 用"必须 / 应当 / 可以"区分强制程度。
