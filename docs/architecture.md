@@ -76,6 +76,11 @@ ui ──> contracts（类型 + RPC 接口），不依赖 Node / Electron
 
 禁止：codec 依赖 fs；workbook 依赖 Electron；ui 依赖 codec 的解析细节。
 
+落地口径（v0.1 只读预览）：**解析样式的活儿在主进程**。`style.css` 由主进程用 codec 的
+`parseSelector` / `parseDecl` 算成"每列多少像素"，与快照一起交给渲染层；渲染层只吃数字和
+`Cell` 的类型判别式，一个解析器都不认识。`desktop → codec` 是合法边（与 `cli → codec` 同一条），
+不要因为"ui 不 import codec"就把主进程这一处也当成越界去改。
+
 ## 5. 核心契约
 
 ### 5.1 格式层
