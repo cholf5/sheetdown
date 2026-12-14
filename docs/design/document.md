@@ -1,6 +1,8 @@
 # Document 引擎设计（v0.1）
 
-> 状态：切片一、二已实现（打开与快照 · 单元格 / 样式 / formula / meta 事务 · `data.tsv` / `style.css` / `formula.tsv` / `meta.toml` 的 SavePlan；其余见 §7）· 五条决定已定稿，见第 8 节 · 对应 [architecture.md](../architecture.md) §5.2 / §6 / §7
+> 状态：切片一、二、三已实现（打开与快照 · 单元格 / 样式 / formula / meta 事务 ·
+> sheet 的新建 / 改名 / 删除 · 四类受管文件与结构动作的 SavePlan；其余见 §7）
+> · 五条决定已定稿，见第 8 节 · 对应 [architecture.md](../architecture.md) §5.2 / §6 / §7
 > 读者：作者与实现者。这里给结论，不给菜单；决定与规范落差集中在第 8 节。
 
 ## 0. 结论先行
@@ -187,12 +189,21 @@ type Op =
       freezeRows?: number | null; freezeCols?: number | null }
   // 公式
   | { op: 'formula.set'; sheet: string; coord: string; source: string | null }
-  // sheet：新建写 0 字节 data.tsv（0 行）；删除是移进 .trash（spec 01 §8）
-  | { op: 'sheet.create'; dir: string; meta?: SheetMeta }
-  | { op: 'sheet.delete'; dir: string };
+  // sheet：新建写 0 字节 data.tsv（0 行）；删除是移进 .trash（spec 01 §8）；改名改的是目录名
+  | { op: 'sheet.create'; sheet: string; meta?: SheetMetaInput }
+  | { op: 'sheet.rename'; sheet: string; to: string }
+  | { op: 'sheet.delete'; sheet: string };
 
 interface Transaction { readonly ops: readonly Op[]; }
 ```
+
+**结构事务的名字就是目录名**（spec 01 §3：sheet 身份 = 目录名）。`meta.name` 只是显示名，
+缺省 = 目录名；`sheet.rename` 改目录名，并在该 sheet 有 `meta.name` 时一并改成新名——
+不留"目录叫 A、显示叫 B"的双真相。跨表公式引用**不自动改**（spec 05 的改名护栏）：
+`apply` 的返回值里用 `warnings` 报"有 N 个公式可能引用了旧名"，由上层提示。
+
+名字规则复用现有校验（`sheetNameProblem`：路径分隔符、控制字符、Windows 保留名、首尾空格 / 点；
+外加路径形状检查 `save/path-outside`）。重名（快照里有，或磁盘上还有）直接拒（`save/dir-taken`）。
 
 四类编辑（单元格 / 样式 / meta / sheet）外加公式条目，一个 `apply`。**没有**行 / 列的插入删除：那要连带搬动样式选择器与公式坐标，风险远超收益，v0.1 不做（见 §7）。
 
@@ -222,13 +233,13 @@ interface Transaction { readonly ops: readonly Op[]; }
 | 选择器可解析、不颠倒、不超限 | `parseSelector` |
 | 属性能否用在该选择器上、列宽下限 | `checkStyle` 的同一条判定 |
 | meta 类型与取值 | `loadMeta` 的同一套（对构造出的值直接判） |
-| sheet 名 | `sheetNameProblem` |
-| sheet 已存在 / 不存在 | 快照 |
+| sheet 名 | `sheetNameProblem` + 路径形状（`save/path-outside`） |
+| sheet 已存在 / 不存在 | 快照；新建与改名还要看磁盘（`save/dir-taken`） |
 
 ### 3.3 "一次编辑" 与 "一次保存" 的边界
 
 - **一次编辑** = 一个 Transaction = 一次 `apply` = revision +1。它是内存上的原子单位，与文件无关。
-- **一次保存** = 一个 SavePlan = 一批文件写。它是磁盘上的单位，**不保证原子**（§4.5）。
+- **一次保存** = 一个 SavePlan = 一批步骤（结构动作 + 文件写）。它是磁盘上的单位，**不保证原子**（§4.5）。
 - 两者之间没有一一对应：多笔事务攒在一次保存里是常态。这也是 dirty 必须按 unit 记而不是按事务记的原因。
 
 ### 3.4 不做 undo/redo
@@ -248,20 +259,42 @@ interface Transaction { readonly ops: readonly Op[]; }
 interface SavePlan {
   readonly revision: number;             // 算这份计划时的 revision（只用于报告）
   readonly writes: readonly FileWrite[]; // 只含"文本会变 / 会新增 / 该删掉"的文件
+  readonly steps: readonly SaveStep[];   // 按固定顺序排好的执行步骤（结构动作在前）
   readonly issues: readonly CheckIssue[];// 保存前的诊断
   readonly blocked: boolean;             // issues 里有 error → true，一个字节都不写
 }
+
+type SaveStep =
+  | { kind: 'structure'; action: StructureAction }
+  | { kind: 'write'; write: FileWrite };
+
+type StructureAction =
+  | { kind: 'createDir'; sheet: string; path: string }             // 新 sheet 的目录、还有 .trash/
+  | { kind: 'renameDir'; sheet: string; from: string; to: string }
+  | { kind: 'trashDir';  sheet: string; from: string; to: string };
 
 type FileWrite =
   | { kind: 'splice'; file: string; base: string; splices: readonly Splice[] }
   | { kind: 'whole';  file: string; text: string }          // 兜底 / `meta.toml` / 用户选覆盖
   | { kind: 'create'; file: string; text: string }
   | { kind: 'delete'; file: string; base: string }           // 只有"公式条目删光"会用到
-  | { kind: 'trash';  sheet: string; from: string; to: string };
 
 interface Splice { readonly start: number; readonly end: number; readonly text: string }
 // start / end 是 base 字符串的 UTF-16 偏移；start === end 表示插入
 ```
+
+**顺序固定，由 `buildSavePlan` 定死，调用方照着走、不要自己拼：**
+
+```
+`.trash/` 目录 → 删除（腾出名字）→ 新建（占名字）→ 改名 → 文件写
+```
+
+三条由此推出的结论：
+
+- 删除的 sheet 的受管文件**不出现在写入列表里**（它不在快照里了，文件跟着目录一起走）；
+- 新建的 sheet：先 `createDir`、再写 0 字节 `data.tsv`（写文件在结构动作之后）；
+- 改名的 sheet：先 `renameDir`、再按**新路径**写它需要保存的文件；计划阶段读的是**旧路径**的字节，
+  执行到写文件时目录已经改名，写前重读自然拿到同一份。
 
 `base` 是**保存时重读的磁盘文本**，不是 baseline。不变量：
 
@@ -344,7 +377,16 @@ base 里本来就有的病（比如未触碰行里的非法转义）**不算**�
 
 第 3 条是重点：部分失败时，已写文件的基线必须前进，否则下一次保存会把它当成"外部改动"，冲突判定会全错。
 
-返回结构必须带**已写成功的文件清单**（决定 5）。只报"保存失败"，用户会以为什么都没写，实际磁盘上已经改了一半。
+结构步骤穿插在同一条循环里，同样"成功一步、baseline 前进一步"：
+
+- `trashDir` 成功 → 该 sheet 从 baseline 消失（**先落盘、后前进**；反了会留下"baseline 说没了、盘上还在"
+  的幽灵目录，重试永远被 `save/dir-taken` 挡住）；
+- `renameDir` 成功 → baseline 的四个文件键与 sheet 键整体从旧名搬到新名；
+- `createDir` 幂等（已存在不算错），所以"mkdir 成功、写 data.tsv 失败"的中间态下一次 `save()` 能接着走。
+
+返回结构必须带**已写成功的文件清单**（决定 5）和**已执行的步骤清单**（`applied`，与文件写同构：
+`mkdir notes` / `rename items -> rows` / `trash items -> .trash/items-…`；文件写就是它的路径）。
+只报"保存失败"，用户会以为什么都没写，实际磁盘上已经改了一半。
 
 多文件不原子：`data.tsv` 写成功、`style.css` 失败，磁盘上是"值新、样式旧"。这是可见的、可重试的，不是损坏——因为每个文件各自自洽（值以 `data.tsv` 为准）。不做跨文件回滚：那要备份，v0.1 不做。
 
@@ -362,6 +404,14 @@ base 里本来就有的病（比如未触碰行里的非法转义）**不算**�
 - check 只看受管文件的内容，看不到并发写（TOCTOU）、磁盘满、权限、`.trash` 目标已存在。
 - 兜底就是 §4.5 第 1 步的"写前重读 + 单文件原子替换 + 失败即停"。它们保证：**最坏情况是"没写全"，不会是"写坏"**。
 - `.trash` 移动失败 → 该 sheet 留在磁盘上、仍在快照之外，报 `save/trash-failed`；用户可重试，或重载让 sheet 回来。
+- **改名失败用同一个码**（`save/trash-failed`）：失败原因几乎总是同一类（目标位置被占、磁盘拒绝），
+  分成两个码只会让上层多写一个分支，而它们的处置完全一样：原目录还在原地、sheet 仍 dirty、可重试。
+
+### 5.1 结构动作在 check 里怎么成立
+
+闸门跑在"拟写出的字节"上，而结构动作也让"哪些目录存在"变了，所以 `withFiles` 多了一个
+`StructureOverlay`（`{ hidden, moved }`）：删掉 / 改名前的顶层名字对 `listDir` 隐藏，改名的旧名字
+按新名字可读。不然闸门验的是"旧目录还在、新目录不存在"——一份没人会写出的状态。
 
 ## 6. 边界案例（每条一个结论）
 
@@ -382,11 +432,14 @@ UI 三选：重载（丢本地）/ 覆盖（整文件重写，已明确同意）
 
 **`data.tsv` 不出现在 SavePlan 里。** SavePlan 只收"文本会变"的文件；`data.tsv` 没有 dirty unit，根本不参与构造。`style.css` 从不存在到存在 = `create`，同样不会顺带写 `data.tsv`。
 
-### 6.4 删掉一个 sheet / 新建一个 sheet
+### 6.4 删掉一个 sheet / 新建一个 sheet / 改一个 sheet 的名字
 
-- **删**：不是删文件，是 `rename` 整个目录到 `<workbook>/.trash/<dir>-<时间戳>/`（spec 01 §8）。SavePlan 里是 `trash`，不是 `delete`。事务立即从快照移除（用户马上看到它消失）；保存失败则目录还在、sheet 仍在 dirty 里，重试即可——不做"撤销消失"。目标名已存在 → 换一个时间戳后缀，不覆盖。
+- **删**：不是删文件，是 `rename` 整个目录到 `<workbook>/.trash/<dir>-<时间戳>/`（spec 01 §8）。SavePlan 里是 `trashDir`，不是 `delete`。事务立即从快照移除（用户马上看到它消失）；保存失败则目录还在、sheet 仍在 dirty 里，重试即可——不做"撤销消失"。
+  - 时间戳形如 `20260101T120000Z`；目标名撞车（同一秒删了两次同名 sheet，或有人手工造过同名条目）就 `-2` / `-3` … 直到空位。**绝不覆盖已存在的 `.trash/` 条目**：覆盖等于静默毁掉上一次删除。
+  - `.trash/` 以点开头，所以它天然不是 sheet（spec 01 §2）；**不加任何排除清单**，也不因为任何操作变成 sheet。
 - **新建**：`createDir` + 写 **0 字节** `data.tsv`（= 0 行，spec 02 §3）。不凭空造一行，也不凭空往 `meta.toml` 写 `version = 2`。保存前别指望 `listDir` 能看到它——重读只用于冲突判定，不用来发现文件。
-- 新建与删除同名撞车（删了又新建同一目录）：`validate` 直接拒（`save/dir-taken`）。
+- **改名**：`rename` 目录 + 按新路径写变了的文件；`meta.name` 存在就同步成新名。公式一个字不改（spec 05 的改名护栏），只报"有 N 个公式可能引用了旧名"。改名到已存在的名字 → 拒（`save/dir-taken`），disk 不动。
+- 新建与删除同名撞车（删了又新建同一目录，同一笔事务里）：`validate` 直接拒（`save/dir-taken`）——磁盘上那份还没搬进 `.trash/`，此时写同一个目录就是盖掉它。分成两次保存就能做（删先落盘、再新建）。
 
 ### 6.5 导入覆盖一个已存在的 workbook
 
@@ -416,7 +469,8 @@ UI 三选：重载（丢本地）/ 覆盖（整文件重写，已明确同意）
 - **watcher 触发的自动重载 / 回滚**：只做 `stale` 提示。
 - **草稿与崩溃恢复**：草稿不是第二真相（architecture §6.6），本轮不实现。
 - **行 / 列的插入与删除**：要搬动样式选择器与公式坐标，收益不抵风险。
-- **sheet 目录重命名**：显示名走 `meta.name`（可改）；目录名等同 sheet 名，改名语义要重新定义，放后续单。
+- **sheet 目录重命名**：**已做（切片三）**：`sheet.rename` 改目录名 + 同步 `meta.name`；
+  公式只报不改（spec 05 的改名护栏）。详见 §8.3。
 - **`index.sd` 的编辑**：v0.1 它没有可编辑键；缺 `index.sd` 是打开失败（`workbook/missing-index`），Document 不创建它。
 - **Document 内部的 undo/redo**（§3.4）。
 
@@ -473,4 +527,13 @@ UI 三选：重载（丢本地）/ 覆盖（整文件重写，已明确同意）
 - **实现缺口已补齐（切片二）**：`parseStyleCss` 现在交出每条规则的 `RuleSpan`（注释、多行 decl、BOM 都在解析器里解决）；
   `parseFormulaTsv` 交出每个非空物理行的条目（`lines`），保存路径靠它按坐标序插行 / 删行 / 换行；
   `FileWrite` 有了 `delete`；`saveMetaTable` 让只有一张表的调用方也能整文件重写。
-  仍未做的是 `sheet.create` / `sheet.delete`（`trash`）与冲突检测。
+- **sheet 改名从"不做"转正（切片三）**：§7 原本把"sheet 目录重命名"列为不做。落地口径是
+  "改目录名 + 同步 `meta.name` + 公式只报不改"——三者一起才没有双真相，也才不会偷偷改数据。
+  仍未做的是冲突检测。
+- **`sheet.create` 收的是名字，不是 `dir` + `SheetMeta`**：`sheet` 就是目录名，可选 `meta` 只开放已知键
+  （判据复用 `meta.set`）。名字加了两道关：路径形状（`save/path-outside`）与 `sheetNameProblem`
+  （`save/illegal-sheet-name`）。
+- **"被占"有两个来源，判据必须都看**：快照（内存里已经有这个 sheet）与磁盘（`save/dir-taken`）。
+  只看快照会在"删了又新建同名"时直接写同一个目录。
+- **结构动作的失败只有两个码**：`save/dir-taken`（计划阶段就发现名字被占，error，一个字节不写）
+  与 `save/trash-failed`（落盘时被拒；改名与移进 `.trash/` 共用）。不新造 "rename-failed"。
