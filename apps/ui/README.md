@@ -12,6 +12,7 @@ apps/ui/
   src/grid-edit.ts       # fromGrid：网格上的一次动作 → 一笔 Transaction
   src/grid-style.ts      # 样式命令 → style.set Transaction（含取消值与选区边界）
   src/grid-visibility.ts # 隐藏 / 取消隐藏行列 → style.set（行 / 列选择器 + 幂等）
+  src/grid-resize.ts     # 列宽 / 行高拖拽松手 → style.set（钳位 + 无变化不发）
   src/commands.ts        # 命令注册表（run 的渲染层实现 + 快捷键匹配）
   src/univer/adapter.ts  # 唯一 import @univerjs/* 的地方（两个方向 + 就地样式同步）
   test/                  # toGrid / fromGrid / grid-style / 快捷键匹配的单测
@@ -81,7 +82,7 @@ Univer 自带的工具栏与样式快捷键（Ctrl/Cmd+B/I/U、Ctrl+Shift+X、�
 **撤销口径**：样式改动目前不可撤销；撤销栈只覆盖单元格值。
 
 样式编辑这一轮只支持单元格 / 矩形选区；整行 / 整列选区会被拒绝并提示，不降级成矩形。
-隐藏 / 取消隐藏行列走的是另一条（见下节），列宽 / 行高拖拽与精确输入下一轮再做。
+隐藏 / 取消隐藏行列与列宽 / 行高拖拽各走另一条（见下两节）；精确输入（输入框填宽度）下一轮再做。
 
 公式**这一轮不产生事务**：用户敲进来的 `=…` 会被拦下并提示"公式编辑下一轮再做"，
 绝不把公式写成文本存盘。
@@ -116,6 +117,36 @@ Univer 自带的隐藏 / 显示行列命令（`sheet.command.set-rows-hidden`、
 `set-col-hidden`、`set-specific-rows-visible`、`set-col-visible-on-cols`、
 `set-selected-*-visible`、`hide-*-confirm`）在建工作簿时被**注销**，
 它的 `Ctrl+9` / `Ctrl+Shift+0` 也由我们的命令接走——否则又是一条"改 Univer 模型、不产生事务"的旁路。
+
+## 列宽 / 行高拖拽
+
+把手柄、幽灵线、光标全是**引擎自己的**（没有自叠一层热区：热区得自己复现表头坐标系，
+缩放 / 冻结 / 滚动一变就错位）。我们只接管它松手时丢出来的那**一条**命令：
+
+```
+拖拽中：引擎只画一根幽灵线，不碰模型           → 0 事务
+松手：  DeltaColumnWidthCommand{deltaX, anchorCol}
+        ↓ 被我们换成“只记一下”的实现（不写引擎模型）
+        style.set  B:B { width: 158 }            → 1 事务
+```
+
+- 拖拽期间 **0 事务、也不重建工作簿**：引擎那条 delta 命令被接管（先注销、再用自己的实现注册），
+  `style.set` 只会在 pointerup 之后出现一次。
+- `style.css` 里的数字就是引擎算的**最终值**（起始 + delta，取整），起止值都在 `grid-resize.ts` 里判：
+  拖回原位（起始 == 最终）不发事务，也不产生脏标记。
+- **Esc**：只标一个“下一次变化丢掉”的旗，松手时那条命令被丢弃并提示一句；
+  旗在下一次 pointerdown 清掉，所以“按了 Esc 却没在拖”不会误伤下一笔。
+- **列宽下限 12px**（spec 03 的 `style/width-min` 是 error）：松手时钳到 12 并说一句话，
+  绝不写出一个存不进的值再让 check 报错。行高没有下限，但 `<= 0` 直接拒结。
+- 范围：单列 / 单行。多列同时拖、双击自适应宽度不在这一轮。
+
+**一条坑（顺手修了上一轮的一个渲染缺陷）**：把宽高 / 隐藏推给引擎时**不能**用
+`set-row-data` / `set-col-data`——它们只在上游的 `COMMAND_LISTENER_VALUE_CHANGE` 表里
+（只重画值），不在 `COMMAND_LISTENER_SKELETON_CHANGE` 表里（重算骨架）。骨架是脏的却不会重算，
+结果就是：列宽在画布上不生效，而且引擎自己的拉伸手柄停在旧位置——**下一笔拖拽根本抓不到**
+（e2e 一开始就是这么暴露的：第二笔拖拽引擎不派命令）。现在宽高走
+`set-worksheet-col-width` / `set-worksheet-row-height`，隐藏走 `set-col-hidden|visible` /
+`set-row-hidden|visible`，它们都在前一张表里。
 
 ## 命令注册表
 
