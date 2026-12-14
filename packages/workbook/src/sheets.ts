@@ -9,6 +9,8 @@ import { joinPath, type Storage, type StorageEntry } from './storage.js';
 export const DATA_FILE = 'data.tsv';
 export const META_FILE = 'meta.toml';
 export const INDEX_FILE = 'index.sd';
+export const STYLE_FILE = 'style.css';
+export const FORMULA_FILE = 'formula.tsv';
 
 export interface SheetRef {
   readonly dir: string;

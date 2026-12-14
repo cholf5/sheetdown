@@ -218,3 +218,67 @@ describe('sheet 内部的问题不中断整轮读取', () => {
     expect(sheets[0]?.meta?.raw).toEqual({});
   });
 });
+
+describe('样式与公式', () => {
+  it('style.css：解析 + 检查都接进来，issue 带 file 与 sheet', async () => {
+    await write('index.sd', 'version = 2\n');
+    await write('a/data.tsv', 'x\ty\nz\tw\n');
+    await write('a/style.css', 'A { width: 5 }\n2:3 { width: 100 }\n');
+
+    const { sheets, issues } = await open();
+    expect(codes(issues)).toEqual([
+      'style/width-min',
+      'style/attr-not-allowed',
+      'style/selector-out-of-range',
+    ]);
+    expect(issues.every((issue) => issue.file === 'a/style.css' && issue.sheet === 'a')).toBe(true);
+    expect(sheets[0]?.style?.rules).toHaveLength(2);
+    expect(sheets[0]?.extent).toEqual({ rows: 2, cols: 2 });
+  });
+
+  it('formula.tsv：not-verified 与越界都接进来', async () => {
+    await write('index.sd', 'version = 2\n');
+    await write('a/data.tsv', 'x\ty\nz\tw\n');
+    await write('a/formula.tsv', 'A1\t=1\nB5\t=2\n');
+
+    const { sheets, issues } = await open();
+    expect(codes(issues)).toEqual(['formula/not-verified', 'formula/out-of-range']);
+    expect(issues.every((issue) => issue.file === 'a/formula.tsv' && issue.sheet === 'a')).toBe(
+      true,
+    );
+    expect(sheets[0]?.formulas).toHaveLength(2);
+  });
+
+  it('两个文件都不存在：没有任何 issue', async () => {
+    await write('index.sd', 'version = 2\n');
+    await write('a/data.tsv', 'x\n');
+
+    const { sheets, issues } = await open();
+    expect(issues).toEqual([]);
+    expect(sheets[0]?.style).toBeNull();
+    expect(sheets[0]?.formulas).toEqual([]);
+  });
+
+  it('style.css 的 BOM 也查（file/bom）', async () => {
+    await write('index.sd', 'version = 2\n');
+    await write('a/data.tsv', 'x\n');
+    await write('a/style.css', '\uFEFFA { bold }\n');
+
+    const { issues } = await open();
+    expect(codes(issues)).toEqual(['file/bom']);
+    expect(issues[0]?.file).toBe('a/style.css');
+  });
+
+  it('一个 sheet 的样式坏了，不中断其他 sheet', async () => {
+    await write('index.sd', 'version = 2\n');
+    await write('a/data.tsv', 'x\n');
+    await write('a/style.css', 'A { \n');
+    await write('b/data.tsv', 'y\n');
+    await write('b/style.css', 'A { bold }\n');
+
+    const { sheets, issues } = await open();
+    expect(codes(issues)).toEqual(['style/invalid-css']);
+    expect(sheets.map((sheet) => sheet.dir)).toEqual(['a', 'b']);
+    expect(sheets[1]?.style?.rules).toHaveLength(1);
+  });
+});

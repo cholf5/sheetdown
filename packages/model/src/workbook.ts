@@ -5,9 +5,11 @@
  */
 
 import type { SheetData } from './cell.js';
+import type { FormulaCell } from './formula.js';
 import type { IndexFile } from './index-file.js';
 import type { IssueLevel } from './issue.js';
 import type { SheetMeta } from './meta.js';
+import type { ParsedStyle, SheetExtent } from './style.js';
 
 /**
  * 汇总诊断：在格式层诊断上加"哪个文件 / 哪个 sheet"。
@@ -39,6 +41,12 @@ export interface WorkbookSheet {
   readonly data: SheetData;
   /** 解析后的元信息；`null` 表示 meta.toml 缺失或不合法 */
   readonly meta: SheetMeta | null;
+  /** 解析后的样式；`null` 表示没有 style.css */
+  readonly style: ParsedStyle | null;
+  /** 公式（按文件顺序）；空数组表示没有 formula.tsv 或文件里没有公式 */
+  readonly formulas: readonly FormulaCell[];
+  /** 由 data.tsv 推出的数据范围，样式与公式的越界检查都基于它 */
+  readonly extent: SheetExtent;
 }
 
 /** workbook 本身。 */

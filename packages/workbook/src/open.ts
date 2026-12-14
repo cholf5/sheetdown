@@ -4,16 +4,35 @@
  * 一个 sheet 出错不中断整轮读取：坏的那个进 issues，其他 sheet 照常读出来。
  */
 
-import { loadIndex, loadMeta, parseTsv } from '@sheetdown/codec';
+import {
+  checkFormulas,
+  checkStyle,
+  loadIndex,
+  loadMeta,
+  parseFormulaTsv,
+  parseStyleCss,
+  parseTsv,
+} from '@sheetdown/codec';
 import type {
   DataIssue,
+  FormulaCell,
   IndexFile,
   OpenedWorkbook,
+  ParsedStyle,
+  SheetExtent,
   SheetMeta,
   WorkbookIssue,
   WorkbookSheet,
 } from '@sheetdown/model';
-import { compareSheetRefs, DATA_FILE, INDEX_FILE, listSheetDirs, META_FILE } from './sheets.js';
+import {
+  compareSheetRefs,
+  DATA_FILE,
+  FORMULA_FILE,
+  INDEX_FILE,
+  listSheetDirs,
+  META_FILE,
+  STYLE_FILE,
+} from './sheets.js';
 import { baseName, joinPath, parentPath, type Storage, type StorageEntry } from './storage.js';
 
 function toWorkbookIssue(issue: DataIssue, file: string, sheet: string | null): WorkbookIssue {
@@ -114,6 +133,38 @@ export async function openWorkbook(storage: Storage, dir: string): Promise<Opene
       issues.push(toWorkbookIssue(issue, `${sheetDir}/${DATA_FILE}`, sheetDir));
     }
 
+    // 数据范围：行数 × 最大列数（parseTsv 已经把行补齐，所以取第一行宽度即可）
+    const extent: SheetExtent = {
+      rows: parsedData.data.length,
+      cols: parsedData.data[0]?.length ?? 0,
+    };
+
+    const styleSource = await storage.readText(joinPath(dir, sheetDir, STYLE_FILE));
+    let style: ParsedStyle | null = null;
+    if (styleSource !== null) {
+      const parsedStyle = parseStyleCss(styleSource);
+      for (const issue of parsedStyle.issues) {
+        issues.push(toWorkbookIssue(issue, `${sheetDir}/${STYLE_FILE}`, sheetDir));
+      }
+      for (const issue of checkStyle(parsedStyle, extent)) {
+        issues.push(toWorkbookIssue(issue, `${sheetDir}/${STYLE_FILE}`, sheetDir));
+      }
+      style = parsedStyle;
+    }
+
+    const formulaSource = await storage.readText(joinPath(dir, sheetDir, FORMULA_FILE));
+    let formulas: readonly FormulaCell[] = [];
+    if (formulaSource !== null) {
+      const parsedFormula = parseFormulaTsv(formulaSource);
+      for (const issue of parsedFormula.issues) {
+        issues.push(toWorkbookIssue(issue, `${sheetDir}/${FORMULA_FILE}`, sheetDir));
+      }
+      for (const issue of checkFormulas(parsedFormula, extent)) {
+        issues.push(toWorkbookIssue(issue, `${sheetDir}/${FORMULA_FILE}`, sheetDir));
+      }
+      formulas = parsedFormula.formulas;
+    }
+
     const metaSource = await storage.readText(joinPath(dir, sheetDir, META_FILE));
     let meta: SheetMeta | null = null;
     if (metaSource !== null) {
@@ -132,6 +183,9 @@ export async function openWorkbook(storage: Storage, dir: string): Promise<Opene
       freezeCols: meta?.freezeCols ?? null,
       data: parsedData.data,
       meta,
+      style,
+      formulas,
+      extent,
     });
   }
 
