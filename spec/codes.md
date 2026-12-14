@@ -4,13 +4,16 @@
 表中还没有实现的码先占位，等对应模块落地。
 
 级别决定退出码：error → 退出码 1；warn → 退出码 0。
+分组的唯一依据是各级别列表；某条码的语义与产生点见下面的"已实现的码"与各章规范。
 
 ## error（退出码 1）
 
 ```
 workbook/not-a-directory     workbook/missing-index      workbook/invalid-index
-workbook/legacy-sd-file      workbook/v1-layout          sheet/missing-data
-sheet/invalid-meta           tsv/invalid                 style/invalid-css
+workbook/v1-layout           sheet/missing-data          sheet/invalid-meta
+tsv/invalid                  tsv/unknown-escape          tsv/lone-escape
+style/invalid-css            style/invalid-decl          style/selector-kind
+style/attr-not-allowed       style/width-min             style/invalid-value
 formula/bad-row              formula/bad-coord           formula/duplicate-coord
 formula/missing-equals
 ```
@@ -19,12 +22,10 @@ formula/missing-equals
 
 ```
 file/bom                     workbook/future-version     workbook/unknown-key
-workbook/no-sheets           sheet/future-version        sheet/unknown-key
-tsv/literal-edge-space       tsv/escaped-quote           style/empty-sheet
-style/selector-kind          style/selector-out-of-range style/attr-not-allowed
-style/invalid-decl           style/invalid-value         style/width-min
-formula/empty-file           formula/out-of-range        formula/not-verified
-layout/not-canonical
+workbook/no-sheets           workbook/legacy-sd-file     sheet/future-version
+sheet/unknown-key            tsv/literal-edge-space      tsv/escaped-quote
+style/empty-sheet            style/selector-out-of-range formula/empty-file
+formula/out-of-range         formula/not-verified        layout/not-canonical
 ```
 
 ## 应用层（不属于格式校验，桌面端使用）
@@ -51,6 +52,13 @@ save/notice  save/path-outside  save/trash-failed  ipc/session-missing
 | `workbook/missing-index` | error | `openWorkbook` | 目录里没有 index.sd，也不是旧版布局 |
 | `workbook/legacy-sd-file` | warn | `openWorkbook` | 已有合法 index.sd，但**同级**还残留 `X.sd`；已不被读取，可以删除 |
 | `workbook/no-sheets` | warn | `openWorkbook` | 一个 sheet 都没有 |
+| `style/invalid-css` | error | `parseStyleCss` | 文件结构：空选择器、未闭合大括号、规则外杂物、嵌套、注释未闭合 |
+| `style/invalid-decl` | error | `parseDecl` | 属性名 / 取值写法非法，未知属性也算 |
+| `style/selector-kind` | error | `parseSelector` | 选择器无法解析、区间颠倒、超出 Excel 行列上限 |
+| `style/attr-not-allowed` | error | `checkStyle` | width 非列、height 非行、hidden 用在矩形 |
+| `style/width-min` | error | `checkStyle` | 列宽小于 12px |
+| `style/empty-sheet` | warn | `checkStyle` | 空表（0 行或 0 列） |
+| `style/selector-out-of-range` | warn | `checkStyle` | 选择器超出当前数据范围，已裁剪 |
 
 `data.tsv` 的非法转义用两个细分码：`tsv/unknown-escape`（未知序列）、`tsv/lone-escape`（结尾孤立反斜杠），
 都属于契约。`tsv/invalid` 留给"整个文件解析失败、但说不上具体哪个转义"的情形。
@@ -62,8 +70,8 @@ v1 的两个判定点要分清：`workbook/v1-layout` 是 error（旧布局，�
 
 ## 尚未实现的码
 
-`workbook/not-a-directory`、`sheet/missing-data`、`tsv/invalid`、`style/*`、`formula/*`
-都还没有产生点；`layout/not-canonical` 属于 `sd check` 的规范化提示（字节不是规范形态但语义没问题，
+`workbook/not-a-directory`、`sheet/missing-data`、`tsv/invalid`、`style/invalid-value`、`formula/*`
+都还没有产生点（`style/invalid-value` 预留给写出侧自检）；`layout/not-canonical` 属于 `sd check` 的规范化提示（字节不是规范形态但语义没问题，
 修法是 `sd fmt`），等 check 层落地。
 
 序列化失败不设诊断码：那是调用方构造错了值，直接抛开发错误。

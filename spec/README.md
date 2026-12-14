@@ -13,7 +13,7 @@
 | 00 | 设计原则 | 待补 |
 | 01 | 项目布局 | 已写：[01-project-layout.md](01-project-layout.md) |
 | 02 | 数据文件 `data.tsv` | 已写：[02-data-tsv.md](02-data-tsv.md) |
-| 03 | 样式 | 待补 |
+| 03 | 样式 `style.css` | 已写：[03-style.md](03-style.md) |
 | 04 | 导入导出 | 待补 |
 | 05 | 公式 | 待补 |
 
