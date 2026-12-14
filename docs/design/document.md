@@ -1,0 +1,420 @@
+# Document 引擎设计（v0.1）
+
+> 状态：设计稿（五条决定已定稿，见第 8 节）· 未实现 · 对应 [architecture.md](../architecture.md) §5.2 / §6 / §7
+> 读者：作者与实现者。这里给结论，不给菜单；决定与规范落差集中在第 8 节。
+
+## 0. 结论先行
+
+1. **baseline 是字节**，不是语义。它等于"打开时从磁盘读到的原始字节"，并在每次成功写文件之后被替换成"我们刚写下的字节"。`managedFileSemanticsEqual` 只回答"语义没变"，永远是辅助判据，不是 baseline。
+2. **保存 = 在最新磁盘字节上做区间替换（splice）**，不是"重新序列化整份文件"。未变字节逐字节保留，包括 CRLF、BOM、行末制表符、TOML 注释、style 的多行排版。
+3. **`sd fmt` 是唯一有权改"语义相同、字节不同"的文件的东西。** 保存路径永不隐式规范化。
+4. **dirty 由内容比较得出，不由操作历史得出。** 改了又改回去 = clean，用户不会被要求保存一个不产生 diff 的文件。
+5. **冲突单位 = 会被我们整块重写的那个区间**，不是逻辑单元。`data.tsv` 是行，`style.css` 是规则，`meta.toml` 是**整份文件**（它整文件重写，决定 3）。同一行里两个人改不同列也算冲突——因为写回是整行替换。
+6. **有 error 不写**，闸门在 `buildSavePlan` 里，跑在"拟写出的字节"上（不是磁盘现状）。写盘阶段再用"写前重读"兜住 check 看不到的那一层。
+7. **样式事务按单元格粒度产生选择器**：字符串完全相同的最后一条规则就地改 decl，没有就追加一条（追加天然赢）。绝不去改 `B:B` 这种整列规则来表达"取消 B2 的加粗"。
+8. **清空格子 / 删行时连带删 `formula.tsv` 的条目**，条目删光就删文件；只改值的公式格保留条目。
+9. **Document 不做 undo/redo、不做 3-way merge、不做 watcher 自动重载。** 理由见 §3.4、§6、§7。
+10. 多文件保存**不原子**，只保证单文件原子。失败即停，已写文件的 baseline 前进，未写的留在 dirty 里重试，返回结果必须列出"哪些文件已经写成功"。
+
+## 1. Document 是什么、不是什么
+
+**是**：
+
+- 一个 workbook 目录在内存里的**唯一权威模型**（快照），以及它的**唯一写者**。
+- 事务的校验者与执行者（`apply`），保存计划的生成者（`buildSavePlan`），保存前 `check` 的执行者。
+- UI / CLI / MCP 之上的那一层：谁想改文件，都得先变成事务交给它。
+
+**不是**：
+
+- 不是编辑器：没有选区、剪贴板、公式栏、网格投影（那是 `GridProjection` 的事）。
+- 不是格式定义者：规范形态来自 `@sheetdown/codec`（`canonicalizeManagedFile`），Document 只调用，不另立一套。
+- 不是 watcher：不轮询、不自动重载。
+- 不是 xlsx 层：`writeWorkbook` / `importXlsx` 是**新建**路径，与 Document 无关（见 §6.5）。
+- 不是冲突合并器：本轮只做"不相交即放行 / 相交就停"。
+
+一个 Document 实例绑定一个 workbook 目录，且是单实例。同时开两个 workbook = 两个 Document，互不感知。
+
+### 1.1 快照 / revision / dirty
+
+```ts
+// 草图，未编译
+interface Snapshot {
+  readonly index: IndexFile;                      // 只有读，不参与编辑
+  readonly sheets: ReadonlyMap<string, SheetSnap>; // key = sheet 目录名
+}
+
+interface SheetSnap {
+  readonly data: SheetData;               // 已按全局列宽补齐（parseTsv 的结果）
+  readonly rules: readonly StyleRule[];   // 原文 selector/decl，不改写
+  readonly meta: SheetMeta | null;
+  readonly formulas: readonly FormulaCell[];
+  readonly extent: SheetExtent;
+}
+```
+
+- **快照**：内存里"现在的内容"。不可变；每次 `apply` 产出新快照。UI 只读它。
+- **revision**：快照的版本序号。`apply` / `reload` / 外部 rebase 各 +1。**保存不 +1**——保存不改变快照，只改变 baseline。它的用途只有一个：让 UI 丢掉过期的投影、让 SavePlan 能被标记出"这是哪一版算出来的"。
+- **dirty**：**推导出来的集合**，不是布尔标志：
+
+```ts
+// 草图，未编译
+type UnitKey =
+  | { kind: 'cell';    sheet: string; row: number; col: number }
+  | { kind: 'style';   sheet: string; selector: string }   // 只算该 selector 最后一条规则
+  | { kind: 'meta';    sheet: string; key: string }        // name / order / freeze_rows / freeze_cols
+  | { kind: 'formula'; sheet: string; coord: string }
+  | { kind: 'sheet';   dir: string };                      // 存在 / 不存在
+
+// dirty(unit) ⇔ !equal(snapshot 里该 unit, baseline 解析后该 unit)
+type DirtySet = ReadonlySet<string>;  // UnitKey 的稳定序列化
+```
+
+`clean ⇔ dirty.size === 0`。没有单独的 dirty 布尔值，也没有"操作日志"。
+
+一个例外要写死：`cell` 的比较单位是 `(row, col)`，但**patch 的单位是整行**——两者不同，见 §4.2。
+
+### 1.2 状态机
+
+```
+Loading ──ok──> Ready(clean) ⇄ Ready(dirty)
+  │                  │  ↑            │
+  │                  └──┘ apply()    │ save()
+  │                                  ↓
+  └──fail──> Error            Saving ──冲突──> Conflict
+                ↑                  │              │
+                └── reload() ──────┘              ├─ reload()  → Ready
+                                                  └─ overwrite → Saving
+```
+
+| 从 | 事件 | 到 | 条件与副作用 |
+| --- | --- | --- | --- |
+| Loading | `openWorkbook` 成功 | `Ready(clean)` | 建立快照与 baseline（逐文件字节）；**error 级诊断不阻止进入 Ready** |
+| Loading | `workbook/v1-layout`、`workbook/missing-index`、存储抛错 | `Error` | 不是可用 workbook；只能 `reload` |
+| Ready | `apply(tx)` 校验通过 | `Ready(dirty \| clean)` | `revision + 1`；dirty 重新推导（可能仍是 clean） |
+| Ready | `apply(tx)` 校验失败 | Ready（不变） | 返回问题列表，快照一个字节不改 |
+| Ready | `save()` | `Saving` | `buildSavePlan()` |
+| Saving | check 有 error / 自检失败 | `Ready(dirty)` | **不写任何文件**，返回 issues |
+| Saving | 冲突（同一区间两边都改） | `Conflict` | 不写；等用户选重载 / 覆盖 |
+| Saving | 全部写成功 | `Ready(clean \| dirty)` | 每写成一个文件就前进它的 baseline；保存期间的编辑留在 dirty |
+| Saving | 中途写失败 | `Ready(dirty)` | 已写文件的 baseline 前进，报告已写 / 未写；**不进 Error** |
+| Conflict | `reload()` | `Ready(clean \| dirty)` | 以磁盘为新 baseline |
+| Conflict | `overwrite()` | `Saving` | 冲突文件**整文件重写**（不是 patch），用户已明确同意 |
+| Error | `reload()` | `Loading` | — |
+
+`Error` 只表示"这个文档现在不可用"，不表示"上一次保存失败"——后者是 `Ready(dirty)` + 报告。
+
+Ready 状态下，非脏文件在磁盘上变了：**不改快照、不写**，只把文件标 `stale` 并在 UI 提示"磁盘上有新版本，可重载"。自动拉取等于监听回滚，本轮不做。
+
+## 2. baseline
+
+### 2.1 定义
+
+```ts
+// 草图，未编译
+interface Baseline {
+  // key = workbook 相对路径（'index.sd' / 'items/data.tsv'）
+  readonly files: ReadonlyMap<string, { bytes: Uint8Array; text: string }>;
+  // key = sheet 目录名；null 表示打开时磁盘上没有
+  readonly sheetDirs: ReadonlyMap<string, null>;
+}
+```
+
+三条硬规定：
+
+1. **baseline 是原始字节**。`text` 是它的严格 UTF-8 解码，且入账时必须校验 `encode(text) === bytes`；不成立（非法 UTF-8）就**不许 patch 该文件**，只允许整文件重写并显式提示。理由：`readText` 会把非法字节换成 U+FFFD，写回去就是静默数据损坏——而"字节相等"正是我们全部安全性论证的地基。
+2. **包含 BOM**。`parseTsv` 会在解析时剥 BOM，但 baseline 保留它：splice 的偏移是在**带 BOM 的原文**上算的，剥了就会错一位。
+3. **每个文件一个条目，只由"我们读到"或"我们写下"产生**。没有任何其它来源（不来自解析结果、不来自 `openWorkbook` 的模型）。
+
+打开时它是"磁盘原始字节"，保存成功后变成"我们刚写出的字节"。**只有一个变量，不是两份**——这就是"打开时字节"和"上次写出字节"的统一：每次成功写出，我们就把 baseline 换成写出的那份，于是它恒等于"磁盘上我们最后认可的字节"。
+
+### 2.2 三者的关系
+
+| | 是什么 | 谁写 | 干什么用 |
+| --- | --- | --- | --- |
+| snapshot | 内存模型（已解析、已补齐） | `apply` | 投影到网格、生成目标文本 |
+| baseline | 磁盘字节 + 其解析结果 | 打开 / 每次写成 | 定 dirty、定冲突、算 splice 偏移 |
+| disk | 现在的磁盘 | 任何人 | 保存前重读，只用于判定与取 `base` |
+
+保存时**不用 baseline 的字节做 patch 底稿**，而是重读磁盘拿 `base`。baseline 只用来回答"这是不是我认可的那份"。这样偏移永远不会过期。
+
+### 2.3 外部改动：字节不等 vs 语义不等
+
+- **字节不等**：文件在磁盘上已经不是我们看过的那份。只说明"有外部写"，不说明冲突在哪。CRLF 被编辑器改成 LF、跑了 `sd fmt`、`git checkout`、另一个进程保存过——都会字节不等。
+- **语义不等**：把磁盘内容解析出来，与 baseline 的解析结果比单元。说明**数据真的变了**。
+
+判定顺序（保存每个文件前）：
+
+1. 重读磁盘得 `base`。`base === baseline.text` → 无外部改动，正常 patch。
+2. 不等 → 解析 `base`，与 baseline 的解析结果按 unit 比：
+   - **语义相等**（只是写法变了）→ **不算冲突**。以 `base` 为新基线，重算 splice 照写。理由：没有任何人的数据会被吞掉，而这正是"别人跑了 fmt"之后的日常。
+   - **语义不等** → 取"外部改动的 unit 集合"与"我们的 dirty unit 集合"的交集，映射到**patch 区间**（§4.2）：
+     - 交集为空 → **放行**：只写我们的区间，外部改动原样保留。
+     - 交集非空 → `save/conflict`，一个字不写。
+
+这不是 3-way merge：没有 hunk、没有逐行合并、没有自动取舍。只是"我们只碰我们脏的区间，碰上了就停"。
+
+### 2.4 检测时机
+
+**只在保存时判定**，watcher 只做提示。watcher 事件会漏、会重、会晚，不能当真相；重读一次文件是毫秒级的事。自写抑制因此自然成立：写完后 baseline 已是新字节，事件到达时"字节相等"，什么都不会发生。
+
+## 3. Transaction
+
+### 3.1 形状
+
+```ts
+// 草图，未编译
+type Op =
+  // 单元格：单格或矩形块（粘贴）。row / col 从 0 起算（与 SheetData 一致），写入时 +1
+  | { op: 'cells.set';   sheet: string; row: number; col: number; rows: Cell[][] }
+  // 清空：写空单元格，并且"这个位置不再有格"——两者的字节一样，差别只在 formula.tsv
+  | { op: 'cells.clear'; sheet: string; row: number; col: number; rows?: number; cols?: number }
+  // 样式：把若干属性落到 (selector) 上；null = 取消值（false / auto / none）
+  | { op: 'style.set';   sheet: string; selector: string; decls: readonly Decl[] }
+  // meta：值 null = 删掉这个键（回到缺省），undefined = 不动
+  | { op: 'meta.set';    sheet: string; name?: string | null; order?: number | null;
+      freezeRows?: number | null; freezeCols?: number | null }
+  // 公式
+  | { op: 'formula.set'; sheet: string; coord: string; source: string | null }
+  // sheet：新建写 0 字节 data.tsv（0 行）；删除是移进 .trash（spec 01 §8）
+  | { op: 'sheet.create'; dir: string; meta?: SheetMeta }
+  | { op: 'sheet.delete'; dir: string };
+
+interface Transaction { readonly ops: readonly Op[]; }
+```
+
+四类编辑（单元格 / 样式 / meta / sheet）外加公式条目，一个 `apply`。**没有**行 / 列的插入删除：那要连带搬动样式选择器与公式坐标，风险远超收益，v0.1 不做（见 §7）。
+
+**样式事务的落点（已定）**：事务按**单元格粒度**产生选择器——就是那个单元格（`B2`）、或同一次操作的那块矩形（`B2:C3`），不产生 `B:B` 这种整行整列选择器。
+
+- 存在**选择器字符串完全相同**的最后一条规则 → 就地改它的 decl：保持原 decl 顺序，改值或追加；取消写成取消值，**永不删 decl**（spec 03 §5）；
+- 不存在 → 追加一条新规则。追加天然赢，因为"应用以属性为单位、后写覆盖先写"（spec 03 §5）。
+
+为什么不能去改 `B:B` 那条：B2 的加粗可能来自用户手写的 `B:B { bold }`。用户取消 B2 的加粗时若去改 `B:B`，**整列都不加粗了**——一次单元格级操作造成一列级后果。反过来，追加一条 `B2 { bold: false }` 只影响 B2，这正是三态取消值存在的理由。
+
+手写文件里同 selector 的多条规则，前面那些原样不动：Document 只维护最后一条。
+
+`cells.clear` 与 `cells.set` 写出的 `data.tsv` 字节完全相同，区别只在 `formula.tsv`——后者保留该格的公式条目，前者删掉（§6.7）。所以"是不是清空"**必须由事务显式表达**，不能靠"值是不是空"去猜。
+
+### 3.2 校验（validate）
+
+`apply` 原子：**全部 op 校验通过才改快照**，任何一个不过就整笔拒绝。校验全部复用现有判据，不另造一套：
+
+| 检查 | 用谁 |
+| --- | --- |
+| 行列 ≥ 1、≤ Excel 上限 | `MAX_ROWS` / `MAX_COLUMNS` |
+| 数字字面量必须是数字（文本想当数字得自己加引号） | `isNumberLiteral` |
+| 选择器可解析、不颠倒、不超限 | `parseSelector` |
+| 属性能否用在该选择器上、列宽下限 | `checkStyle` 的同一条判定 |
+| meta 类型与取值 | `loadMeta` 的同一套（对构造出的值直接判） |
+| sheet 名 | `sheetNameProblem` |
+| sheet 已存在 / 不存在 | 快照 |
+
+### 3.3 "一次编辑" 与 "一次保存" 的边界
+
+- **一次编辑** = 一个 Transaction = 一次 `apply` = revision +1。它是内存上的原子单位，与文件无关。
+- **一次保存** = 一个 SavePlan = 一批文件写。它是磁盘上的单位，**不保证原子**（§4.5）。
+- 两者之间没有一一对应：多笔事务攒在一次保存里是常态。这也是 dirty 必须按 unit 记而不是按事务记的原因。
+
+### 3.4 不做 undo/redo
+
+**不在这一层做。** 理由三条：
+
+1. 需要的其实是"快照栈"，而上层（UI）本来就要维护自己的撤销栈——Univer 有自己的 undo，输入过程中的中间态不是事务。两套栈必然分叉。
+2. `apply` 是纯函数（旧快照 → 新快照），撤销就是"换回上一个快照并 revision +1"，Document 不需要额外机制。
+3. 撤销之后 dirty 会由内容比较自动退化为 clean——如果 Document 自己记操作历史，就还得额外解释"撤销回基线"这件事，多一处能错的地方。
+
+## 4. SavePlan
+
+### 4.1 形状
+
+```ts
+// 草图，未编译
+interface SavePlan {
+  readonly revision: number;             // 算这份计划时的 revision（只用于报告）
+  readonly writes: readonly FileWrite[]; // 只含"文本会变 / 会新增 / 该删掉"的文件
+  readonly issues: readonly CheckIssue[];// 保存前的诊断
+  readonly blocked: boolean;             // issues 里有 error → true，一个字节都不写
+}
+
+type FileWrite =
+  | { kind: 'splice'; file: string; base: string; splices: readonly Splice[] }
+  | { kind: 'whole';  file: string; text: string }          // 兜底 / 用户选覆盖
+  | { kind: 'create'; file: string; text: string }
+  | { kind: 'delete'; file: string }                        // 只有"公式条目删光"会用到
+  | { kind: 'trash';  sheet: string; from: string; to: string };
+
+interface Splice { readonly start: number; readonly end: number; readonly text: string }
+// start / end 是 base 字符串的 UTF-16 偏移；start === end 表示插入
+```
+
+`base` 是**保存时重读的磁盘文本**，不是 baseline。不变量：
+
+- **不重叠**：按 `start` 升序、两两不交；应用顺序从后往前，避免偏移漂移。
+- **不越界**：`0 ≤ start ≤ end ≤ base.length`；应用后必须能重新解析通过（§4.4 自检）。
+
+### 4.2 哪些文件能 patch
+
+| 文件 | 可寻址单元 | 怎么做 | 兜底 |
+| --- | --- | --- | --- |
+| `data.tsv` | 物理行（= 一个数据行，1:1） | 只替换行**内容**，行终符单独保留 | 无（行就是最小的可安全单位） |
+| `formula.tsv` | 物理行（= 一个坐标） | 按 `(行, 列)` 序找插入位，增 / 删 / 换行；条目删光 → `delete` 整个文件 | 无 |
+| `style.css` | 一条规则 `selector { … }` 的字符区间 | 换该规则的 decl / 在文末追加一条 | 规则定位不出来（一行多规则等）→ 整文件重写 |
+| `meta.toml` | **没有可寻址单元：整文件重写** | `saveMeta(meta)` | 这就是它的做法（决定 3）：不保留注释、不保留手写排版 |
+| `index.sd` | 不写 | v0.1 没有可编辑键 | — |
+
+为什么不是全都整文件重写：
+
+- `data.tsv` 的行是**格式红线**（spec 05 §1：一条物理行 = 一个表格行）。按行 patch 才有"只改该改的字节"。
+- `style.css` 的 `decl` **原文原样写出**（spec 03 §1），所以"改一条规则"必须是"替换那一段文字"，而不是"用 model 重新生成文件"——后者会吞掉注释、多行 decl 排版。解析器在剥注释时把注释字符换成等长空格（换行保留），所以**偏移在原文与剥注释后的文本上一致**，span 可以直接用。
+- `meta.toml` 是唯一整文件重写的受管文件：为一个**明确不承诺**的东西（spec 01 §6：注释不是承诺）写一个 TOML span 扫描器，代码量与出错面都大，收益接近零（决定 3）。代价要说清：保存一次 meta，该文件按键重排、注释消失——UI 得让人知道这个文件会被重排，而不是假装什么都没发生。
+
+### 4.3 splice 的构造规则
+
+**行内容与行终符分开。** 把 `base` 切成 `[{ content, eol }]`，`eol ∈ { '\n', '\r\n', '' }`（最后一行可能没有）。patch 只写 `content`：
+
+- 改一行 → `splice` 覆盖该行的 `content` 区间，`eol` 一个字节不动。
+- 追加一行 → 先按"原文件的 EOL 习惯"（`base` 里出现过 `\r\n` 就用 `\r\n`，否则 `\n`）补上行终符，再插入新行内容；**末尾是否带行终符，跟原文件一致**（原文件末尾没换行，写完也没有）。
+- 删一行 → 覆盖 `[lineStart, nextLineStart)` 整段。
+
+于是：
+
+- CRLF 文件改一行，改出来的行也是 CRLF，**全文没有混合行尾**；
+- 末尾没有 LF 的文件改一行，**不会凭空多出一个换行**；
+- 文件继续是"非规范形态"，`layout/not-canonical` 继续报——这是对的，`sd fmt` 才是收敛写法的那个。
+
+行内容怎么生成：`serializeRow(row)`（行末空单元格省略，spec 02 §8.1）。现在它是 `serialize.ts` 里的私有函数，下一单要导出——否则 Document 会复制一份转义逻辑，那就是第二条序列化路径。
+
+**样式规则**：`selector { <decl> }`。`<decl>` 由 `declToString` 生成（spec 03 §1 已经规定"事务产生新 decl 时走 `declToString`"）。就地改只替换该规则 `{ }` 里的 decl 区间，选择器文字与大括号不动；追加时按文末新行插入，同样遵守"末尾是否有行终符"。
+
+### 4.4 自检（这一节是 §0-1 的落地）
+
+写之前，对每个 `splice` 计划做**两个方向的断言**，任一不过就 `blocked`：
+
+1. **dirty 单元 == 期望**：把 `applySplices(base, splices)` 解析回来，我们改过的每个 unit 必须等于快照里的值。
+2. **未变单元 == 原样**：所有**不在** patch 区间内的 unit，必须与 `parse(base)` 的对应值逐项相等。
+
+第 2 条就是"没碰未变字节"的语义侧证明；字节侧的证明靠 patch 构造（只覆盖 dirty 区间、偏移来自 `base`）加一条 property test：随机文档 + 随机改一格 → 应用 patch 后，**所有非目标行的字节片段与 `base` 逐字节相同**。
+
+`managedFileSemanticsEqual` 在这里**不能用**：它回答"两份文本语义相同"，而我们的 patch 意图就是"语义要变"。它只适合 `sd fmt` 那个方向。
+
+### 4.5 commit 与 baseline 前进
+
+逐文件顺序执行：
+
+1. **再读一次**，字节仍等于 `base`？不等 → 中止整单（已写的保留，后续都不写），报 `save/conflict`。
+2. `writeText`（单文件原子替换，`Storage` 的契约已经保证）。
+3. **立刻** `baseline[file] = 写出的文本`。不等全部写完。
+
+第 3 条是重点：部分失败时，已写文件的基线必须前进，否则下一次保存会把它当成"外部改动"，冲突判定会全错。
+
+返回结构必须带**已写成功的文件清单**（决定 5）。只报"保存失败"，用户会以为什么都没写，实际磁盘上已经改了一半。
+
+多文件不原子：`data.tsv` 写成功、`style.css` 失败，磁盘上是"值新、样式旧"。这是可见的、可重试的，不是损坏——因为每个文件各自自洽（值以 `data.tsv` 为准）。不做跨文件回滚：那要备份，v0.1 不做。
+
+## 5. check 闸门
+
+两道闸门，都在写盘之前：
+
+1. **格式闸门（codec）**：`canonicalizeX` 对 error 返回 `null`。Document 不用 `canonicalize` 生成文本（那会规范化），但用它做同一件事的判据——带病内容不存在"可保存的形态"。
+2. **Document 闸门**：对**拟写出的字节**跑一遍完整 check（语法 + 范围 + 跨文件一致性），有 error → `blocked`，返回 issues，一个字节不写。
+
+关键实现点：`checkWorkbook(storage, dir)` 现在读磁盘，**不能直接用在保存前**——它看到的是旧字节。要把它拆成"读层"与"检查层"：检查函数接受一张只读的 `Map<相对路径, 文本>`（拟写出的文件用目标文本，其它用磁盘现状），`openWorkbook` 也从这张表读。这是下一单的必要重构，不是可选项。
+
+**拦不住的地方**：
+
+- check 只看受管文件的内容，看不到并发写（TOCTOU）、磁盘满、权限、`.trash` 目标已存在。
+- 兜底就是 §4.5 第 1 步的"写前重读 + 单文件原子替换 + 失败即停"。它们保证：**最坏情况是"没写全"，不会是"写坏"**。
+- `.trash` 移动失败 → 该 sheet 留在磁盘上、仍在快照之外，报 `save/trash-failed`；用户可重试，或重载让 sheet 回来。
+
+## 6. 边界案例（每条一个结论）
+
+### 6.1 文件末尾不是 LF，或整份是 CRLF，用户又改了一行
+
+**只改行内容，行终符继承**（§4.3）。CRLF 文件改出来的行仍是 CRLF；末尾无换行的文件改完仍然无换行。文件保持非规范形态，`layout/not-canonical` 继续报，只有 `sd fmt` 能收拢。混合行尾的文件：以"出现过 `\r\n` 就用 `\r\n`"定一种，不在保存路径上做统一。
+
+### 6.2 外部手改了同一行，Document 里也有未保存修改
+
+**`save/conflict`，不写。** 冲突单位是**会被整块重写的区间**：`data.tsv` 是行，`style.css` 是规则，`meta.toml` 是整份文件。所以同一行里两个人改不同列也算冲突——我们写回是整行替换，放行就等于吞掉对方那一列。
+
+外部改的是**别的行**：放行，只写我们的行，对方原样保留（§2.3）。UI 三选：重载（丢本地）/ 覆盖（整文件重写，已明确同意）/ 取消。
+
+### 6.3 只改了样式，`data.tsv` 一个字节都不改
+
+**`data.tsv` 不出现在 SavePlan 里。** SavePlan 只收"文本会变"的文件；`data.tsv` 没有 dirty unit，根本不参与构造。`style.css` 从不存在到存在 = `create`，同样不会顺带写 `data.tsv`。
+
+### 6.4 删掉一个 sheet / 新建一个 sheet
+
+- **删**：不是删文件，是 `rename` 整个目录到 `<workbook>/.trash/<dir>-<时间戳>/`（spec 01 §8）。SavePlan 里是 `trash`，不是 `delete`。事务立即从快照移除（用户马上看到它消失）；保存失败则目录还在、sheet 仍在 dirty 里，重试即可——不做"撤销消失"。目标名已存在 → 换一个时间戳后缀，不覆盖。
+- **新建**：`createDir` + 写 **0 字节** `data.tsv`（= 0 行，spec 02 §3）。不凭空造一行，也不凭空往 `meta.toml` 写 `version = 2`。保存前别指望 `listDir` 能看到它——重读只用于冲突判定，不用来发现文件。
+- 新建与删除同名撞车（删了又新建同一目录）：`validate` 直接拒（`save/dir-taken`）。
+
+### 6.5 导入覆盖一个已存在的 workbook
+
+**不覆盖，也不经过 Document。** `writeWorkbook` 只在目标不存在、或"只有 `index.sd` 的空 workbook"时写（已有 conformance 用例钉住）。已打开的 workbook 被外部整目录替换 → 每个受管文件都"字节不等 + 语义不等" → 走 §6.2 的冲突路径。把 xlsx 导进一个**已打开**的 workbook 是"文档级导入事务"，v0.2 的事，本轮明确不做。
+
+### 6.6 `sd fmt` 与保存的关系
+
+**`sd fmt` 是唯一有权改"语义相同、字节不同"的文件的东西。** 保存路径永不隐式规范化：不改行尾、不剥 BOM、不删行末制表符、不收拢 style 排版、不重排 TOML 键。两者只共享两件东西：规范形态的唯一定义（`canonicalizeManagedFile`）和"有 error 不写"这个闸门。
+
+接口只有一条：fmt 在外部跑过 → 字节变、语义不变 → 保存不冲突，以新字节重算 patch（§2.3 第 2 步的"语义相等"分支）。这样"用户手改的那一行"永远不会被某次 fmt 或某次保存悄悄吞掉。
+
+### 6.7 清空一个带公式的单元格 / 删行
+
+**看事务表达的是哪个动作，不看值是不是空：**
+
+- **只改值**（公式格还在）→ `formula.tsv` 的条目**保留**；值以 `data.tsv` 为准，`sd check` 的 `formula/not-verified` 会提示"不验算"。
+- **清空格子（`cells.clear`）/ 删行** → 该坐标的条目**删掉**；条目删光 → `formula.tsv` 整个删掉（`formula/empty-file` 那条 warn 说的就是"应该删掉"）。
+
+依据是 spec 05 §3"新增/删除公式是 Document 的事；codec 不管文件是否存在、该不该删"，以及 §4"一条都不剩时返回空字符串，删文件由调用方决定"：codec 保留能力，Document 是那个调用方。
+
+两种动作写出的 `data.tsv` 字节完全一样，所以**必须由 op 区分**（§3.1 的 `cells.clear`）；靠"值是不是空"猜，会把"把值改成空文本"也当成删除。
+
+## 7. 明确不做
+
+- **冲突合并 / 3-way merge / revision 协商**：单开一单。本轮只有"不相交放行 / 相交就停"。
+- **协同**（多人同时编辑同一份文档）。
+- **watcher 触发的自动重载 / 回滚**：只做 `stale` 提示。
+- **草稿与崩溃恢复**：草稿不是第二真相（architecture §6.6），本轮不实现。
+- **行 / 列的插入与删除**：要搬动样式选择器与公式坐标，收益不抵风险。
+- **sheet 目录重命名**：显示名走 `meta.name`（可改）；目录名等同 sheet 名，改名语义要重新定义，放后续单。
+- **`index.sd` 的编辑**：v0.1 它没有可编辑键；缺 `index.sd` 是打开失败（`workbook/missing-index`），Document 不创建它。
+- **Document 内部的 undo/redo**（§3.4）。
+
+## 8. 决定
+
+### 8.1 定稿
+
+**1. 样式事务按单元格粒度落点。**
+按 `(sheet, selector)` 取**单元格粒度**的选择器（`B2` / `B2:C3`）；选择器字符串完全相同的最后一条规则就地改 decl，没有就追加一条。**不**去改用户手写的 `B:B` 这类整列规则。
+
+理由（这条是对初稿的修正）：初稿写的是"找该 selector 的最后一条规则"，却没约束 selector 从哪来。若事务沿用网格上的整列规则，"取消 B2 的加粗"会变成"取消整列加粗"——一次单元格级操作造成一列级后果。追加天然赢，所以"没有相同选择器就追加"既安全又不膨胀：重复点同一个格只会改同一条。
+
+**2. 别人跑过 `sd fmt`：保存照样写，不进 Conflict。**
+重读磁盘拿 `base`，patch 打在新字节上，fmt 的差异自然被吸收，谁的数据都不丢。
+
+**3. `meta.toml` 整文件重写，不做键行 patch。**
+理由：为一个**明确不承诺**的东西（spec 01 §6：注释不保留）写一个 TOML span 扫描器，代码量与出错面都大，收益接近零——`meta.toml` 里手写注释的策划几乎不存在。spec 01 §6 保持不变。
+
+`packages/codec/src/meta.ts` 里那句与 spec 相反的注释已改掉：代码注释里写着与规范相反的承诺，比没写更坏。
+
+代价写在明处：保存一次 meta，该文件按键重排、注释消失。UI 要让人知道这个文件会被重排，而不是假装什么都没发生。
+
+**4. 清空格子 / 删行时，连带删 `formula.tsv` 的条目；条目删光则删文件。**
+理由（这条是对初稿的修正）：初稿答"不删"，把 spec 05 的定位读反了。spec 05 §3 说"新增/删除公式是 Document 的事"，§4 说"一条都不剩时返回空字符串，删文件由调用方决定"——codec 保留能力，Document 是那个调用方。"公式是旁路记录"不等于"可以留一个用户以为已经删掉的条目"。
+
+只改值（公式格还在）时保留条目，靠 `formula/not-verified` 提示工具不验算。两种动作在 `data.tsv` 上字节相同，所以必须由 op 区分（`cells.clear`，见 §3.1、§6.7）。
+
+**5. 部分保存失败：不加新码，但结果必须列出"哪些文件已经写成功"。**
+只报"保存失败"，用户会以为什么都没写，实际磁盘上已经改了一半。`save/notice` + 结构化返回够用；应用层码不属于 `sd check --json` 契约，不为它长期维护一个新码。
+
+### 8.2 本轮一并落地的规范文字
+
+- **spec 02 §8**：补了限定——"写出一律 `\n`"只管整份文件的序列化（`serializeTsv` / `sd fmt`）；行级 patch 不改未触碰行的行终符，新增行沿用该文件原有的行终符。不补这句，§6.1（CRLF 文件改一行）在文字上没有依据。
+- **`packages/codec/src/meta.ts`**：把"Document 保存要走行级 patch"改成与 spec 01 §6 一致的口径（整文件重写、不保留注释）。
+
+### 8.3 仍然存在的落差（只记录，不改）
+
+- **spec 01 §5「`index.sd` 文件不存在时才主动创建」× `openWorkbook` 把缺 `index.sd` 判成 error。** 两条一起看，Document 永远走不到"创建 `index.sd`"那一步。建议把 spec 那条限定为 `sd init` / `writeWorkbook`，免得实现者以为保存也该创建它。
+- **spec 05 §6「不做'删公式时同步删条目'：那是保存路径的事」措辞容易被读成"谁都不做"。** 实际口径是 codec 不做、Document（= 保存路径）做（决定 4）。将来改这句话时把主语写出来。
+- **裸 CR 不是行尾**：`splitLines` 只认 `\r\n` / `\n`，单元格里的裸 `\r` 会被当成内容，`sd fmt` 会把它写成 `\r` 转义（语义相同，字节变了）。行级 patch 不碰未变的行，所以保存不会引发这个问题——它正好是"为什么必须 patch 而不是整份重写"的活例子。
+- **下一单必须补的实现缺口**（都不是格式语义变化）：`serializeRow` 未导出；`ParsedStyle` 没有规则 span（就地改规则要用）；`openWorkbook` 只能从 `Storage` 读（保存前 check 需要从内存文件表读）；`Storage` 只有 `readText`（baseline 要字节，需要 `readBytes` 或"读文本 + 校验可逆"的能力）。
