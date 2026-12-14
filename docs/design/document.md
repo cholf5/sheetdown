@@ -55,6 +55,8 @@ interface Snapshot {
 }
 
 interface SheetSnap {
+  readonly dir: string;                   // 目录名 = sheet 身份
+  readonly diskDir: string | null;        // 还占着磁盘上的哪个目录；null = 就叫 dir
   readonly data: SheetData;               // 已按全局列宽补齐（parseTsv 的结果）
   readonly rules: readonly StyleRule[];   // 原文 selector/decl，不改写
   readonly meta: SheetMeta | null;
@@ -622,9 +624,17 @@ base / ours / theirs 进，merged + 冲突清单出，不读盘不写盘（`exte
 - **冲突检测的粒度与 dirty 的粒度不同（切片四定稿）**：dirty 是单元格（UI 需要），
   冲突与吸收是**行**（写回就是整行替换）。`ExternalChange` 的顶层 `kind`
   与 `unit.kind` 恒等，写两遍是故意的：TypeScript 只按顶层判别式收窄联合类型。
-- **`checkExternal()` 重读整份 workbook**：它走的就是 `openDocument` 的读层（`readBaseline`），
-  所以 `index.sd` 被外部删掉时它会抛 `DocumentOpenError`（而不是报一个冲突）。
-  口径与 §1.2 一致：那是"文档不可用"，不是"有冲突"。
+- **`index.sd` 被外部删掉是冲突，不是打不开（切片四收尾修正）**：`checkExternal()` 读盘用的
+  `readDiskState()` **不抛**，把"根结构坏了"当成一个值返回；报告里是**一条**结构冲突
+  （`dir: '.'`、`save/dir-missing`），`save()` 因此拒绝且磁盘零变化。
+  `resolveReload()` 在 `workbook/missing-index` 下仍然可用（sheet 目录照读得出，重载后文档 clean，
+  但 `save()` 继续被 check 闸门拦住，直到 `index.sd` 回来）；`workbook/v1-layout` 与
+  `resolveMerge()` 仍然抛 `DocumentOpenError`——那时盘上那份读不全，任何"三方合一"都是在猜。
+- **改名意图不是旁路状态（切片四收尾）**：`SheetSnapshot.diskDir` 记住"这张表现在还占着磁盘上的哪个
+  目录"，只有 `applyStructural` 写它、只有保存落地改名 / 重载 / 调和三处把它归零，
+  `structureDiff()` 从"快照 vs 磁盘"现算 `{removed, created, renamed}`，其余四个读者只读。
+  `assertStructure()` 是运行期断言（`DocumentInvariantError`）：`diskDir` 指向 baseline 里没有的目录、
+  或与目录名相同，就抛——那正是"一次改名走成新建 + 原目录进 `.trash`"这条退化的入口。
 - **`sheet.create` 收的是名字，不是 `dir` + `SheetMeta`**：`sheet` 就是目录名，可选 `meta` 只开放已知键
   （判据复用 `meta.set`）。名字加了两道关：路径形状（`save/path-outside`）与 `sheetNameProblem`
   （`save/illegal-sheet-name`）。

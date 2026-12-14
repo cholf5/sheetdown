@@ -57,7 +57,7 @@ transaction/bad-style  transaction/bad-meta  transaction/bad-formula
 | code | 含义 |
 | --- | --- |
 | `save/conflict` | 同一单元双方都改且结果不等（行 / 规则 / 坐标 / meta 键） |
-| `save/dir-missing` | 我方要删 / 改名走的目录，磁盘上已经不在了 |
+| `save/dir-missing` | 我方要删 / 改名走的目录，磁盘上已经不在了；**也用于 `dir: '.'`**（根结构坏了：`index.sd` 被外部删掉 / 布局变成 v1） |
 | `save/dir-taken` | 我方要新建 / 改名到的目录名，磁盘上被占 |
 | `save/external-deleted` | 对方删了整张表，而我方在里面还有未保存的改动 |
 | `save/external-edited` | 我方删 / 改名走整张表，对方却在里面改了东西 |
