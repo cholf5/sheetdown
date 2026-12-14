@@ -63,12 +63,18 @@ describe('version', () => {
     expect(loadMeta('version = 1\n').issues).toEqual([]);
   });
 
-  it('非整数或取值非法是 error', () => {
-    for (const source of ['version = "2"\n', 'version = 2.5\n', 'version = 0\n']) {
+  it('非整数是 error', () => {
+    for (const source of ['version = "2"\n', 'version = 2.5\n']) {
       const { meta, issues } = loadMeta(source);
       expect(meta).toBeNull();
       expect(codes(issues)).toEqual(['sheet/invalid-meta']);
     }
+  });
+
+  it('只看是不是整数：version = 0 也照收，不赋迁移语义', () => {
+    const { meta, issues } = loadMeta('version = 0\n');
+    expect(issues).toEqual([]);
+    expect(meta?.version).toBe(0);
   });
 });
 
