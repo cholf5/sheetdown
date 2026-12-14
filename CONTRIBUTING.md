@@ -13,7 +13,10 @@ npm run typecheck  # tsc 类型检查（全部包）
 npm run lint       # Biome：lint + format 检查
 npm run lint:fix   # Biome：自动修复
 npm test           # Vitest
-npm run verify     # typecheck + lint + test，提交前跑这个
+npm run verify     # check:deps + typecheck + lint + test，提交前跑这个
+npm run build && npm run check:fmt
+                   # sd fmt --check 冒烟（CI 也跑）：夹具拷到临时目录，验证未格式化→1、
+                   # fmt 后 git status 空、再 --check→0
 ```
 
 CI 在 Windows / macOS / Linux 上跑同一组命令，三平台全绿才算过。
