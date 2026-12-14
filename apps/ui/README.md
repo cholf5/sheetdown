@@ -7,19 +7,21 @@
 apps/ui/
   index.html
   src/main.tsx           # React 挂载
-  src/App.tsx            # 侧栏 / 网格 / 状态栏 / 诊断，命令的接线
+  src/App.tsx            # 侧栏 / 工具栏 / 网格 / 状态栏 / 诊断，命令的接线
   src/grid-projection.ts # toGrid：快照 → 网格
   src/grid-edit.ts       # fromGrid：网格上的一次动作 → 一笔 Transaction
+  src/grid-style.ts      # 样式命令 → style.set Transaction（含取消值与选区边界）
   src/commands.ts        # 命令注册表（run 的渲染层实现 + 快捷键匹配）
-  src/univer/adapter.ts  # 唯一 import @univerjs/* 的地方（两个方向都在这里）
-  test/                  # toGrid / fromGrid / 快捷键匹配的单测
+  src/univer/adapter.ts  # 唯一 import @univerjs/* 的地方（两个方向 + 就地样式同步）
+  test/                  # toGrid / fromGrid / grid-style / 快捷键匹配的单测
 ```
 
 ## 三条硬边界
 
 1. **不碰 fs、不 import `node:*`**。所有文件操作走 `window.sheetdown`（preload 暴露的七个方法）。
 2. **不解析格式**。不 import `@sheetdown/codec` 的任何 parse / serialize，不拼 `data.tsv`，
-   不读 `style.css`。进来的只有快照类型（`@sheetdown/model` 的 `SheetSnapshot`）与主进程算好的列宽数字。
+   不读 `style.css`。进来的只有快照类型（`@sheetdown/model` 的 `SheetSnapshot`）与主进程算好的
+   层叠样式结果（`ResolvedSheetStyle`）。
 3. **不写文件**。编辑只产生 `Transaction`（`@sheetdown/model` 的纯值类型），`apply` / `save` 都在主进程。
 
 单元格的**类型判据只有一处**：`@sheetdown/model` 的 `isNumberLiteral`（就是 `spec/02` 的数字模式
@@ -70,7 +72,17 @@ type GridCell = readonly ['text' | 'number', string];
 真正的 diff 排到一个 0ms 宏任务里统一算一次，于是撤销回灌、批量粘贴都不会变成几十笔。
 主进程拒了这笔（`apply` 返回 `rejected`），适配器把网格退回原值——界面不显示一个不存在的事实。
 
-样式**这一轮只读**：`style.css` 渲染到 Univer，但不产生事务；用户敲进来的 `=…` 会被拦下并提示"公式编辑下一轮再做"，
+样式**这一轮可以编辑，但只走我们自己的命令**：工具栏按钮 → 命令注册表 → `selectorForCells` →
+`style.set`（再点一次写取消值，不删 decl）→ 主进程 Document → 快照 → 就地同步回 Univer。
+Univer 自带的工具栏与样式快捷键（Ctrl/Cmd+B/I/U、Ctrl+Shift+X、字号增减）被关掉/拦截，
+不产生第二条样式通道；样式变更也不进 Univer 的 undo 栈。
+
+**撤销口径**：样式改动目前不可撤销；撤销栈只覆盖单元格值。
+
+样式编辑这一轮只支持单元格 / 矩形选区；整行 / 整列选区会被拒绝并提示，不降级成矩形。
+列宽 / 行高 / 隐藏的拖拽与隐藏行列编辑下一轮再做。
+
+公式**这一轮不产生事务**：用户敲进来的 `=…` 会被拦下并提示"公式编辑下一轮再做"，
 绝不把公式写成文本存盘。
 
 ## 命令注册表
@@ -107,7 +119,7 @@ Univer 侧只拆了两道闸：`workbook.setEditable(true)`，以及不渲染工
 
 `checkWorkbook` 的输出**原样**展示（级别 / code / 文件与位置 / 消息 / 统计），UI 不新增、
 不合并、不重新判断任何一条。它读的是**磁盘**，所以有未保存改动时它描述的是盘上那份——
-`dirty` 就是在提醒这件事。样式渲染已只读接入，样式编辑下一轮。
+`dirty` 就是在提醒这件事。样式渲染与样式编辑已接入（样式编辑不可撤销），公式编辑下一轮。
 
 ## 编辑回路的粒度约定
 
