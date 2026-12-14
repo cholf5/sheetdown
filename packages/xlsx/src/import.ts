@@ -34,7 +34,7 @@ const FEATURE_ORDER: readonly DiscardFeature[] = [
   '图片',
   '图表',
   '隐藏 sheet',
-  '日期/时间',
+  '样式',
   '布尔值',
   '错误值',
   '公式',
@@ -101,7 +101,7 @@ function toCell(
     case ExcelJS.ValueType.String:
       return textCell(value as string);
     case ExcelJS.ValueType.Date:
-      tallyCase(tally, '日期/时间', where);
+      // 日期降级成文本；这条归到“样式 / numFmt”那一条里报，不单独报（同一个格子不报两次）
       return textCell(formatDate(value as Date));
     case ExcelJS.ValueType.Boolean:
       tallyCase(tally, '布尔值', where);
@@ -117,10 +117,7 @@ function toCell(
       tallyCase(tally, '公式', where);
       const result = (value as { result?: unknown }).result;
       if (result === undefined || result === null) return textCell('');
-      if (result instanceof Date) {
-        tallyCase(tally, '日期/时间', where);
-        return textCell(formatDate(result));
-      }
+      if (result instanceof Date) return textCell(formatDate(result));
       if (typeof result === 'number') return numberCellOrText(result);
       if (typeof result === 'boolean') {
         tallyCase(tally, '布尔值', where);
@@ -144,6 +141,59 @@ function imageLocation(sheet: string, range: unknown): string {
     return address(sheet, (tl.row ?? 0) + 1, (tl.col ?? 0) + 1);
   }
   return sheet;
+}
+
+/** 单元格是否带样式（任一维度不是默认值）。 */
+function isStyledCell(cell: ExcelJS.Cell): boolean {
+  const font = cell.font;
+  if (
+    font !== undefined &&
+    (font.bold === true ||
+      font.italic === true ||
+      font.underline === true ||
+      (font.strike ?? false) === true ||
+      font.color !== undefined ||
+      (font.name !== undefined && font.name !== 'Calibri') ||
+      (font.size !== undefined && font.size !== 11))
+  ) {
+    return true;
+  }
+
+  const fill = cell.fill as { type?: string; pattern?: string } | undefined;
+  if (
+    fill !== undefined &&
+    fill.type !== undefined &&
+    fill.type !== 'none' &&
+    fill.pattern !== 'none'
+  ) {
+    return true;
+  }
+
+  const border = cell.border;
+  if (
+    border !== undefined &&
+    (border.top !== undefined ||
+      border.bottom !== undefined ||
+      border.left !== undefined ||
+      border.right !== undefined)
+  ) {
+    return true;
+  }
+
+  const alignment = cell.alignment;
+  if (
+    alignment !== undefined &&
+    (alignment.horizontal !== undefined ||
+      alignment.vertical !== undefined ||
+      alignment.wrapText === true ||
+      alignment.indent !== undefined ||
+      alignment.textRotation !== undefined)
+  ) {
+    return true;
+  }
+
+  const numFmt = cell.numFmt;
+  return numFmt !== undefined && numFmt !== 'General';
 }
 
 /** 工作表级的特性：合并、条件格式、数据验证、批注、图片、图表。 */
@@ -236,6 +286,8 @@ export async function importXlsx(data: Uint8Array): Promise<ImportResult> {
     const grid: Cell[][] = [];
     let noteCount = 0;
     let notesFirst: string | null = null;
+    let styleCount = 0;
+    let styleFirst: string | null = null;
 
     for (let row = 1; row <= rowCount; row += 1) {
       const excelRow = worksheet.getRow(row);
@@ -246,12 +298,35 @@ export async function importXlsx(data: Uint8Array): Promise<ImportResult> {
           noteCount += 1;
           if (notesFirst === null) notesFirst = address(name, row, col);
         }
+        if (isStyledCell(cell)) {
+          styleCount += 1;
+          if (styleFirst === null) styleFirst = address(name, row, col);
+        }
         cells.push(toCell(cell, name, row, col, tally));
       }
       grid.push(cells);
     }
 
     tallySheetFeatures(worksheet, name, tally, noteCount, notesFirst);
+
+    // 显式列宽 / 行高也算“带了样式”
+    for (const column of worksheet.columns ?? []) {
+      if (column.width === undefined) continue;
+      styleCount += 1;
+      if (styleFirst === null) {
+        const letter = colName(Number(column.number ?? 1));
+        styleFirst = `${name}!${letter}1`;
+      }
+    }
+    for (let row = 1; row <= rowCount; row += 1) {
+      if (worksheet.getRow(row).height === undefined) continue;
+      styleCount += 1;
+      if (styleFirst === null) styleFirst = `${name}!A${row}`;
+    }
+
+    if (styleCount > 0) {
+      tally.set('样式', { count: styleCount, first: styleFirst ?? name });
+    }
 
     for (const feature of FEATURE_ORDER) {
       const item = tally.get(feature);

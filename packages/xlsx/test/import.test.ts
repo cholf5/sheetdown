@@ -46,7 +46,7 @@ describe('分页与值', () => {
     ]);
   });
 
-  it('前导零文本保住；百分比与科学计数法都取底层数值', async () => {
+  it('前导零文本保住；百分比与科学计数法都取底层数值（numFmt 归样式那一条）', async () => {
     const bytes = await build((workbook) => {
       const sheet = workbook.addWorksheet('S');
       sheet.getCell('A1').value = '007';
@@ -58,7 +58,7 @@ describe('分页与值', () => {
     });
 
     const result = await importXlsx(bytes);
-    expect(result.discards).toEqual([]);
+    expect(result.discards.map((item) => item.feature)).toEqual(['样式']);
     expect(sheetNamed(result, 'S').rows[0]).toEqual([
       { kind: 'text', value: '007' },
       { kind: 'number', literal: '0.5' },
@@ -99,7 +99,7 @@ describe('分页与值', () => {
 });
 
 describe('值类型降级都要报', () => {
-  it('日期 → 文本（按 UTC，不靠 locale），每 sheet 一条聚合', async () => {
+  it('日期 → 文本（按 UTC，不靠 locale）；同格不重复报，归到样式那一条', async () => {
     const bytes = await build((workbook) => {
       const sheet = workbook.addWorksheet('S');
       sheet.getCell('A1').value = new Date(Date.UTC(2026, 0, 2));
@@ -111,11 +111,10 @@ describe('值类型降级都要报', () => {
       [{ kind: 'text', value: '2026-01-02' }],
       [{ kind: 'text', value: '2026-01-03 04:05:06' }],
     ]);
-    expect(discardOf(result, '日期/时间')).toEqual({
+    expect(result.discards.map((item) => item.feature)).toEqual(['样式']);
+    expect(discardOf(result, '样式')).toMatchObject({
       sheet: 'S',
-      feature: '日期/时间',
       location: 'S!A1',
-      detail: '共 2 处，首个在 S!A1',
       count: 2,
     });
   });
@@ -177,6 +176,36 @@ describe('值类型降级都要报', () => {
       { kind: 'text', value: '加粗' },
       { kind: 'text', value: '官网' },
     ]);
+  });
+});
+
+describe('样式：带样式才报一条', () => {
+  it('没样式的 sheet 一条不报', async () => {
+    const bytes = await build((workbook) => {
+      const sheet = workbook.addWorksheet('Plain');
+      sheet.addRow(['a', 1]);
+    });
+    expect((await importXlsx(bytes)).discards).toEqual([]);
+  });
+
+  it('字体/填充/边框/对齐/列宽行高都会触发，聚合成一条', async () => {
+    const bytes = await build((workbook) => {
+      const sheet = workbook.addWorksheet('Styled');
+      sheet.addRow(['bold', 'filled', 'bordered']);
+      sheet.getCell('A1').font = { bold: true };
+      sheet.getCell('B1').fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FFFF0000' },
+      };
+      sheet.getCell('C1').border = { top: { style: 'thin' } };
+      sheet.getColumn(2).width = 30;
+      sheet.getRow(1).height = 40;
+    });
+
+    const item = discardOf(await importXlsx(bytes), '样式');
+    expect(item).toMatchObject({ sheet: 'Styled', location: 'Styled!A1' });
+    expect(item?.count).toBe(5);
   });
 });
 

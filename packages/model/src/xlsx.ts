@@ -14,7 +14,7 @@ export type DiscardFeature =
   | '图片'
   | '图表'
   | '隐藏 sheet'
-  | '日期/时间'
+  | '样式'
   | '布尔值'
   | '错误值'
   | '公式';
@@ -23,6 +23,10 @@ export type DiscardFeature =
  * 一条丢弃报告：按 sheet × 特性聚合，不是一个格子一条。
  *
  * 真实表里同一类特性可能出现几百次，逐格上报会让报告变成垃圾。
+ *
+ * `样式` 是“带样式的 sheet 才报一条”：字体/颜色/填充/边框/对齐、非 General 的 numFmt
+ * （百分比、日期格式化都算）、显式列宽行高。日期降级成文本也归在这一条里，不再单独报——
+ * 同一个格子报两次比不报还糟。
  */
 export interface DiscardItem {
   readonly sheet: string;
