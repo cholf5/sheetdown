@@ -119,10 +119,10 @@ export function parseFormulaTsv(source: string): ParsedFormula {
         row: lineNumber,
         column: 1,
       });
-      continue;
     }
     seen.add(key);
 
+    // 读入照旧：两条都留下。error 拦的是"能不能产出可保存的文本"，不是把数据悄悄删一条。
     formulas.push({ coordinate: { row, col: column }, source: formulaSource });
   }
 
@@ -138,9 +138,22 @@ export function parseFormulaTsv(source: string): ParsedFormula {
 }
 
 /**
+ * 规范形态的唯一入口，也是写回闸门：解析出 error 就返回 `null`——
+ * 有 error 就不给可保存的文本（与 data.tsv 同一口径），而不是"输出了什么就算什么"。
+ */
+export function canonicalizeFormula(source: string): string | null {
+  const parsed = parseFormulaTsv(source);
+  if (parsed.issues.some((issue) => issue.level === 'error')) return null;
+  return serializeFormulaTsv(parsed.formulas);
+}
+
+/**
  * 写出：按行升序、同一行内按列升序——同内容必出同文本，否则每次保存都会抖行。
  *
  * 一条都不剩 → 返回空字符串；删文件是调用方的事，codec 不碰文件系统。
+ *
+ * 注意：本函数不检查 error（它只看见结果，看不见诊断）。写回路径必须先过
+ * `canonicalizeFormula`；直接拿 `serializeFormulaTsv` 写盘就等于绕过了闸门。
  */
 export function serializeFormulaTsv(formulas: readonly FormulaCell[]): string {
   if (formulas.length === 0) return '';

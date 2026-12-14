@@ -10,7 +10,12 @@
 export { canonicalizeTsv, isCanonicalTsv } from './canonical.js';
 export { declToString, parseDecl } from './decl.js';
 export { decodeCell, decodeCellText, encodeCell, escapeText, isQuotedCell } from './escape.js';
-export { checkFormulas, parseFormulaTsv, serializeFormulaTsv } from './formula.js';
+export {
+  canonicalizeFormula,
+  checkFormulas,
+  parseFormulaTsv,
+  serializeFormulaTsv,
+} from './formula.js';
 export { canonicalizeIndex, loadIndex, saveIndex } from './index-sd.js';
 export { loadMeta, saveMeta } from './meta.js';
 export { parseTsv } from './parse.js';
