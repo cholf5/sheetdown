@@ -15,22 +15,29 @@ function key(
 }
 
 describe('命令注册表', () => {
-  it('本轮只有四个命令，id 唯一', () => {
+  it('本轮五个命令，id 唯一；保存的快捷键是 CmdOrCtrl+S', () => {
     expect(COMMANDS.map((command) => command.id)).toEqual([
       COMMAND_ID.open,
       COMMAND_ID.reload,
+      COMMAND_ID.save,
       COMMAND_ID.selectSheet,
       COMMAND_ID.nextSheet,
     ]);
     expect(new Set(COMMANDS.map((command) => command.id)).size).toBe(COMMANDS.length);
+    expect(commandById(COMMAND_ID.save).shortcut).toBe('CmdOrCtrl+S');
   });
 
-  it('打开永远可用；重载要有 workbook；切表要有表', () => {
-    const idle = { hasWorkbook: false, sheetCount: 0, sheetIndex: -1 };
-    const ready = { hasWorkbook: true, sheetCount: 2, sheetIndex: 0 };
+  it('打开永远可用；重载要有 workbook；保存只在脏的时候可用；切表要有表', () => {
+    const idle = { hasWorkbook: false, sheetCount: 0, sheetIndex: -1, dirty: false };
+    const ready = { hasWorkbook: true, sheetCount: 2, sheetIndex: 0, dirty: false };
     expect(commandById(COMMAND_ID.open).isEnabled(idle)).toBe(true);
     expect(commandById(COMMAND_ID.reload).isEnabled(idle)).toBe(false);
     expect(commandById(COMMAND_ID.reload).isEnabled(ready)).toBe(true);
+    expect(commandById(COMMAND_ID.save).isEnabled(ready)).toBe(false);
+    expect(commandById(COMMAND_ID.save).isEnabled({ ...ready, dirty: true })).toBe(true);
+    expect(
+      commandById(COMMAND_ID.save).isEnabled({ ...ready, dirty: true, hasWorkbook: false }),
+    ).toBe(false);
     expect(commandById(COMMAND_ID.selectSheet).isEnabled(idle)).toBe(false);
     expect(commandById(COMMAND_ID.nextSheet).isEnabled({ ...ready, sheetCount: 1 })).toBe(false);
   });

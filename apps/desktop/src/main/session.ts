@@ -1,11 +1,20 @@
 /**
- * 把磁盘上的一个 workbook 读成"渲染层能画的东西"。
+ * 把磁盘上的一个 workbook 读成"渲染层能画的东西"，并把事务 / 保存翻译成快照。
  *
- * 两件事，都在主进程：`openDocument` 给快照（唯一权威模型），`checkWorkbook` 给诊断
- * （UI 只展示，不重新判断）。中间不做任何格式解析以外的推断。
+ * 三件事，都在主进程：`openDocument` 给唯一权威模型（快照 + dirty + 唯一的写路径），
+ * `checkWorkbook` 给诊断（UI 只展示，不重新判断），`columnWidthsOf` 把样式算成数字。
+ * 渲染层因此一个解析器都不认识。
  */
 import { parseDecl, parseSelector } from '@sheetdown/codec';
-import type { Document, SheetSnapshot, StyleRule } from '@sheetdown/model';
+import type {
+  ApplyResult,
+  CheckReport,
+  Document,
+  SaveResult,
+  SheetSnapshot,
+  StyleRule,
+  Transaction,
+} from '@sheetdown/model';
 import {
   baseName,
   checkWorkbook,
@@ -13,12 +22,13 @@ import {
   createFileSystemStorage,
   openDocument,
 } from '@sheetdown/workbook';
-import type { WorkbookSnapshot } from '../shared/ipc.js';
+import type { SaveSummary, WorkbookSnapshot } from '../shared/ipc.js';
 
 export interface WorkbookSession {
   readonly dir: string;
   readonly document: Document;
-  readonly payload: WorkbookSnapshot;
+  /** 每次事务 / 保存 / 重载之后重建；主进程是唯一写它的人 */
+  payload: WorkbookSnapshot;
 }
 
 /**
@@ -79,31 +89,72 @@ function sortedSheets(snapshot: { sheets: ReadonlyMap<string, SheetSnapshot> }):
   );
 }
 
+/**
+ * 从 Document 现算一份载荷。
+ *
+ * `check` 是**磁盘**诊断（`checkWorkbook` 读的是文件，不是内存快照），所以事务之后不重跑它——
+ * 有未保存改动时它描述的是盘上那份，界面用 `dirty` 提醒这件事。保存 / 重载之后盘变了，调用方重跑。
+ */
+function payloadOf(document: Document, dir: string, check: CheckReport): WorkbookSnapshot {
+  const snapshot = document.snapshot();
+  const sheets = sortedSheets(snapshot);
+
+  const columnWidths: Record<string, readonly (number | null)[]> = {};
+  for (const sheet of sheets) {
+    columnWidths[sheet.dir] = columnWidthsOf(sheet.rules, sheet.extent.cols);
+  }
+
+  return {
+    dir,
+    title: baseName(dir),
+    revision: snapshot.revision,
+    sheets,
+    columnWidths,
+    check,
+    dirty: [...document.dirtyUnits()],
+  };
+}
+
 export async function loadSession(dir: string): Promise<WorkbookSession> {
   const storage = createFileSystemStorage();
   // `openDocument` 对"这不是 workbook"（v1 布局 / 缺 index.sd）抛 DocumentOpenError，
   // 由调用方翻成一句给用户看的话——渲染层不该看到栈。
   const document = await openDocument(storage, dir);
   const check = await checkWorkbook(storage, dir);
-  const snapshot = document.snapshot();
-  const sheets = sortedSheets(snapshot);
+  // 让 `payloadOf` 拿到一份 document 来算，声明式地与事务后的刷新共用同一条路径。
+  return { dir, document, payload: payloadOf(document, dir, check) };
+}
 
-  const columnWidths: Record<string, readonly (number | null)[]> = {};
-  for (const sheet of sheets) {
-    const columns = sheet.extent.cols;
-    columnWidths[sheet.dir] = columnWidthsOf(sheet.rules, columns);
+/** 事务落进快照之后刷新载荷。拒了就一个字节都不动（返回 `ApplyResult` 让调用方决定说什么）。 */
+export function applyTransaction(session: WorkbookSession, transaction: Transaction): ApplyResult {
+  const result = session.document.apply(transaction);
+  if (result.ok) {
+    session.payload = payloadOf(session.document, session.dir, session.payload.check);
   }
+  return result;
+}
 
+export interface SaveOutcomeDetail {
+  readonly result: SaveResult;
+  readonly summary: SaveSummary;
+}
+
+/**
+ * 保存，然后按"盘变了"重算载荷（重新 `checkWorkbook`：诊断读的是磁盘）。
+ *
+ * 不做结论翻译（那是主进程给渲染层写人话的事），只把结构化结果交出去。
+ */
+export async function saveSession(session: WorkbookSession): Promise<SaveOutcomeDetail> {
+  const storage = createFileSystemStorage();
+  const result = await session.document.save();
+  const check = await checkWorkbook(storage, session.dir);
+  session.payload = payloadOf(session.document, session.dir, check);
   return {
-    dir,
-    document,
-    payload: {
-      dir,
-      title: baseName(dir),
-      revision: snapshot.revision,
-      sheets,
-      columnWidths,
-      check,
+    result,
+    summary: {
+      written: result.written,
+      absorbed: result.absorbedExternal,
+      issues: result.issues,
     },
   };
 }

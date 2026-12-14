@@ -6,23 +6,27 @@
  * `run` 的**实现**按端分开（主进程跑原生动作，渲染层跑状态切换）——同一个 id 在一个进程里
  * 只注册一次，所以不存在"两套菜单各写一遍标题"的机会。
  *
- * 本轮只登记四个：打开、重新加载、切换 sheet（选一张）、下一张 sheet。
+ * 登记五个：打开、重新加载、保存、切换 sheet（选一张）、下一张 sheet。
+ * "保存"只在有 workbook 且有未保存改动时可用——没有 diff 的保存是纯粹的噪音。
  */
 
 export const COMMAND_ID = {
   open: 'workbook.open',
   reload: 'workbook.reload',
+  save: 'workbook.save',
   selectSheet: 'sheet.select',
   nextSheet: 'sheet.next',
 } as const;
 
 export type CommandId = (typeof COMMAND_ID)[keyof typeof COMMAND_ID];
 
-/** 命令是否可用的上下文。主进程只填 `hasWorkbook`，渲染层全填。 */
+/** 命令是否可用的上下文。主进程与渲染层都填全（主进程从 Document 读 dirty）。 */
 export interface CommandContext {
   readonly hasWorkbook: boolean;
   readonly sheetCount: number;
   readonly sheetIndex: number;
+  /** 有未保存改动（`dirtyUnits().length > 0`） */
+  readonly dirty: boolean;
 }
 
 export interface CommandMeta {
@@ -45,6 +49,12 @@ export const COMMANDS: readonly CommandMeta[] = [
     title: '重新加载',
     shortcut: 'CmdOrCtrl+R',
     isEnabled: (context) => context.hasWorkbook,
+  },
+  {
+    id: COMMAND_ID.save,
+    title: '保存',
+    shortcut: 'CmdOrCtrl+S',
+    isEnabled: (context) => context.hasWorkbook && context.dirty,
   },
   {
     id: COMMAND_ID.selectSheet,
