@@ -1,0 +1,27 @@
+node_modules/
+dist/
+out/
+coverage/
+test-results/
+
+# 依赖与工具缓存
+.npm/
+.vite/
+.turbo/
+*.tsbuildinfo
+
+# 编辑器 / 系统
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+*~
+
+# 日志
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.log

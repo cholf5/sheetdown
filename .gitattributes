@@ -1,0 +1,17 @@
+# 行尾纪律：整个仓库只允许 LF。
+# Sheetdown 的受管文件按字节保存，CRLF 会污染 diff、破坏"只改该改的字节"。
+* text=auto eol=lf
+
+# 受管格式文件显式固定为文本 + LF，避免被判定为二进制或被 autocrlf 改写。
+*.tsv  text eol=lf
+*.css  text eol=lf
+*.toml text eol=lf
+*.sd   text eol=lf
+
+# 打包产物
+*.zip  binary
+*.png  binary
+*.jpg  binary
+*.ico  binary
+*.woff binary
+*.woff2 binary
