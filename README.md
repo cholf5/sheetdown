@@ -1,0 +1,87 @@
+# Sheetdown
+
+**Sheetdown is Excel as Markdown** — 一个用纯文本存放的表格工作簿：workbook 是目录，sheet 是子目录，
+数据用 TSV，样式用受限 CSS，元信息用 TOML。
+
+> 状态：**骨架阶段，尚不可用。** 当前仓库只有包边界、规范与架构文档，没有可运行的编辑器或 CLI。
+
+## 为什么
+
+- **AI 能直接改**：表格是纯文本，Agent 读得懂、改得动，不需要"把 xlsx 转出来、改完再塞回去"。
+- **能进 git**：一格一行，diff 可读、可 review、可回溯；冲突看得见，而不是二进制文件互相覆盖。
+- **人也能用**：策划像用 Excel 一样编辑，保存下来就是文本，不是专有格式。
+
+## 格式长什么样
+
+一个 workbook 就是一个目录，每个 sheet 是一个子目录，下面是受管文件（示意）：
+
+```
+demo/
+  index.sd              # workbook 标记
+  items/
+    data.tsv            # 数据，真相源
+    style.css           # 受限 CSS，样式
+    meta.toml           # 元信息
+    formula.tsv         # 公式
+  monsters/
+    data.tsv
+```
+
+`items/data.tsv`：
+
+```tsv
+id	name	hp	atk
+1	史莱姆	30	5
+2	哥布林	50	8
+```
+
+格式版本 **v2 已冻结**：语义不再变更，扩展走 RFC。规范正文放在 [`spec/`](spec/)，当前待补
+（先文件布局，再 `data.tsv` / `style.css` / `meta.toml` / `formula.tsv`，最后诊断码）。
+
+## 路线图
+
+| 版本     | 交付                                                                                                      |
+| -------- | --------------------------------------------------------------------------------------------------------- |
+| **v0.1** | 桌面编辑器：打开 / 编辑 / 保存 / 重载 / 冲突处理、xlsx 导入导出、check 面板、i18n、跨平台 CI、GitHub 分发 |
+| **v0.2** | Agent bridge（MCP）、diff 审阅、schema adapter、公式引用校验、共享公式展开                                |
+| **v1.0** | 稳定公共 API、性能与兼容性验证、社区治理                                                                  |
+| 之后     | RFC 评审格式扩展                                                                                          |
+
+目标用户首先是**策划**：最终形态是桌面编辑器，而不是"CLI + 浏览器"。
+
+## 仓库结构
+
+```
+packages/
+  model/         纯类型 + 不变量
+  codec/         tsv / style / meta / formula 的解析与序列化（纯函数，无 I/O）
+  workbook/      Document 引擎：快照、事务、SavePlan、冲突调和
+  xlsx/          导入导出 + 丢弃报告
+  check/         诊断（稳定 code）
+  conformance/   黄金用例 + runner
+  cli/           sd
+apps/
+  desktop/       桌面壳（v0.1 主体，未开始）
+  ui/            React + Univer 渲染层（v0.1 主体，未开始）
+spec/            公开格式规范
+docs/            架构与决策记录
+```
+
+依赖方向：`cli / desktop → workbook → codec / xlsx / check → model`；UI 只依赖类型契约，
+不依赖 Node 或 Electron。
+
+## 开始
+
+```bash
+npm install
+npm run typecheck
+npm run lint
+npm test
+```
+
+需要 Node 26（当前 LTS），见 `.nvmrc`。贡献流程与规矩见 [CONTRIBUTING.md](CONTRIBUTING.md)，
+设计取舍见 [docs/architecture.md](docs/architecture.md) 与 [docs/decisions.md](docs/decisions.md)。
+
+## 许可证
+
+[Apache-2.0](LICENSE)。
