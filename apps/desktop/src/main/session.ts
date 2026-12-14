@@ -2,17 +2,17 @@
  * 把磁盘上的一个 workbook 读成"渲染层能画的东西"，并把事务 / 保存翻译成快照。
  *
  * 三件事，都在主进程：`openDocument` 给唯一权威模型（快照 + dirty + 唯一的写路径），
- * `checkWorkbook` 给诊断（UI 只展示，不重新判断），`columnWidthsOf` 把样式算成数字。
+ * `checkWorkbook` 给诊断（UI 只展示，不重新判断），`resolveSheetStyle` 把样式叠成最终属性。
  * 渲染层因此一个解析器都不认识。
  */
-import { parseDecl, parseSelector } from '@sheetdown/codec';
+import { resolveSheetStyle } from '@sheetdown/codec';
 import type {
   ApplyResult,
   CheckReport,
   Document,
+  ResolvedSheetStyle,
   SaveResult,
   SheetSnapshot,
-  StyleRule,
   Transaction,
 } from '@sheetdown/model';
 import {
@@ -29,51 +29,6 @@ export interface WorkbookSession {
   readonly document: Document;
   /** 每次事务 / 保存 / 重载之后重建；主进程是唯一写它的人 */
   payload: WorkbookSnapshot;
-}
-
-/**
- * 一条规则里的 decl 按 `;` 切开，逐段交给 codec 的 `parseDecl`（spec 03 §4：按 `;` 切、
- * 每段去首尾空白、空段跳过）。切分这一步是规范原文的一行，解析本身没有第二份实现。
- */
-function declsOf(rule: StyleRule): readonly ReturnType<typeof parseDecl>[] {
-  return rule.decl
-    .split(';')
-    .map((segment) => parseDecl(segment))
-    .filter((parsed) => parsed.decl !== null);
-}
-
-/**
- * 列宽（像素）→ 每列一个 `number | null`，`null` = 用默认列宽。
- *
- * 样式这轮不渲染，**只有列宽**要落到网格上，因为列宽决定"看不看得见表头"。规则的应用顺序
- * 与 spec 03 §5 一致：后写覆盖先写，所以按文件顺序扫一遍、后来的直接盖掉。`width: auto`
- * 是取消值，盖成 `null`。
- */
-export function columnWidthsOf(
-  rules: readonly StyleRule[],
-  columnCount: number,
-): (number | null)[] {
-  const widths = Array.from({ length: columnCount }, () => null as number | null);
-  for (const rule of rules) {
-    const parsed = parseSelector(rule.selector);
-    const selector = parsed.selector;
-    if (selector === null || selector.kind !== 'col') continue;
-
-    let width: number | null | undefined;
-    for (const parsedDecl of declsOf(rule)) {
-      const decl = parsedDecl.decl;
-      if (decl === null || decl.key !== 'width') continue;
-      width = decl.value;
-    }
-    if (width === undefined) continue;
-
-    for (let column = selector.from; column <= selector.to; column += 1) {
-      const index = column - 1;
-      if (index < 0 || index >= widths.length) continue;
-      widths[index] = width;
-    }
-  }
-  return widths;
 }
 
 /** 显示顺序：`order` 升序在前、没有 order 的在后、同值按目录名码元序（spec 01 §3）。 */
@@ -99,9 +54,9 @@ function payloadOf(document: Document, dir: string, check: CheckReport): Workboo
   const snapshot = document.snapshot();
   const sheets = sortedSheets(snapshot);
 
-  const columnWidths: Record<string, readonly (number | null)[]> = {};
+  const styles: Record<string, ResolvedSheetStyle> = {};
   for (const sheet of sheets) {
-    columnWidths[sheet.dir] = columnWidthsOf(sheet.rules, sheet.extent.cols);
+    styles[sheet.dir] = resolveSheetStyle(sheet.rules, sheet.extent);
   }
 
   return {
@@ -109,7 +64,7 @@ function payloadOf(document: Document, dir: string, check: CheckReport): Workboo
     title: baseName(dir),
     revision: snapshot.revision,
     sheets,
-    columnWidths,
+    styles,
     check,
     dirty: [...document.dirtyUnits()],
   };

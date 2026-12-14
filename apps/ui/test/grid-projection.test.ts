@@ -1,4 +1,10 @@
-import { type MetaTable, numberCell, type SheetSnapshot, textCell } from '@sheetdown/model';
+import {
+  type MetaTable,
+  numberCell,
+  type ResolvedSheetStyle,
+  type SheetSnapshot,
+  textCell,
+} from '@sheetdown/model';
 import { describe, expect, it } from 'vitest';
 import { type GridSource, sheetTitle, toGrid } from '../src/grid-projection';
 
@@ -49,7 +55,22 @@ const named = sheet({
 
 const source: GridSource = {
   sheets: [items, named],
-  columnWidths: { items: [120, null, 64], notes: [200, 999] },
+  styles: {
+    items: {
+      rows: 3,
+      columns: 3,
+      columnStyles: [{ width: 120 }, {}, { width: 64 }],
+      rowStyles: [{}, {}, {}],
+      cells: {},
+    },
+    notes: {
+      rows: 1,
+      columns: 2,
+      columnStyles: [{ width: 200 }, {}],
+      rowStyles: [{}],
+      cells: {},
+    },
+  },
 };
 
 describe('toGrid', () => {
@@ -84,7 +105,7 @@ describe('toGrid', () => {
       data: [[textCell('001'), textCell('123'), numberCell('123')]],
       extent: { rows: 1, cols: 3 },
     });
-    const grid = toGrid({ sheets: [texty], columnWidths: {} }, 'texty');
+    const grid = toGrid({ sheets: [texty], styles: {} }, 'texty');
     expect(grid.rows[0]).toEqual([
       ['text', '001'],
       ['text', '123'],
@@ -95,6 +116,39 @@ describe('toGrid', () => {
   it('列宽按列数补齐，多余的截掉，缺的用 null', () => {
     expect(toGrid(source, 'items').columnWidths).toEqual([120, null, 64]);
     expect(toGrid(source, 'notes').columnWidths).toEqual([200]);
+  });
+
+  it('行高、隐藏行列与单元格层叠结果都从主进程算好的样式里来', () => {
+    const resolved: ResolvedSheetStyle = {
+      rows: 2,
+      columns: 3,
+      columnStyles: [{ width: 130 }, { width: null, hidden: null }, { hidden: true }],
+      rowStyles: [{ height: 40 }, { hidden: true }],
+      cells: {
+        '0:0': { bold: true, color: '#112233', align: 'center' },
+        '1:1': { bold: null, bg: null },
+      },
+    };
+    const styled = sheet({
+      dir: 'styled',
+      data: [[textCell('a')]],
+      extent: { rows: 2, cols: 3 },
+    });
+    const grid = toGrid({ sheets: [styled], styles: { styled: resolved } }, 'styled');
+    expect(grid.columnWidths).toEqual([130, null, null]);
+    expect(grid.rowHeights).toEqual([40, null]);
+    expect(grid.hiddenColumns).toEqual([false, false, true]);
+    expect(grid.hiddenRows).toEqual([false, true]);
+    expect(grid.cellStyles).toEqual(resolved.cells);
+  });
+
+  it('快照里没有样式记录时，行列都是默认值与不隐藏', () => {
+    const grid = toGrid({ sheets: [items], styles: {} }, 'items');
+    expect(grid.columnWidths).toEqual([null, null, null]);
+    expect(grid.rowHeights).toEqual([null, null, null]);
+    expect(grid.hiddenColumns).toEqual([false, false, false]);
+    expect(grid.hiddenRows).toEqual([false, false, false]);
+    expect(grid.cellStyles).toEqual({});
   });
 
   it('冻结行列跟着快照走，没有 meta 就是 0', () => {
@@ -109,7 +163,7 @@ describe('toGrid', () => {
 
   it('空表不炸：0 行 0 列', () => {
     const empty = sheet({ dir: 'empty' });
-    const grid = toGrid({ sheets: [empty], columnWidths: {} }, 'empty');
+    const grid = toGrid({ sheets: [empty], styles: {} }, 'empty');
     expect(grid.rows).toEqual([]);
     expect(grid.rowCount).toBe(0);
     expect(grid.columnCount).toBe(0);

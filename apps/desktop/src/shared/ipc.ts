@@ -10,6 +10,7 @@
 import type {
   CheckIssue,
   CheckReport,
+  ResolvedSheetStyle,
   SheetSnapshot,
   Transaction,
   TransactionProblem,
@@ -54,8 +55,8 @@ export type OpenOutcome =
  * 渲染层能看到的全部内容。
  *
  * - `sheets` 已经按 spec 的显示顺序排好（`order` 升序在前、没 order 的在后、同值按目录名码元序）；
- * - `columnWidths` 是**数字**，按 `sheet` 目录名索引：主进程用 codec 的解析结果算好，
- *   渲染层不解析 `style.css`（样式渲染下一轮，这轮只给列宽）；
+ * - `styles` 按 `sheet` 目录名索引：主进程用 codec 把 `style.css` 叠成每个格子 / 每行 / 每列
+ *   的最终属性（保留缺省 / `null` 取消 / 具体值三态），渲染层只吃这份结果、不解析 `style.css`；
  * - `check` 就是 `checkWorkbook` 的原样输出，UI 只展示，不重新判断。它读的是**磁盘**，
  *   所以有未保存改动时它描述的是"盘上那份"（`dirty` 非空就是在提醒这件事）；
  * - `dirty` 是 `dirtyUnits()` 的原样列表（单元格粒度的稳定串），UI 只数个数、不看内容。
@@ -66,7 +67,7 @@ export interface WorkbookSnapshot {
   readonly title: string;
   readonly revision: number;
   readonly sheets: readonly SheetSnapshot[];
-  readonly columnWidths: Readonly<Record<string, readonly (number | null)[]>>;
+  readonly styles: Readonly<Record<string, ResolvedSheetStyle>>;
   readonly check: CheckReport;
   readonly dirty: readonly string[];
 }

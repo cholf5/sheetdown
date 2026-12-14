@@ -16,6 +16,13 @@
  * `number` / `text`。这里只负责把"改前 / 改后"的字面量文本交出去。
  */
 
+import {
+  BooleanNumber,
+  HorizontalAlign,
+  type IStyleData,
+  VerticalAlign,
+  WrapStrategy,
+} from '@univerjs/core';
 import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core';
 import UniverPresetSheetsCoreENUS from '@univerjs/preset-sheets-core/locales/en-US';
 import {
@@ -27,7 +34,7 @@ import {
   mergeLocales,
 } from '@univerjs/presets';
 import '@univerjs/preset-sheets-core/lib/index.css';
-import type { Transaction } from '@sheetdown/model';
+import type { ResolvedCellStyle, Transaction } from '@sheetdown/model';
 import { fromGrid, type GridEdit } from '../grid-edit';
 import type { Grid } from '../grid-projection';
 
@@ -42,6 +49,16 @@ export interface SheetdownProbe {
   cell(a1: string): string | number | boolean | null;
   /** 该格在**投影结果**里的类型（`'number' | 'text'`）；取不到返回 `null` */
   cellType(a1: string): 'number' | 'text' | null;
+  /**
+   * 该格在 Univer 上实际生效的样式（`FRange.getCellStyle()` → `TextStyleValue.getValue()`）。
+   * 没有样式返回 `null`；显式取消的格子仍有样式对象（例如 `{ bl: 0 }`）。
+   */
+  cellStyle(a1: string): Record<string, unknown> | null;
+  /** 列是否处于 Univer 的隐藏状态（`ColumnManager.getColVisible`，不是宽度为 0） */
+  columnHidden(index: number): boolean;
+  rowHidden(index: number): boolean;
+  rowHeight(index: number): number;
+  columnWidth(index: number): number;
   /** 当前挂着的 sheet 目录名 */
   sheet(): string | null;
   rowCount(): number;
@@ -66,35 +83,147 @@ export interface GridAdapter {
   dispose(): void;
 }
 
+function toUniverStyle(style: ResolvedCellStyle): IStyleData {
+  const out: IStyleData = {};
+  // 布尔取消值写成 0 而不是省略：格子依然带着样式对象，读出来是“没有 bold”而不是“没读到样式”。
+  if (style.bold !== undefined) {
+    out.bl = style.bold === true ? BooleanNumber.TRUE : BooleanNumber.FALSE;
+  }
+  if (style.italic !== undefined) {
+    out.it = style.italic === true ? BooleanNumber.TRUE : BooleanNumber.FALSE;
+  }
+  if (style.underline !== undefined) {
+    out.ul = { s: style.underline === true ? BooleanNumber.TRUE : BooleanNumber.FALSE };
+  }
+  if (style.strike !== undefined) {
+    out.st = { s: style.strike === true ? BooleanNumber.TRUE : BooleanNumber.FALSE };
+  }
+  if (style.wrap !== undefined) {
+    out.tb = style.wrap === true ? WrapStrategy.WRAP : WrapStrategy.OVERFLOW;
+  }
+  if (style.size !== undefined && style.size !== null) {
+    out.fs = style.size;
+  }
+  if (style.color !== undefined) {
+    out.cl = style.color === null ? null : { rgb: style.color };
+  }
+  if (style.bg !== undefined) {
+    out.bg = style.bg === null ? null : { rgb: style.bg };
+  }
+  if (style.align !== undefined) {
+    out.ht =
+      style.align === null
+        ? HorizontalAlign.UNSPECIFIED
+        : style.align === 'left'
+          ? HorizontalAlign.LEFT
+          : style.align === 'center'
+            ? HorizontalAlign.CENTER
+            : HorizontalAlign.RIGHT;
+  }
+  if (style.valign !== undefined) {
+    out.vt =
+      style.valign === null
+        ? VerticalAlign.UNSPECIFIED
+        : style.valign === 'top'
+          ? VerticalAlign.TOP
+          : style.valign === 'middle'
+            ? VerticalAlign.MIDDLE
+            : VerticalAlign.BOTTOM;
+  }
+  return out;
+}
+
+interface WritableCell {
+  v?: string;
+  t?: CellValueType;
+  s?: string;
+}
+
 function toWorkbookData(grid: Grid, index: number): Partial<IWorkbookData> {
-  const cellData: Record<number, Record<number, { v: string; t: CellValueType }>> = {};
+  const styles: Record<string, IStyleData> = {};
+  const styleIds = new Map<string, string>();
+  let styleCount = 0;
+  const styleIdOf = (style: ResolvedCellStyle): string | undefined => {
+    const data = toUniverStyle(style);
+    if (Object.keys(data).length === 0) return undefined;
+    const key = JSON.stringify(data);
+    const existing = styleIds.get(key);
+    if (existing !== undefined) return existing;
+    const id = `sd-style-${++styleCount}`;
+    styleIds.set(key, id);
+    styles[id] = data;
+    return id;
+  };
+
+  const rowCount = Math.max(grid.rowCount, 1);
+  const columnCount = Math.max(grid.columnCount, 1);
+  const cellData: Record<number, Record<number, WritableCell>> = {};
   grid.rows.forEach((row, rowIndex) => {
-    const line: Record<number, { v: string; t: CellValueType }> = {};
+    const line: Record<number, WritableCell> = {};
     row.forEach(([, text], columnIndex) => {
       if (text === '') return;
       // 一律按字符串落格：显示与 `data.tsv` 的字面量逐字一致。类型字段留在 `GridCell` 里
-      // 跟着走（`fromGrid` 要用），但不据此做数字格式——那是样式那一轮的事。
+      // 跟着走（`fromGrid` 要用），但不据此做数字格式。
       line[columnIndex] = { v: text, t: CellValueType.STRING };
     });
     if (Object.keys(line).length > 0) cellData[rowIndex] = line;
   });
 
-  const columnData: Record<number, { w: number }> = {};
+  // 层叠结果直接按格写入；空格子有背景色 / 边框样式的也要建 cellData 条目。
+  for (const [key, style] of Object.entries(grid.cellStyles)) {
+    const [rowText = '-1', colText = '-1'] = key.split(':');
+    const row = Number(rowText);
+    const col = Number(colText);
+    if (row < 0 || col < 0 || row >= rowCount || col >= columnCount) continue;
+    const styleId = styleIdOf(style);
+    if (styleId === undefined) continue;
+    const line = cellData[row] ?? {};
+    const existing = line[col];
+    line[col] = existing === undefined ? { s: styleId } : { ...existing, s: styleId };
+    cellData[row] = line;
+  }
+
+  const columnData: Record<number, { w?: number; hd?: BooleanNumber }> = {};
   grid.columnWidths.forEach((width, columnIndex) => {
-    if (width !== null) columnData[columnIndex] = { w: width };
+    if (width === null) return;
+    const entry = columnData[columnIndex] ?? {};
+    entry.w = width;
+    columnData[columnIndex] = entry;
+  });
+  grid.hiddenColumns.forEach((hidden, columnIndex) => {
+    if (!hidden) return;
+    const entry = columnData[columnIndex] ?? {};
+    entry.hd = BooleanNumber.TRUE;
+    columnData[columnIndex] = entry;
+  });
+
+  const rowData: Record<number, { h?: number; hd?: BooleanNumber }> = {};
+  grid.rowHeights.forEach((height, rowIndex) => {
+    if (height === null) return;
+    const entry = rowData[rowIndex] ?? {};
+    entry.h = height;
+    rowData[rowIndex] = entry;
+  });
+  grid.hiddenRows.forEach((hidden, rowIndex) => {
+    if (!hidden) return;
+    const entry = rowData[rowIndex] ?? {};
+    entry.hd = BooleanNumber.TRUE;
+    rowData[rowIndex] = entry;
   });
 
   return {
     id: `sheetdown-${index}`,
     name: grid.title,
     sheetOrder: [SHEET_ID],
+    styles,
     sheets: {
       [SHEET_ID]: {
         id: SHEET_ID,
         name: grid.title,
-        rowCount: Math.max(grid.rowCount, 1),
-        columnCount: Math.max(grid.columnCount, 1),
+        rowCount,
+        columnCount,
         cellData,
+        rowData,
         columnData,
         freeze: {
           xSplit: grid.freeze.columns,
@@ -208,6 +337,30 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       if (shown === null || range === undefined) return null;
       const cell = shown.rows[range.getRow()]?.[range.getColumn()];
       return cell === undefined ? null : cell[0];
+    },
+    cellStyle(a1) {
+      const range = univerAPI.getActiveWorkbook()?.getActiveSheet()?.getRange(a1);
+      if (range === undefined) return null;
+      const style = range.getCellStyle();
+      return style === null ? null : (style.getValue() as Record<string, unknown>);
+    },
+    columnHidden(columnIndex) {
+      const worksheet = univerAPI.getActiveWorkbook()?.getActiveSheet()?.getSheet();
+      if (worksheet === undefined) return false;
+      return !worksheet.getColumnManager().getColVisible(columnIndex);
+    },
+    rowHidden(rowIndex) {
+      const worksheet = univerAPI.getActiveWorkbook()?.getActiveSheet()?.getSheet();
+      if (worksheet === undefined) return false;
+      return !worksheet.getRowRawVisible(rowIndex);
+    },
+    rowHeight(rowIndex) {
+      const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+      return sheet?.getRowHeight(rowIndex) ?? 0;
+    },
+    columnWidth(columnIndex) {
+      const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+      return sheet?.getColumnWidth(columnIndex) ?? 0;
     },
     sheet: () => shown?.sheet ?? null,
     rowCount() {
@@ -334,6 +487,10 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       grid.rowCount,
       grid.columnCount,
       grid.columnWidths.join(','),
+      grid.rowHeights.join(','),
+      grid.hiddenColumns.map((hidden) => (hidden ? '1' : '0')).join(''),
+      grid.hiddenRows.map((hidden) => (hidden ? '1' : '0')).join(''),
+      JSON.stringify(grid.cellStyles),
     ].join('|');
   }
 

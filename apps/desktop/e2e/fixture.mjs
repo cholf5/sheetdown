@@ -88,3 +88,49 @@ export async function createFixtureWorkbook(options = {}) {
     },
   };
 }
+
+/**
+ * 样式渲染 e2e 的 fixture：一张 `styled` 表 + 一份 `style.css`。
+ *
+ * 规则故意互相重叠：矩形给底色 / 字号 / 颜色，B 列取消加粗并改颜色，B2 单格又加回来；
+ * C 列隐藏、5 行隐藏、3:5 行高 40、D4 取消背景并左对齐；末尾再放一条非法选择器（`B0`），
+ * 证明它只被跳过、不会把整张表画成空白。
+ */
+const STYLE_FIXTURE_CSS = `A1:D5 { bold; size: 12; color: #112233; bg: #EEEEEE; align: center }
+A { width: 130 }
+B { width: 120; bold: false; color: #445566 }
+B2 { bold; bg: #FFCC00 }
+3:5 { italic; height: 40 }
+C { hidden }
+5 { hidden }
+D4 { bg: none; align: left }
+B0 { bg: #000000 }
+`;
+
+export async function createStyleFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-style-e2e-'));
+  const dir = path.join(root, 'style-book');
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'styled',
+        rows: [
+          row('a', 'b', 'c', 'd'),
+          row('1', '2', '3', '4'),
+          row('5', '6', '7', '8'),
+          row('9', '10', '11', '12'),
+          row('13', '14', '15', '16'),
+        ],
+      },
+    ],
+  });
+  await writeFile(path.join(dir, 'styled', 'style.css'), STYLE_FIXTURE_CSS, 'utf8');
+
+  return {
+    dir,
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}

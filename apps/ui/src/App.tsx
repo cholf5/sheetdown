@@ -205,7 +205,7 @@ export function App(): JSX.Element {
               未保存 {dirtyCount} 处
             </div>
           ) : (
-            <div className="hint">已保存 · 样式渲染下一轮</div>
+            <div className="hint">已保存</div>
           )}
         </div>
         <nav className="sheets" data-testid="sheet-list" aria-label="sheets">

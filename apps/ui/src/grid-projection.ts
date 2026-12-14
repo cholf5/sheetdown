@@ -9,7 +9,13 @@
  *    `fromGrid` 只能靠"看起来像不像数字"去猜，那是第二条序列化路径（`data.tsv` 里
  *    `1` 与 `"1"` 字节不同，猜错就静默改数据）。
  */
-import { type Cell, cellValue, type SheetSnapshot } from '@sheetdown/model';
+import {
+  type Cell,
+  cellValue,
+  type ResolvedCellStyle,
+  type ResolvedSheetStyle,
+  type SheetSnapshot,
+} from '@sheetdown/model';
 
 /** `[类型, 字面量文本]`。文本取 `value`，数字取原始字面量（`001` / `1.50` 逐字保留）。 */
 export type GridCell = readonly [kind: Cell['kind'], text: string];
@@ -31,13 +37,20 @@ export interface Grid {
   readonly columnCount: number;
   /** 每列宽度（像素）；`null` = 用默认列宽 */
   readonly columnWidths: readonly (number | null)[];
+  /** 每行高度（像素）；`null` = 用默认行高 */
+  readonly rowHeights: readonly (number | null)[];
+  /** 列是否隐藏（来自隐藏列规则；不是把宽度设成 0） */
+  readonly hiddenColumns: readonly boolean[];
+  readonly hiddenRows: readonly boolean[];
+  /** 稀疏的单元格最终属性（key `row:col`，0 起算；含显式取消 `null`） */
+  readonly cellStyles: Readonly<Record<string, ResolvedCellStyle>>;
   readonly freeze: GridFreeze;
 }
 
-/** `toGrid` 需要的最小输入：快照 + 主进程算好的列宽。`WorkbookSnapshot` 天然满足它。 */
+/** `toGrid` 需要的最小输入：快照 + 主进程算好的层叠样式。`WorkbookSnapshot` 天然满足它。 */
 export interface GridSource {
   readonly sheets: readonly SheetSnapshot[];
-  readonly columnWidths: Readonly<Record<string, readonly (number | null)[]>>;
+  readonly styles: Readonly<Record<string, ResolvedSheetStyle>>;
 }
 
 /** 侧栏 / 标题用的显示名。 */
@@ -54,16 +67,38 @@ export function toGrid(source: GridSource, sheet: string): Grid {
   const rows = found.data.map((row) => row.map((cell): GridCell => [cell.kind, cellValue(cell)]));
   const widest = rows.reduce((max, row) => Math.max(max, row.length), 0);
   const columnCount = Math.max(found.extent.cols, widest);
-  const declared = source.columnWidths[sheet] ?? [];
-  const columnWidths = Array.from({ length: columnCount }, (_, index) => declared[index] ?? null);
+  const rowCount = Math.max(found.extent.rows, rows.length);
+  const resolved = source.styles[sheet];
+  const declaredColumns = resolved?.columnStyles ?? [];
+  const declaredRows = resolved?.rowStyles ?? [];
+  const columnWidths = Array.from(
+    { length: columnCount },
+    (_, index) => declaredColumns[index]?.width ?? null,
+  );
+  const hiddenColumns = Array.from(
+    { length: columnCount },
+    (_, index) => declaredColumns[index]?.hidden === true,
+  );
+  const rowHeights = Array.from(
+    { length: rowCount },
+    (_, index) => declaredRows[index]?.height ?? null,
+  );
+  const hiddenRows = Array.from(
+    { length: rowCount },
+    (_, index) => declaredRows[index]?.hidden === true,
+  );
 
   return {
     sheet: found.dir,
     title: sheetTitle(found),
     rows,
-    rowCount: Math.max(found.extent.rows, rows.length),
+    rowCount,
     columnCount,
     columnWidths,
+    rowHeights,
+    hiddenColumns,
+    hiddenRows,
+    cellStyles: resolved?.cells ?? {},
     freeze: {
       rows: found.meta?.freezeRows ?? 0,
       columns: found.meta?.freezeCols ?? 0,
