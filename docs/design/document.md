@@ -1,6 +1,6 @@
 # Document 引擎设计（v0.1）
 
-> 状态：切片一已实现（打开与快照 · 单元格事务 · `data.tsv` 行级 patch 保存；其余见 §7）· 五条决定已定稿，见第 8 节 · 对应 [architecture.md](../architecture.md) §5.2 / §6 / §7
+> 状态：切片一、二已实现（打开与快照 · 单元格 / 样式 / formula / meta 事务 · `data.tsv` / `style.css` / `formula.tsv` / `meta.toml` 的 SavePlan；其余见 §7）· 五条决定已定稿，见第 8 节 · 对应 [architecture.md](../architecture.md) §5.2 / §6 / §7
 > 读者：作者与实现者。这里给结论，不给菜单；决定与规范落差集中在第 8 节。
 
 ## 0. 结论先行
@@ -74,10 +74,12 @@ type DirtySet = ReadonlySet<string>;  // UnitKey 的稳定序列化
 一个例外要写死：`cell` 的比较单位是 `(row, col)`，但**patch 的单位是整行**——两者不同，见 §4.2。
 
 **保存时吸收外部改动（临时口径，冲突检测落地前）**：写成之后 baseline 前进到"我们刚写下的字节"，
-磁盘上那些**我们没碰、但值已经不是快照那份**的行会被快照吸收——不吸收它们会立刻变成 dirty，
-下一次保存就把别人改的行写回旧值，那才是真正的吞数据。但吸收必须**看得见**：`save()` 的返回值带
-`absorbedExternal`（如 `['items:2', 'items:5-6']`，1 起算行号，同 sheet 连续行合成区间），
-UI 要告诉用户"这次存盘顺带变了哪几行"。只有语义不等才算吸收（CRLF → LF 这类写法变化不算）。
+磁盘上那些**我们没碰、但值已经不是快照那份**的单位会被快照吸收——不吸收它们会立刻变成 dirty，
+下一次保存就把别人的值写回旧值，那才是真正的吞数据。但吸收必须**看得见**：`save()` 的返回值带
+`absorbedExternal`，形如 `['items:2', 'items:5-6']`（1 起算行号，同 sheet 连续行合成区间）、
+`['items/style.css:3']`（那条规则在写出的文件里的行号）、`['items/formula.tsv:B2']`（坐标）、
+`['items/meta.toml:name']`（键），UI 要告诉用户"这次存盘顺带变了什么"。只有语义不等才算吸收
+（CRLF → LF、`size: 012` → `size: 12` 这类写法变化不算）。
 将来这条会被 §2.3 的 reconcile + 可选审阅取代，届时 `absorbedExternal` 退场。
 
 ### 1.2 状态机
@@ -178,6 +180,8 @@ type Op =
   | { op: 'cells.clear'; sheet: string; row: number; col: number; rows?: number; cols?: number }
   // 样式：把若干属性落到 (selector) 上；null = 取消值（false / auto / none）
   | { op: 'style.set';   sheet: string; selector: string; decls: readonly Decl[] }
+  // 样式：把若干属性从这条规则里摘掉；摘空则删整条规则
+  | { op: 'style.clear'; sheet: string; selector: string; keys: readonly StyleKey[] }
   // meta：值 null = 删掉这个键（回到缺省），undefined = 不动
   | { op: 'meta.set';    sheet: string; name?: string | null; order?: number | null;
       freezeRows?: number | null; freezeCols?: number | null }
@@ -246,9 +250,9 @@ interface SavePlan {
 
 type FileWrite =
   | { kind: 'splice'; file: string; base: string; splices: readonly Splice[] }
-  | { kind: 'whole';  file: string; text: string }          // 兜底 / 用户选覆盖
+  | { kind: 'whole';  file: string; text: string }          // 兜底 / `meta.toml` / 用户选覆盖
   | { kind: 'create'; file: string; text: string }
-  | { kind: 'delete'; file: string }                        // 只有"公式条目删光"会用到
+  | { kind: 'delete'; file: string; base: string }           // 只有"公式条目删光"会用到
   | { kind: 'trash';  sheet: string; from: string; to: string };
 
 interface Splice { readonly start: number; readonly end: number; readonly text: string }
@@ -258,7 +262,11 @@ interface Splice { readonly start: number; readonly end: number; readonly text: 
 `base` 是**保存时重读的磁盘文本**，不是 baseline。不变量：
 
 - **不重叠**：按 `start` 升序、两两不交；应用顺序从后往前，避免偏移漂移。
+  同一点的两条插入不算重叠（排在前面的先落地），于是"就地改一条规则 + 文末追加一条"能共存。
+  这个检查在**构造计划时**做（`spliceProblems`），不是写盘时才炸。
 - **不越界**：`0 ≤ start ≤ end ≤ base.length`；应用后必须能重新解析通过（§4.4 自检）。
+- `delete` 也带 `base`：删之前同样要重读，字节不等就按冲突处理；删除只作用于**受管文件本身**，
+  永远不删目录。
 
 ### 4.2 哪些文件能 patch
 
@@ -273,7 +281,7 @@ interface Splice { readonly start: number; readonly end: number; readonly text: 
 为什么不是全都整文件重写：
 
 - `data.tsv` 的行是**格式红线**（spec 05 §1：一条物理行 = 一个表格行）。按行 patch 才有"只改该改的字节"。
-- `style.css` 的 `decl` **原文原样写出**（spec 03 §1），所以"改一条规则"必须是"替换那一段文字"，而不是"用 model 重新生成文件"——后者会吞掉注释、多行 decl 排版。解析器在剥注释时把注释字符换成等长空格（换行保留），所以**偏移在原文与剥注释后的文本上一致**，span 可以直接用。
+- `style.css` 的 `decl` **原文原样写出**（spec 03 §1），所以"改一条规则"必须是"替换那一段文字"，而不是"用 model 重新生成文件"——后者会吞掉注释、多行 decl 排版。解析器**直接给每条规则的区间**（`RuleSpan`：`start` 选择器首字符、`end` 闭括号之后一个字符、`bodyStart` / `bodyEnd` 是两个括号之间），偏移是在**传给解析器的原文**上算的（含 BOM 时含 BOM）。不要在保存路径上再扫一遍原文，也不要用"剥注释时注释被换成等长空格所以偏移一致"去做推断：那是解析器的实现细节，span 才是承诺。
 - `meta.toml` 是唯一整文件重写的受管文件：为一个**明确不承诺**的东西（spec 01 §6：注释不是承诺）写一个 TOML span 扫描器，代码量与出错面都大，收益接近零（决定 3）。代价要说清：保存一次 meta，该文件按键重排、注释消失——UI 得让人知道这个文件会被重排，而不是假装什么都没发生。
 
 ### 4.3 splice 的构造规则
@@ -297,7 +305,15 @@ interface Splice { readonly start: number; readonly end: number; readonly text: 
 当末尾没有换行的文件里最后一行内容变空、或往这种文件追加一条空行时，允许在 EOF 补一个行终符：
 宁可多一个换行，也不能吞掉一行（事务没请求过行删除）。这与 spec 02 §8 是同一口径。
 
-**样式规则**：`selector { <decl> }`。`<decl>` 由 `declToString` 生成（spec 03 §1 已经规定"事务产生新 decl 时走 `declToString`"）。就地改只替换该规则 `{ }` 里的 decl 区间，选择器文字与大括号不动；追加时按文末新行插入，同样遵守"末尾是否有行终符"。
+**样式规则**：`selector { <decl> }`。`<decl>` 由 `declToString` 生成（spec 03 §1 已经规定"事务产生新 decl 时走 `declToString`"）。就地改只替换该规则 `{ }` 里**被 trim 掉空白后的那段 decl 区间**，选择器文字与大括号不动；追加时按文末新行插入，同样遵守"末尾是否有行终符"。
+
+同一选择器的最后一条规则被改写时，**磁盘上那条规则的其他属性能留则留**：只覆盖我们改过的 key
+（baseline 与目标的差异），这样别人同时改了同一条规则里的另一个属性也不会被吞。
+
+规则被取消到一条 decl 都不剩（`style.clear` 把属性摘光）→ **整条规则删掉**，不留 `A1 {  }`：
+空规则会永远占着一行、看起来和"没设过"一样，`sd check` 又对它没意见。注意这与
+"取消写成取消值、永不删 decl"不矛盾：`style.set` 的取消写 `bold: false`（保留表达力），
+`style.clear` 才是"这条规则不再提这个属性"。
 
 ### 4.4 自检（这一节是 §0-1 的落地）
 
@@ -436,7 +452,21 @@ UI 三选：重载（丢本地）/ 覆盖（整文件重写，已明确同意）
 
 ### 8.3 仍然存在的落差（只记录，不改）
 
+- **“取消”有两个动作，设计稿只写了一个。** §3.1 说样式事务“取消写成取消值、永不删 decl”，
+  可同一份设计的要求里又有“取消到没属性就把规则删掉”。两条同时成立就会有一个不可达的分支。
+  落地时拆成两个 op：`style.set` 写取消值（`bold: false`，保留表达力，适配“下层还有 `B:B { bold }`”），
+  `style.clear` 摘掉 decl、摘空则删整条规则。前者是默认路径，后者只用于“清空这条规则”。
+- **`meta.toml` 的冲突单位是整文件，但未知键又要“原样带回”：** 两条一起看，外部改过 `meta.toml`
+  时只能二选一（冲突停写，或合并并报出）。落地取后者：以重读的磁盘表为起点、只盖我们改过的键，
+  差异进 `absorbedExternal`。冲突检测落地时把这一段改成真冲突更安全。
+- **“样式事务按单元格粒度产生选择器”是调用方的责任。** §8.1 决定 1 的命令落点是“事务按单元格粒度
+  产生选择器”，但 `style.set` 收的是显式 `selector` 字符串；选区→选择器由 UI / 上层生成，Document 不猜。
+  文档若被读成“Document 自己从选区推导”，会把两层职责揉在一起。
+
 - **spec 01 §5「`index.sd` 文件不存在时才主动创建」× `openWorkbook` 把缺 `index.sd` 判成 error。** 两条一起看，Document 永远走不到"创建 `index.sd`"那一步。建议把 spec 那条限定为 `sd init` / `writeWorkbook`，免得实现者以为保存也该创建它。
 - **spec 05 §6「不做'删公式时同步删条目'：那是保存路径的事」措辞容易被读成"谁都不做"。** 实际口径是 codec 不做、Document（= 保存路径）做（决定 4）。将来改这句话时把主语写出来。
-- **裸 CR 不是行尾**：`splitLines` 只认 `\r\n` / `\n`，单元格里的裸 `\r` 会被当成内容，`sd fmt` 会把它写成 `\r` 转义（语义相同，字节变了）。行级 patch 不碰未变的行，所以保存不会引发这个问题——它正好是"为什么必须 patch 而不是整份重写"的活例子。
-- **实现缺口**：切片一已补上 `serializeRow` 导出、`Storage.readBytes`、`withFiles` 内存覆盖层（保存前 check 从内存文件表读）；仍缺的是 `ParsedStyle` 没有规则 span（切片二就地改规则要用）。都不是格式语义变化。
+- **裸 CR 不是行尾**：`splitLines` 只认 `\r\n` / `\n`，单元格里的裸 `\r` 会被当成内容，`sd fmt` 会把它写成 `\r` 转义（语义相同，字节变了）。行级 patch 不碰未变的行，所以保存不会引发这个问题——它正好是“为什么必须 patch 而不是整份重写”的活例子。
+- **实现缺口已补齐（切片二）**：`parseStyleCss` 现在交出每条规则的 `RuleSpan`（注释、多行 decl、BOM 都在解析器里解决）；
+  `parseFormulaTsv` 交出每个非空物理行的条目（`lines`），保存路径靠它按坐标序插行 / 删行 / 换行；
+  `FileWrite` 有了 `delete`；`saveMetaTable` 让只有一张表的调用方也能整文件重写。
+  仍未做的是 `sheet.create` / `sheet.delete`（`trash`）与冲突检测。
