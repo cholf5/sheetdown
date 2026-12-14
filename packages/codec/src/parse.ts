@@ -26,7 +26,7 @@ export function parseTsv(source: string): ParsedTsv {
     text = text.slice(1);
     issues.push({
       level: 'warn',
-      code: 'tsv/bom',
+      code: 'file/bom',
       message: '文件以 UTF-8 BOM 开头；已剥离，写出时不带 BOM。',
       row: 1,
       column: 1,

@@ -101,13 +101,13 @@ describe('转义还原', () => {
 });
 
 describe('诊断', () => {
-  it('BOM 被剥离并报告 tsv/bom（warn，不阻断）', () => {
+  it('BOM 被剥离并报告 file/bom（warn，不阻断）', () => {
     const result = parseTsv('\uFEFFa\tb\n');
     expect(result.data).toEqual([[text('a'), text('b')]]);
     expect(result.issues).toHaveLength(1);
     expect(result.issues[0]).toMatchObject({
       level: 'warn',
-      code: 'tsv/bom',
+      code: 'file/bom',
       row: 1,
       column: 1,
     });

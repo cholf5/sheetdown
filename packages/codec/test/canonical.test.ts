@@ -14,7 +14,7 @@ const fixtures = [
   {
     name: 'bom',
     canonicalSha256: '7dee9f8576f7dfe39316d6fe91d10f0883935a93a556797b97a10f19ccbc8c85',
-    codes: ['tsv/bom'],
+    codes: ['file/bom'],
   },
   {
     name: 'crlf',
@@ -86,6 +86,6 @@ describe('错误输入不产出规范文本', () => {
   it('只有 warn（BOM）时照常产出规范文本', () => {
     const result = canonicalizeTsv('\uFEFFa\n');
     expect(result.text).toBe('a\n');
-    expect(result.issues[0]?.code).toBe('tsv/bom');
+    expect(result.issues[0]?.code).toBe('file/bom');
   });
 });
