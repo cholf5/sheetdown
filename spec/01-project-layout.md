@@ -114,7 +114,8 @@ workbook 根目录下的 TOML 文件，**首职是"这个目录是 workbook"的�
 
 - 带 `order` 的排在前面，按数值升序；
 - **没有 `order` 的排在所有带 `order` 的之后**；
-- `order` 相同的按目录名比较，用**码点比较**（不依赖 ICU / 语言环境）。
+- `order` 相同的按目录名比较，用 **UTF-16 码元序**（`a < b ? -1 : a > b ? 1 : 0`）：跨平台、跨 ICU 版本确定，
+  不用 `localeCompare`。注意它与 Unicode 码点序在 emoji 这类字符上不同——与存量实现保持一致优先于理论正确。
 
 排序是读取方的行为，不产生诊断码。
 
@@ -133,9 +134,16 @@ workbook 根目录下的 TOML 文件，**首职是"这个目录是 workbook"的�
 ## 9. 格式版本与旧布局
 
 - 当前格式是 **v2**，已冻结。
-- 旧布局的判定在**目录结构层**，不在 `meta.toml` / `index.sd` 的 `version` 字段上：
-  - 目录里有 `X.sd` 却没有 `index.sd` → `workbook/legacy-sd-file`（error）；
-  - `index.sd` 里出现 `sheets` 数组（v1 的 `.sd` 形状）→ `workbook/v1-layout`（error）。
+- 旧布局的判定在**目录结构层**，不在 `meta.toml` / `index.sd` 的 `version` 字段上。
+  v1 的 `.sd` 是 `dirname(dir)/basename(dir).sd`：**与 workbook 目录同级、在目录外面**。
+  - 目标是 `.sd` 文件 → `workbook/v1-layout`（error）；
+  - 目录里没有 `index.sd`，但同级有 `X.sd` → `workbook/v1-layout`（error），**只报这一条就返回**，
+    不再叠 `invalid-index` / `no-sheets`；
+  - 已有合法 `index.sd`，但同级还残留 `X.sd` → `workbook/legacy-sd-file`（**warn**）：
+    v2 照常能读，只是提示那个旧文件已不被读取、可以删。
+- 目录**内部**的 `*.sd` 只是普通文件，不参与任何判定（非受管文件允许存在）。
+- `index.sd` 里出现 `sheets` 或 `file` 不是"旧布局"：它们是 `workbook/invalid-index`（error），
+  只是 `index.sd` 的非法内容。
 - **不读 v1**：遇到旧布局只报错并提示，不猜着读，也不自动改写。
 - 开源版**不提供迁移器**（见架构文档 §6.1、§8）：v0.1 报错 + 提示手工迁移。
 

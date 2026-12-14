@@ -44,16 +44,21 @@ save/notice  save/path-outside  save/trash-failed  ipc/session-missing
 | `sheet/invalid-meta` | error | `loadMeta` | TOML 不合法，或 `version` / `name` / `order` / `freeze_*` 类型、取值非法 |
 | `sheet/unknown-key` | warn | `loadMeta` | 未知字段，逐键一条；保存时原样写回 |
 | `sheet/future-version` | warn | `loadMeta` | `version` 高于本版 |
-| `workbook/invalid-index` | error | `loadIndex` | index.sd 读不出来、`version` 不是整数、出现 `file` 字段 |
-| `workbook/v1-layout` | error | `loadIndex` | index.sd 里出现 `sheets`（v1 的 `.sd` 形状） |
+| `workbook/invalid-index` | error | `loadIndex` | index.sd 读不出来、`version` 不是整数、出现 `sheets` 或 `file` |
+| `workbook/v1-layout` | error | `openWorkbook` | 目标是 `.sd` 文件；或目录里没有 index.sd 但**同级**有 `X.sd`（只报这一条就返回） |
 | `workbook/unknown-key` | warn | `loadIndex` | index.sd 的未知顶层字段，逐键一条；保存时原样写回 |
 | `workbook/future-version` | warn | `loadIndex` | index.sd 的 `version` 高于本版 |
 | `workbook/missing-index` | error | `openWorkbook` | 目录里没有 index.sd，也不是旧版布局 |
-| `workbook/legacy-sd-file` | error | `openWorkbook` | 有旧版 `X.sd` 而没有 index.sd |
+| `workbook/legacy-sd-file` | warn | `openWorkbook` | 已有合法 index.sd，但**同级**还残留 `X.sd`；已不被读取，可以删除 |
 | `workbook/no-sheets` | warn | `openWorkbook` | 一个 sheet 都没有 |
 
-待确认：`data.tsv` 的非法转义目前用 `tsv/unknown-escape` / `tsv/lone-escape` 两个更细的码，
-而本表 error 组里只有 `tsv/invalid`。两者的归并关系需要定，定完再改实现或补表。
+`data.tsv` 的非法转义用两个细分码：`tsv/unknown-escape`（未知序列）、`tsv/lone-escape`（结尾孤立反斜杠），
+都属于契约。`tsv/invalid` 留给"整个文件解析失败、但说不上具体哪个转义"的情形。
+
+v1 的两个判定点要分清：`workbook/v1-layout` 是 error（旧布局，不读），
+`workbook/legacy-sd-file` 是 warn（v2 已能读，只是旁边有个该删的旧文件）。
+判定依据的 `X.sd` 是 `dirname(dir)/basename(dir).sd`：**与 workbook 目录同级、在目录外面**。
+目录内部的 `*.sd` 只是普通文件，不参与判定。
 
 ## 尚未实现的码
 
