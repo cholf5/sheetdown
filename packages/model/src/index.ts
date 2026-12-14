@@ -20,6 +20,23 @@ export {
 } from './check.js';
 export { colIndex, colName } from './columns.js';
 export type { DecodedText } from './decoded-text.js';
+export type {
+  ApplyResult,
+  CellsClearOp,
+  CellsSetOp,
+  CellUnit,
+  Document,
+  DocumentOp,
+  DocumentSnapshot,
+  DocumentUnit,
+  FileWrite,
+  SavePlan,
+  SaveResult,
+  SheetSnapshot,
+  Splice,
+  Transaction,
+  TransactionProblem,
+} from './document.js';
 export { CURRENT_FORMAT_VERSION } from './format.js';
 export type { FormulaCell, ParsedFormula } from './formula.js';
 export type { IndexFile, ParsedIndexFile } from './index-file.js';
