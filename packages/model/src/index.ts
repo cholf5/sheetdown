@@ -18,6 +18,7 @@ export {
   type CheckReport,
   type CheckSummary,
 } from './check.js';
+export { colIndex, colName } from './columns.js';
 export type { DecodedText } from './decoded-text.js';
 export { CURRENT_FORMAT_VERSION } from './format.js';
 export type { FormulaCell, ParsedFormula } from './formula.js';

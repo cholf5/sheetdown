@@ -7,32 +7,14 @@
  * - 超 Excel 行列上限 → 超出上限
  */
 import type { CellPosition, ParsedSelector, Selector, SelectorKind } from '@sheetdown/model';
-import { MAX_COLUMNS, MAX_ROWS } from '@sheetdown/model';
+import { colIndex, colName, MAX_COLUMNS, MAX_ROWS } from '@sheetdown/model';
 
 const COLUMNS_PATTERN = /^([A-Z]+)(?::([A-Z]+))?$/;
 const ROWS_PATTERN = /^([0-9]+)(?::([0-9]+))?$/;
 const RECT_PATTERN = /^([A-Z]+)([0-9]+)(?::([A-Z]+)([0-9]+))?$/;
 
-/** `A` → 1，`Z` → 26，`XFD` → 16384；只认大写字母，非法返回 `null`。 */
-export function colIndex(letters: string): number | null {
-  if (!/^[A-Z]+$/.test(letters)) return null;
-  let index = 0;
-  for (const letter of letters) index = index * 26 + (letter.charCodeAt(0) - 64);
-  return index;
-}
-
-/** 1 → `A`，16384 → `XFD`；越界或非整数返回空串。 */
-export function colName(index: number): string {
-  if (!Number.isInteger(index) || index < 1 || index > MAX_COLUMNS) return '';
-  let rest = index;
-  let name = '';
-  while (rest > 0) {
-    const remainder = (rest - 1) % 26;
-    name = String.fromCharCode(65 + remainder) + name;
-    rest = Math.floor((rest - 1) / 26);
-  }
-  return name;
-}
+/** 列字母与列号互转由 model 提供，这里统一再导出。 */
+export { colIndex, colName };
 
 function failure(message: string): ParsedSelector {
   return { selector: null, issue: { level: 'error', code: 'style/selector-kind', message } };
