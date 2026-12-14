@@ -12,6 +12,15 @@ export const INDEX_FILE = 'index.sd';
 export const STYLE_FILE = 'style.css';
 export const FORMULA_FILE = 'formula.tsv';
 
+/**
+ * 删除 sheet 的暂存目录（spec 01 §8）。它**天然不是 sheet**（点开头，见 `isSheetCandidate`），
+ * 所以这里只是一个名字，不是特例清单；任何地方都不需要"跳过 .trash"的额外判断。
+ */
+export const TRASH_DIR = '.trash';
+
+/** 一个 sheet 的四个受管文件（spec 01 §4）。 */
+export const MANAGED_FILES = [DATA_FILE, META_FILE, STYLE_FILE, FORMULA_FILE] as const;
+
 export interface SheetRef {
   readonly dir: string;
   readonly order: number | null;

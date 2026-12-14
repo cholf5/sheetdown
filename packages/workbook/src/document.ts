@@ -1,10 +1,11 @@
 /**
- * Document 引擎：打开与快照 · 单元格 / 样式 / formula / meta 事务 · 四个受管文件的 SavePlan。
+ * Document 引擎：打开与快照 · 单元格 / 样式 / formula / meta 事务 · sheet 结构事务 · SavePlan。
  *
  * 设计稿：`docs/design/document.md`。这里只实现 v0.1 定下的东西——
- * 打开与快照、事务（`cells.*` / `style.*` / `formula.set` / `meta.set`）、dirty、SavePlan、保存。
+ * 打开与快照、事务（`cells.*` / `style.*` / `formula.set` / `meta.set` /
+ * `sheet.create` / `sheet.rename` / `sheet.delete`）、dirty、SavePlan、保存。
  *
- * 四条不变量（每条都有用例钉住）：
+ * 六条不变量（每条都有用例钉住）：
  *
  * 1. **baseline 是字节**。`baselineFiles` 存的是"打开时读到的字节"+"它的严格 UTF-8 解码"，
  *    并且入账时校验 `encode(text) === bytes`；不成立就标 `patchable: false`，保存退回整文件重写。
@@ -14,8 +15,15 @@
  * 3. **只改 dirty 的区间**：`data.tsv` 是行、`style.css` 是规则、`formula.tsv` 是坐标；
  *    未触碰的字节逐字节保留（行终符、注释、decl 排版都不动）。
  * 4. **`meta.toml` 整文件重写**，但未知键原样带回；内容没变就不写。
+ * 5. **sheet 身份 = 目录名**（spec 01 §3）。`sheet.rename` 改的是目录名，不是只改显示名；
+ *    有 `meta.name` 时一并改成新名。跨表公式引用**不自动改**（spec 05 的改名护栏），只报数量。
+ * 6. **删除只移进 `.trash/`**，永不 `rm`；目标名撞车就换后缀，**绝不覆盖**已存在的条目。
  *
- * 不做：sheet 结构操作、冲突检测与 3-way merge、watch、草稿、undo。
+ * 结构动作与文件写的**先后顺序固定**在一个步骤列表里（`SavePlan.steps`）：
+ * `.trash/` 目录 → 删除 → 新建 → 改名 → 文件写。删除的 sheet 不会出现在文件写里；
+ * 新建的先建目录、再写 `data.tsv`；改名的先改目录名、再按新路径写它需要保存的文件。
+ *
+ * 不做：冲突检测与 3-way merge、watch、草稿、undo。
  */
 import {
   checkStyle,
@@ -51,7 +59,12 @@ import type {
   OpenedWorkbook,
   SavePlan,
   SaveResult,
+  SaveStep,
+  SheetCreateOp,
   SheetData,
+  SheetDeleteOp,
+  SheetMetaInput,
+  SheetRenameOp,
   SheetSnapshot,
   StyleClearOp,
   StyleKey,
@@ -79,17 +92,28 @@ import {
   metaView,
 } from './meta-patch.js';
 import { openWorkbook } from './open.js';
-import { withFiles } from './overlay.js';
+import { type StructureOverlay, withFiles } from './overlay.js';
 import { applySplices } from './patch.js';
 import {
+  compareCodeUnits,
   DATA_FILE,
   FORMULA_FILE,
   INDEX_FILE,
   listSheetDirs,
+  MANAGED_FILES,
   META_FILE,
   STYLE_FILE,
+  TRASH_DIR,
 } from './sheets.js';
 import { joinPath, type Storage } from './storage.js';
+import {
+  actionLabel,
+  actionPaths,
+  freeTrashPath,
+  occupiedBySheet,
+  pathExists,
+  pathInsideWorkbook,
+} from './structure.js';
 import {
   declOf,
   declsEqual,
@@ -98,6 +122,7 @@ import {
   rulesWithClear,
   rulesWithSet,
 } from './style-patch.js';
+import { sheetNameProblem } from './write.js';
 
 /**
  * 打开失败：目标不是 v2 workbook（v1 布局、缺 `index.sd`），或存储本身抛错。
@@ -237,7 +262,7 @@ async function readBaseline(storage: Storage, dir: string): Promise<Baseline> {
 
   const paths: string[] = [INDEX_FILE];
   for (const sheetDir of sheetDirs) {
-    for (const file of [DATA_FILE, META_FILE, STYLE_FILE, FORMULA_FILE]) {
+    for (const file of MANAGED_FILES) {
       paths.push(`${sheetDir}/${file}`);
     }
   }
@@ -281,11 +306,12 @@ function dirtyOfSheet(current: SheetSnapshot, base: SheetSnapshot | undefined): 
 
 function dirtyUnitsOf(
   current: ReadonlyMap<string, SheetSnapshot>,
+  baselineOf: (sheetDir: string) => SheetSnapshot | undefined,
   baseline: ReadonlyMap<string, SheetSnapshot>,
 ): string[] {
   const units: string[] = [];
   for (const [sheetDir, sheet] of current) {
-    const base = baseline.get(sheetDir);
+    const base = baselineOf(sheetDir);
     const dirty = dirtyOfSheet(sheet, base);
 
     for (const row of dirty.rows) {
@@ -300,6 +326,18 @@ function dirtyUnitsOf(
     for (const coord of dirty.coords) units.push(`formula:${sheetDir}:${coordName(coord)}`);
     for (const key of dirty.keys) units.push(`meta:${sheetDir}:${key}`);
   }
+
+  // sheet 结构：存在 / 不存在都由快照与 baseline 的差集推出（不用操作历史）。
+  // 改名 = 旧名字"不存在" + 新名字"存在"，于是两个单位，重试时能一起推进。
+  // 注意这里按**名字**判，不按 `origin`：改过的内容仍算在旧目录名下（`baselineOf` 负责这一点）。
+  const structural = new Set<string>();
+  for (const sheetDir of current.keys()) {
+    if (!baseline.has(sheetDir)) structural.add(`sheet:${sheetDir}`);
+  }
+  for (const sheetDir of baseline.keys()) {
+    if (!current.has(sheetDir)) structural.add(`sheet:${sheetDir}`);
+  }
+  units.push(...[...structural].sort());
   return units;
 }
 
@@ -542,7 +580,12 @@ function validateCellsSet(op: CellsSetOp, sheet: SheetSnapshot): TransactionProb
 function validateOp(
   op: DocumentOp,
   sheets: ReadonlyMap<string, SheetSnapshot>,
+  onDisk: ReadonlySet<string>,
 ): TransactionProblem[] {
+  if (op.op === 'sheet.create' || op.op === 'sheet.rename' || op.op === 'sheet.delete') {
+    return validateStructureOp(op, sheets, onDisk);
+  }
+
   const sheet = sheets.get(op.sheet);
   if (sheet === undefined) {
     return [
@@ -590,6 +633,173 @@ function validateOp(
       return op.op === 'cells.clear' ? validateCellsClear(op) : validateCellsSet(op, sheet);
     }
   }
+}
+
+/* ------------------------------------------------------------------ 结构事务 */
+
+/**
+ * sheet 名的两道关：先看路径形状（`save/path-outside`），再看字符与保留名
+ * （`save/illegal-sheet-name`，判据就是 `sheetNameProblem`，不另写一套）。
+ */
+function sheetNameProblems(raw: string): TransactionProblem[] {
+  if (typeof raw !== 'string' || raw.length === 0) {
+    return [problem('save/illegal-sheet-name', 'sheet 名不能为空。', {})];
+  }
+  if (!pathInsideWorkbook(raw)) {
+    return [problem('save/path-outside', `sheet 名不能跑到 workbook 之外：${raw}`, { sheet: raw })];
+  }
+  const bad = sheetNameProblem(raw);
+  if (bad !== null) return [problem('save/illegal-sheet-name', bad, { sheet: raw })];
+  return [];
+}
+
+/**
+ * 目录名被占：快照里有，或**磁盘上还有**（删掉的 sheet 要等保存真的把它移走，名字才能复用）。
+ *
+ * 快照与 baseline 一起判是故意的：只看快照就会在"删了又新建同名"时直接写同一个目录，
+ * 把还没扫进 `.trash/` 的那份东西盖掉。
+ */
+function sheetTargetProblem(
+  name: string,
+  sheets: ReadonlyMap<string, SheetSnapshot>,
+  onDisk: ReadonlySet<string>,
+): TransactionProblem | null {
+  if (sheets.has(name) || onDisk.has(name)) {
+    return problem(
+      'save/dir-taken',
+      `目录名已被占用：${name}（删掉的 sheet 要等保存完成，名字才能复用）。`,
+      { sheet: name },
+    );
+  }
+  return null;
+}
+
+function validateStructureOp(
+  op: SheetCreateOp | SheetRenameOp | SheetDeleteOp,
+  sheets: ReadonlyMap<string, SheetSnapshot>,
+  onDisk: ReadonlySet<string>,
+): TransactionProblem[] {
+  const missing = (name: string): TransactionProblem =>
+    problem('transaction/sheet-not-found', `没有名为 ${name} 的 sheet。`, { sheet: name });
+
+  if (op.op === 'sheet.create') {
+    const nameProblems = sheetNameProblems(op.sheet);
+    if (nameProblems.length > 0) return nameProblems;
+    const taken = sheetTargetProblem(op.sheet, sheets, onDisk);
+    if (taken !== null) return [taken];
+    const resolved = resolveSheetCreate(op);
+    return 'problems' in resolved ? resolved.problems : [];
+  }
+
+  if (op.op === 'sheet.delete') {
+    return sheets.has(op.sheet) ? [] : [missing(op.sheet)];
+  }
+
+  if (!sheets.has(op.sheet)) return [missing(op.sheet)];
+  const nameProblems = sheetNameProblems(op.to);
+  if (nameProblems.length > 0) return nameProblems;
+  if (op.to === op.sheet) {
+    return [problem('save/dir-taken', `新名字与旧名字相同：${op.to}。`, { sheet: op.to })];
+  }
+  const taken = sheetTargetProblem(op.to, sheets, onDisk);
+  return taken === null ? [] : [taken];
+}
+
+/** 新建的 sheet：空的 `data.tsv`（0 行）+ 可选的 `meta.toml` 已知键。 */
+function resolveSheetCreate(
+  op: SheetCreateOp,
+): { sheet: SheetSnapshot } | { problems: TransactionProblem[] } {
+  const created = sheetFromData(op.sheet, []);
+  const meta: SheetMetaInput | undefined = op.meta;
+  if (meta === undefined) return { sheet: created };
+  const resolved = resolveMetaSet({ op: 'meta.set', sheet: op.sheet, ...meta }, created);
+  if ('problems' in resolved) return resolved;
+  return { sheet: { ...created, meta: metaView(resolved.raw), metaRaw: resolved.raw } };
+}
+
+/** 名字边界：ASCII 字母数字下划线或汉字算"同一个词"，其余字符可以当分隔。 */
+function isWordChar(character: string): boolean {
+  return /[A-Za-z0-9_\u4e00-\u9fff]/u.test(character);
+}
+
+function mentionsName(text: string, name: string): boolean {
+  if (name.length === 0) return false;
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf(name, from);
+    if (at === -1) return false;
+    const before = at === 0 ? '' : (text[at - 1] as string);
+    const after = text.slice(at + name.length, at + name.length + 1);
+    if (!isWordChar(before) && !isWordChar(after)) return true;
+    from = at + 1;
+  }
+}
+
+/** 全工作簿里"可能提到了这个名字"的公式条数（不区分方向：引用的与自引用的都算）。 */
+function formulasMentioning(sheets: Iterable<SheetSnapshot>, name: string): number {
+  let count = 0;
+  for (const sheet of sheets) {
+    for (const formula of sheet.formulas) {
+      if (mentionsName(formula.source, name)) count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * 结构事务落到快照上。改名连带 `meta.name`：**不留"目录叫 A、显示叫 B"的双真相**。
+ *
+ * `origin` 记住"当前目录名 → 磁盘上的目录名"：保存时才知道要改哪个目录、以及要读哪份字节。
+ */
+function applyStructural(
+  op: SheetCreateOp | SheetRenameOp | SheetDeleteOp,
+  sheets: ReadonlyMap<string, SheetSnapshot>,
+  origin: ReadonlyMap<string, string>,
+): {
+  sheets: Map<string, SheetSnapshot>;
+  origin: Map<string, string>;
+  warnings: string[];
+} {
+  const next = new Map(sheets);
+  const nextOrigin = new Map(origin);
+  const warnings: string[] = [];
+
+  if (op.op === 'sheet.create') {
+    const resolved = resolveSheetCreate(op);
+    if ('sheet' in resolved) next.set(op.sheet, resolved.sheet);
+    return { sheets: next, origin: nextOrigin, warnings };
+  }
+
+  if (op.op === 'sheet.delete') {
+    next.delete(op.sheet);
+    nextOrigin.delete(op.sheet);
+    return { sheets: next, origin: nextOrigin, warnings };
+  }
+
+  const sheet = next.get(op.sheet);
+  if (sheet === undefined) return { sheets: next, origin: nextOrigin, warnings };
+  const diskDir = nextOrigin.get(op.sheet) ?? op.sheet;
+  const hasName = sheet.metaRaw !== null && Object.hasOwn(sheet.metaRaw, 'name');
+  const metaRaw =
+    sheet.metaRaw === null || !hasName ? sheet.metaRaw : { ...sheet.metaRaw, name: op.to };
+
+  next.delete(op.sheet);
+  next.set(op.to, {
+    ...sheet,
+    dir: op.to,
+    metaRaw,
+    meta: metaRaw === null ? sheet.meta : metaView(metaRaw),
+  });
+  nextOrigin.delete(op.sheet);
+  if (diskDir === op.to) nextOrigin.delete(op.to);
+  else nextOrigin.set(op.to, diskDir);
+
+  // 跨表公式引用不自动改（spec 05 的改名护栏）：只报数量，让上层提示。
+  const count = formulasMentioning(next.values(), op.sheet);
+  if (count > 0) {
+    warnings.push(`有 ${count} 个公式可能引用了旧名「${op.sheet}」；公式不会自动改，请检查。`);
+  }
+  return { sheets: next, origin: nextOrigin, warnings };
 }
 
 function sizeProblem(op: CellsSetOp | CellsClearOp): TransactionProblem | null {
@@ -739,6 +949,11 @@ function notice(file: string, message: string, level: IssueLevel): CheckIssue {
   return { level, code: 'save/notice', file, message };
 }
 
+/** 应用层结构诊断（`save/dir-taken` / `save/path-outside`）：error 就是"这一单保存不动盘"。 */
+function structureIssue(file: string, message: string, code: string): CheckIssue {
+  return { level: 'error', code, file, message };
+}
+
 /** 把行号（0 起算）合成 1 起算的连续区间：`items:2`、`items:5-6`。 */
 function absorbedRanges(sheetDir: string, rows: readonly number[]): string[] {
   if (rows.length === 0) return [];
@@ -771,72 +986,220 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
   const baselineFiles = new Map(baseline.files);
   const baselineSheets = new Map(baseline.sheets);
   let sheets = new Map(baseline.sheets);
+  /** 当前目录名 → 磁盘上的目录名。只对改过名、且磁盘上存在的那份有意义（保存时用它读写对路）。 */
+  const originOf = new Map<string, string>();
   let revision = 0;
 
-  const dirtyUnits = (): string[] => dirtyUnitsOf(sheets, baselineSheets);
+  const dirtyUnits = (): string[] =>
+    dirtyUnitsOf(
+      sheets,
+      (sheetDir) => baselineSheets.get(originOf.get(sheetDir) ?? sheetDir),
+      baselineSheets,
+    );
 
+  /**
+   * 事务：逐条校验、逐条在草稿上试算，全部通过才落到快照上（原子）。
+   *
+   * 试算过的草稿也能被后面的 op 看见：同一笔里"先新建再填格"才是可行的。
+   */
   const apply = (transaction: Transaction): ApplyResult => {
     const problems: TransactionProblem[] = [];
-    for (const op of transaction.ops) problems.push(...validateOp(op, sheets));
+    const warnings: string[] = [];
+    const onDisk = new Set(baselineSheets.keys());
+    let scratch = new Map(sheets);
+    let scratchOrigin = new Map(originOf);
+
+    for (const op of transaction.ops) {
+      const found = validateOp(op, scratch, onDisk);
+      problems.push(...found);
+      if (found.length > 0) continue;
+
+      if (op.op === 'sheet.create' || op.op === 'sheet.rename' || op.op === 'sheet.delete') {
+        const step = applyStructural(op, scratch, scratchOrigin);
+        scratch = step.sheets;
+        scratchOrigin = step.origin;
+        warnings.push(...step.warnings);
+        continue;
+      }
+
+      const sheet = scratch.get(op.sheet);
+      if (sheet === undefined) continue;
+      scratch.set(op.sheet, applyOne(sheet, op));
+    }
+
+    // 全部 op 通过才改快照：任何一条不过就整笔拒绝。
     if (problems.length > 0) return { ok: false, problems };
 
-    // 全部 op 通过才改快照：任何一条不过就整笔拒绝，快照一个字节不改。
-    const next = new Map(sheets);
-    for (const op of transaction.ops) {
-      const sheet = next.get(op.sheet);
-      if (sheet === undefined) continue;
-      next.set(op.sheet, applyOne(sheet, op));
-    }
-    sheets = next;
+    sheets = scratch;
+    originOf.clear();
+    for (const [dir, diskDir] of scratchOrigin) originOf.set(dir, diskDir);
     revision += 1;
-    return { ok: true, revision };
+    return { ok: true, revision, warnings };
   };
 
   const revert = (): void => {
     sheets = new Map(baselineSheets);
+    originOf.clear();
     revision += 1;
   };
 
+  /** 保存前的结构动作：把"快照里有 / 没有"翻译成一个按固定顺序排好的步骤表。 */
   const buildSavePlan = async (): Promise<SavePlan> => {
     const writes: FileWrite[] = [];
+    const steps: SaveStep[] = [];
     const proposed = new Map<string, string | null>();
     const issues: CheckIssue[] = [];
 
+    const { removed, renamedTo } = await planStructure(steps, issues);
+
     for (const sheet of sheets.values()) {
-      const baseSheet = baselineSheets.get(sheet.dir);
+      const diskDir = renamedTo.get(sheet.dir) ?? sheet.dir;
+      const baseSheet = baselineSheets.get(diskDir);
       const dirty = dirtyOfSheet(sheet, baseSheet);
 
-      await planData(sheet, dirty, writes, proposed, issues);
-      await planStyle(sheet, baseSheet, dirty, writes, proposed, issues);
-      await planFormula(sheet, dirty, writes, proposed, issues);
-      await planMeta(sheet, baseSheet, dirty, writes, proposed, issues);
+      await planData(sheet, diskDir, dirty, writes, proposed, issues);
+      await planStyle(sheet, diskDir, baseSheet, dirty, writes, proposed, issues);
+      await planFormula(sheet, diskDir, dirty, writes, proposed, issues);
+      await planMeta(sheet, diskDir, baseSheet, dirty, writes, proposed, issues);
     }
 
-    if (writes.length === 0) {
-      // 没有要写的文件：不跑 check、不碰磁盘（保存一份不产生 diff 的文档不该有副作用）。
-      return { revision, writes: [], issues: [], blocked: false };
+    for (const write of writes) steps.push({ kind: 'write', write });
+
+    // 结构动作的路径必须在 workbook 内（`save/path-outside`）。动作是我们自己拼的，
+    // 这道守卫是为了"下一单的拼路径错误"当场显形，而不是靠人读代码。
+    const outside = steps.flatMap((step) =>
+      step.kind === 'structure'
+        ? actionPaths(step.action).filter((path) => !pathInsideWorkbook(path))
+        : [],
+    );
+    for (const path of outside) {
+      issues.push(
+        structureIssue(path, `结构动作的路径跑到 workbook 之外：${path}`, 'save/path-outside'),
+      );
     }
 
-    // check 闸门：跑在**拟写出的字节**上（改动的文件用目标文本，其余用磁盘现状）。
-    const report = await checkWorkbook(withFiles(storage, dir, proposed), dir);
-    issues.push(...report.issues);
+    if (steps.length === 0) {
+      // 没有要写的文件、也没有结构动作：不跑 check、不碰磁盘（保存一份不产生 diff 的文档不该有副作用）。
+      // 但结构动作被拒（`save/dir-taken` 之类）不是"没事"：把 issues 带出去，别静默成功。
+      const stopped = issues.some((issue) => issue.level === 'error');
+      return { revision, writes: [], steps: [], issues: stopped ? issues : [], blocked: stopped };
+    }
 
     const blocked = issues.some((issue) => issue.level === 'error');
-    return { revision, writes: blocked ? [] : writes, issues, blocked };
+    if (blocked) return { revision, writes: [], steps: [], issues, blocked };
+
+    // check 闸门：跑在**拟写出的字节与拟写出的目录结构**上。
+    // 结构也必须虚拟出来：否则闸门看到的是"旧目录还在、新目录不存在"，那是在验一份没人会写出的状态。
+    const structure: StructureOverlay = {
+      hidden: new Set([...removed, ...renamedTo.values()]),
+      moved: renamedTo,
+    };
+    const report = await checkWorkbook(withFiles(storage, dir, proposed, structure), dir);
+    issues.push(...report.issues);
+
+    const stopped = issues.some((issue) => issue.level === 'error');
+    return {
+      revision,
+      writes: stopped ? [] : writes,
+      steps: stopped ? [] : steps,
+      issues,
+      blocked: stopped,
+    };
   };
 
-  /** `data.tsv`：行内容替换，行终符继承。 */
+  /**
+   * 结构步骤。顺序**定死**：`.trash/` 目录 → 删除 → 新建 → 改名。
+   *
+   * - 删除排在新建前：删掉的名字要腾出来给新建；
+   * - 改名排在最后：它可以接管"本单删掉的名字"，但绝不能接管"本单还没搬走的名字"。
+   */
+  const planStructure = async (
+    steps: SaveStep[],
+    issues: CheckIssue[],
+  ): Promise<{ removed: string[]; renamedTo: Map<string, string> }> => {
+    const renamedTo = new Map<string, string>();
+    for (const name of sheets.keys()) {
+      const diskDir = originOf.get(name);
+      if (diskDir === undefined || diskDir === name) continue;
+      if (!baselineSheets.has(diskDir)) continue; // 还没上过盘的新 sheet：只改内存里的名字
+      renamedTo.set(name, diskDir);
+    }
+
+    // 改名不是"删掉 + 新建"：旧目录已经被 `renameDir` 接管，不能再先扔进 `.trash/`。
+    const movedFrom = new Set(renamedTo.values());
+    const removed = [...baselineSheets.keys()]
+      .filter((name) => !sheets.has(name) && !movedFrom.has(name))
+      .sort();
+
+    const taken = new Set<string>();
+    if (removed.length > 0) {
+      steps.push({
+        kind: 'structure',
+        action: { kind: 'createDir', sheet: TRASH_DIR, path: TRASH_DIR },
+      });
+      for (const name of removed) {
+        const to = await freeTrashPath(storage, dir, name, { taken });
+        taken.add(to);
+        steps.push({
+          kind: 'structure',
+          action: { kind: 'trashDir', sheet: name, from: name, to },
+        });
+      }
+    }
+
+    const created = [...sheets.keys()]
+      .filter((name) => !baselineSheets.has(name) && !renamedTo.has(name))
+      .sort();
+    for (const name of created) {
+      if (await occupiedBySheet(storage, joinPath(dir, name))) {
+        issues.push(
+          structureIssue(
+            name,
+            `目录名已被占用：${name}（磁盘上已经有一个 sheet，不覆盖）。`,
+            'save/dir-taken',
+          ),
+        );
+        continue;
+      }
+      steps.push({ kind: 'structure', action: { kind: 'createDir', sheet: name, path: name } });
+    }
+
+    for (const name of [...renamedTo.keys()].sort(compareCodeUnits)) {
+      const diskDir = renamedTo.get(name) as string;
+      if (await occupiedBySheet(storage, joinPath(dir, name))) {
+        issues.push(
+          structureIssue(
+            name,
+            `改名目标已被占用：${name}（磁盘上已经有一个 sheet，不覆盖）。`,
+            'save/dir-taken',
+          ),
+        );
+        continue;
+      }
+      steps.push({
+        kind: 'structure',
+        action: { kind: 'renameDir', sheet: name, from: diskDir, to: name },
+      });
+    }
+
+    return { removed, renamedTo };
+  };
+
+  /** `data.tsv`：行内容替换，行终符继承。`diskDir` 是它现在在磁盘上的目录（改名时是旧名）。 */
   const planData = async (
     sheet: SheetSnapshot,
+    diskDir: string,
     dirty: SheetDirty,
     writes: FileWrite[],
     proposed: Map<string, string | null>,
     issues: CheckIssue[],
   ): Promise<void> => {
-    if (dirty.rows.size === 0) return;
+    // 还没上过盘的新 sheet：即使 0 行也要写出**空文件**（= 0 行，spec 02 §3）。
+    if (dirty.rows.size === 0 && baselineSheets.has(diskDir)) return;
     const file = `${sheet.dir}/${DATA_FILE}`;
-    const disk = await readFileBytes(storage, joinPath(dir, ...file.split('/')));
-    const decoded = disk === null ? null : decodeDiskFile(disk, baselineFiles.get(file));
+    const diskFile = `${diskDir}/${DATA_FILE}`;
+    const disk = await readFileBytes(storage, joinPath(dir, ...diskFile.split('/')));
+    const decoded = disk === null ? null : decodeDiskFile(disk, baselineFiles.get(diskFile));
     if (decoded === null) {
       // 文件在磁盘上没了：新建（整份按规范形态写出）。
       const text = serializeTsv(sheet.data);
@@ -870,6 +1233,7 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
   /** `style.css`：只换被改那条规则的 decl 区间，新规则追加在文末。 */
   const planStyle = async (
     sheet: SheetSnapshot,
+    diskDir: string,
     baseSheet: SheetSnapshot | undefined,
     dirty: SheetDirty,
     writes: FileWrite[],
@@ -878,9 +1242,10 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
   ): Promise<void> => {
     if (dirty.selectors.size === 0) return;
     const file = `${sheet.dir}/${STYLE_FILE}`;
+    const diskFile = `${diskDir}/${STYLE_FILE}`;
     const selectors = [...dirty.selectors];
-    const disk = await readFileBytes(storage, joinPath(dir, ...file.split('/')));
-    const decoded = disk === null ? null : decodeDiskFile(disk, baselineFiles.get(file));
+    const disk = await readFileBytes(storage, joinPath(dir, ...diskFile.split('/')));
+    const decoded = disk === null ? null : decodeDiskFile(disk, baselineFiles.get(diskFile));
 
     const whole = (why: string): void => {
       const text = serializeStyleCss(sheet.rules);
@@ -935,6 +1300,7 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
   /** `formula.tsv`：按坐标序增 / 删 / 换行；一条不剩就删文件。 */
   const planFormula = async (
     sheet: SheetSnapshot,
+    diskDir: string,
     dirty: SheetDirty,
     writes: FileWrite[],
     proposed: Map<string, string | null>,
@@ -942,9 +1308,10 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
   ): Promise<void> => {
     if (dirty.coords.size === 0) return;
     const file = `${sheet.dir}/${FORMULA_FILE}`;
+    const diskFile = `${diskDir}/${FORMULA_FILE}`;
     const coords = [...dirty.coords];
-    const disk = await readFileBytes(storage, joinPath(dir, ...file.split('/')));
-    const decoded = disk === null ? null : decodeDiskFile(disk, baselineFiles.get(file));
+    const disk = await readFileBytes(storage, joinPath(dir, ...diskFile.split('/')));
+    const decoded = disk === null ? null : decodeDiskFile(disk, baselineFiles.get(diskFile));
 
     const wholeFormula = (why: string): void => {
       const text = serializeFormulaTsv(sheet.formulas);
@@ -1000,6 +1367,7 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
   /** `meta.toml`：整文件重写；未知键原样带回；内容没变就不写。 */
   const planMeta = async (
     sheet: SheetSnapshot,
+    diskDir: string,
     baseSheet: SheetSnapshot | undefined,
     dirty: SheetDirty,
     writes: FileWrite[],
@@ -1008,7 +1376,8 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
   ): Promise<void> => {
     if (dirty.keys.size === 0) return;
     const file = `${sheet.dir}/${META_FILE}`;
-    const diskText = await readDiskText(storage, dir, file);
+    const diskFile = `${diskDir}/${META_FILE}`;
+    const diskText = await readDiskText(storage, dir, diskFile);
     const diskRaw = diskText === null ? null : loadMeta(diskText).raw;
     const baselineRaw = baseSheet?.metaRaw ?? null;
     const merged = mergeMetaTable(diskRaw, sheet.metaRaw, [...dirty.keys], baselineRaw);
@@ -1133,6 +1502,7 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
 
   const save = async (): Promise<SaveResult> => {
     const written: string[] = [];
+    const applied: string[] = [];
     const absorbed: string[] = [];
 
     const plan = await buildSavePlan();
@@ -1141,6 +1511,7 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
         ok: false,
         blocked: true,
         written,
+        applied,
         conflict: null,
         failed: null,
         issues: plan.issues,
@@ -1148,10 +1519,6 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
       };
     }
 
-    const dirtyBySheet = new Map<string, SheetDirty>();
-    for (const sheet of sheets.values()) {
-      dirtyBySheet.set(sheet.dir, dirtyOfSheet(sheet, baselineSheets.get(sheet.dir)));
-    }
     const empty: SheetDirty = {
       rows: new Set(),
       selectors: new Set(),
@@ -1159,11 +1526,63 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
       keys: new Set(),
     };
 
-    for (const write of plan.writes) {
+    /** 每一步都现算：结构步骤会改 baseline，用过期的 dirty 集合去 adopt 会把别人的值写回旧值。 */
+    const dirtyOf = (sheetDir: string): SheetDirty => {
+      const sheet = sheets.get(sheetDir);
+      if (sheet === undefined) return empty;
+      return dirtyOfSheet(sheet, baselineSheets.get(originOf.get(sheetDir) ?? sheetDir));
+    };
+
+    const fail = (file: string, message: string, code?: string): SaveResult => ({
+      ok: false,
+      blocked: false,
+      written,
+      applied,
+      conflict: null,
+      failed: code === undefined ? { file, message } : { file, message, code },
+      issues: plan.issues,
+      absorbedExternal: absorbed,
+    });
+
+    for (const step of plan.steps) {
+      if (step.kind === 'structure') {
+        const action = step.action;
+        try {
+          if (action.kind === 'createDir') {
+            // 已存在不算错（上一单在 mkdir 之后失败，重试要能接着走）。
+            await storage.createDir(joinPath(dir, ...action.path.split('/')));
+          } else if (action.kind === 'trashDir') {
+            await storage.createDir(joinPath(dir, TRASH_DIR));
+            // 执行时再挑一次空位：计划与落盘之间可能又有人往 .trash/ 里放了东西。绝不覆盖。
+            const to = await freeTrashPath(storage, dir, action.sheet);
+            await storage.rename(joinPath(dir, action.from), joinPath(dir, ...to.split('/')));
+            dropBaselineSheet(action.sheet);
+            applied.push(`trash ${action.from} -> ${to}`);
+            continue;
+          } else {
+            if (await pathExists(storage, joinPath(dir, action.to))) {
+              throw new Error(`目标已存在：${action.to}`);
+            }
+            await storage.rename(joinPath(dir, action.from), joinPath(dir, action.to));
+            rekeyBaselineSheet(action.from, action.to);
+            // 盘上已经叫新名字了：这份 sheet 不再需要"当前名 → 磁盘名"的偏移。
+            originOf.delete(action.to);
+            for (const [name, diskDir] of [...originOf]) {
+              if (diskDir === action.from) originOf.delete(name);
+            }
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return fail(actionLabel(action), message, 'save/trash-failed');
+        }
+        applied.push(actionLabel(action));
+        continue;
+      }
+
+      const write = step.write;
       const path = joinPath(dir, ...write.file.split('/'));
       const slash = write.file.lastIndexOf('/');
       const sheetDir = slash === -1 ? '' : write.file.slice(0, slash);
-      const dirty = dirtyBySheet.get(sheetDir) ?? empty;
 
       if (write.kind === 'splice' || write.kind === 'delete') {
         // 写前重读：check 看不到的那一层（TOCTOU）靠这一条兜住。
@@ -1173,6 +1592,7 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
             ok: false,
             blocked: false,
             written,
+            applied,
             conflict: { file: write.file },
             failed: null,
             issues: plan.issues,
@@ -1190,24 +1610,17 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        return {
-          ok: false,
-          blocked: false,
-          written,
-          conflict: null,
-          failed: { file: write.file, message },
-          issues: plan.issues,
-          absorbedExternal: absorbed,
-        };
+        return fail(write.file, message);
       }
 
       written.push(write.file);
+      applied.push(write.file);
       if (write.kind === 'delete') {
         baselineFiles.delete(write.file);
         absorbed.push(...adoptDeleted(write.file));
       } else {
         const text = write.kind === 'splice' ? applySplices(write.base, write.splices) : write.text;
-        absorbed.push(...adopt(write.file, text, dirty));
+        absorbed.push(...adopt(write.file, text, dirtyOf(sheetDir)));
       }
     }
 
@@ -1215,11 +1628,38 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
       ok: true,
       blocked: false,
       written,
+      applied,
       conflict: null,
       failed: null,
       issues: plan.issues,
       absorbedExternal: absorbed,
     };
+  };
+
+  /**
+   * 目录真的移进 `.trash/` 之后：baseline 里这一份不存在了。
+   *
+   * 顺序是"先落盘、后前进 baseline"：反过来的话移动失败就会留下一份"baseline 说没了、盘上还在"
+   * 的幽灵目录（重试会因为 `save/dir-taken` 永远推不下去）。
+   */
+  const dropBaselineSheet = (sheetDir: string): void => {
+    baselineSheets.delete(sheetDir);
+    for (const file of MANAGED_FILES) baselineFiles.delete(`${sheetDir}/${file}`);
+  };
+
+  /** 目录改名成功之后：baseline 的键跟着搬（否则下一单会把整份当成"磁盘上没有"重建）。 */
+  const rekeyBaselineSheet = (from: string, to: string): void => {
+    const sheet = baselineSheets.get(from);
+    if (sheet !== undefined) {
+      baselineSheets.delete(from);
+      baselineSheets.set(to, { ...sheet, dir: to });
+    }
+    for (const file of MANAGED_FILES) {
+      const entry = baselineFiles.get(`${from}/${file}`);
+      if (entry === undefined) continue;
+      baselineFiles.delete(`${from}/${file}`);
+      baselineFiles.set(`${to}/${file}`, entry);
+    }
   };
 
   /** 删掉 `formula.tsv`：baseline 里条目清空；快照没被碰过，所以保持原样（有编辑就仍在 dirty）。 */
@@ -1253,6 +1693,9 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
       }
       case 'formula.set':
         return applyFormulaSet(sheet, op);
+      default:
+        // 结构事务不走这里：它们改的是"有哪些 sheet"，不是某个 sheet 的内容。
+        return sheet;
     }
   }
 
