@@ -131,6 +131,51 @@ export async function createFormulaFixtureWorkbook(name = 'formula-book') {
 }
 
 /**
+ * 公式编辑 e2e 的夹具：一张 3×3 的 `calc` 表，**留了空格子**给"敲公式"用。
+ *
+ * 这个仓库的界面还不能"加行"（extent 之外选不中），所以夹具必须自带空位：
+ * A1..C3，其中 C2 / C3 是空的。
+ *
+ * `formulas` 可以直接给（带缓存值），用来做"替换 / 删除已有公式"的用例。
+ */
+export async function createFormulaEditFixtureWorkbook(options = {}) {
+  const formulas = options.formulas ?? [];
+  const rows = options.rows ?? [
+    ['v', 'w', 'note'],
+    [100, 'keep', ''],
+    [50, 'other', ''],
+  ];
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-formula-edit-e2e-'));
+  const dir = path.join(root, options.name ?? 'edit-book');
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'calc',
+        rows: rows.map((values) => row(...values)),
+        ...(formulas.length > 0 ? { formulas } : {}),
+      },
+    ],
+  });
+
+  const dataPath = path.join(dir, 'calc', 'data.tsv');
+  const formulaPath = path.join(dir, 'calc', 'formula.tsv');
+  return {
+    dir,
+    dirName: options.name ?? 'edit-book',
+    async dataText() {
+      return readFile(dataPath, 'utf8');
+    },
+    async formulaText() {
+      return readFile(formulaPath, 'utf8').catch(() => null);
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
  * 算不出值的夹具：D2 的公式调一个不存在的函数，`data.tsv` 里的缓存值是 7。
  *
  * 口径是“宁可保留磁盘原值，也不静默写一个说不清的值”：打开后 D2 还是 7、不产生脏、

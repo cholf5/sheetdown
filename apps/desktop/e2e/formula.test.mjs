@@ -226,8 +226,9 @@ test('算不出值：保留磁盘原值、不产生脏、状态栏报一句人�
   await openWorkbook(app, page, fixture.dir);
   await waitSettled(page);
 
-  // 引擎算不出这个函数：格子仍是磁盘上的 7，`data.tsv` 一个字节没变
-  assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('B2')), 7);
+  // 引擎算不出这个函数：格子仍是磁盘上的 7（投影同步写回网格的一律是字面量文本，
+  // 所以这里是 `'7'`；快照里那一格仍是数字 7，`data.tsv` 一个字节没变）。
+  assert.equal(String(await page.evaluate(() => window.sheetdownProbe.cell('B2'))), '7');
   assert.equal(await fixture.dataText(), before);
   assert.equal(await page.getByTestId('dirty-badge').count(), 0, '没吸收任何值就不该变脏');
   assert.match(await page.getByTestId('status').innerText(), /B2/u);
@@ -235,7 +236,7 @@ test('算不出值：保留磁盘原值、不产生脏、状态栏报一句人�
 
   // 等一会儿：错误值不许被回流成一笔改动（引擎重算与收尾之后都不许碰盘）
   await page.waitForTimeout(1500);
-  assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('B2')), 7);
+  assert.equal(String(await page.evaluate(() => window.sheetdownProbe.cell('B2'))), '7');
   assert.equal(await page.getByTestId('dirty-badge').count(), 0, '错误值不能被吸收成脏单元');
   assert.equal(await fixture.dataText(), before);
   assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
