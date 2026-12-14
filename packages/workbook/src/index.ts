@@ -24,3 +24,4 @@ export {
   type Storage,
   type StorageEntry,
 } from './storage.js';
+export { sheetNameProblem, WriteWorkbookError, writeWorkbook } from './write.js';

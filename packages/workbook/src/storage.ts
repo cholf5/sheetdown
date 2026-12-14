@@ -1,5 +1,5 @@
 /**
- * 存储端口：workbook 层只认这三个操作，不 import Node 内置模块。
+ * 存储端口：workbook 层只认这几个操作，不 import Node 内置模块。
  *
  * 实现由调用方注入：桌面端接 fs / Electron，测试接内存实现。
  */
@@ -14,6 +14,12 @@ export interface Storage {
   /** 读文本；文件不存在返回 `null`，不抛异常。 */
   readText(path: string): Promise<string | null>;
   writeText(path: string, content: string): Promise<void>;
+  /** 递归创建目录；已存在不算错 */
+  createDir(path: string): Promise<void>;
+  /** 同一文件系统内的 rename：写 workbook 时用“临时目录 → 目标目录”一次性提交 */
+  rename(from: string, to: string): Promise<void>;
+  /** 递归删除；不存在不算错 */
+  removeDir(path: string): Promise<void>;
 }
 
 const TRAILING_SEPARATORS = /[\\/]+$/u;

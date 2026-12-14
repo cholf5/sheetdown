@@ -1,7 +1,7 @@
 /**
  * 基于 Node `fs` 的存储实现。这是适配器，格式层本身不依赖它。
  */
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Storage, StorageEntry } from './storage.js';
 
@@ -27,6 +27,18 @@ export function createFileSystemStorage(): Storage {
     async writeText(file: string, content: string): Promise<void> {
       await mkdir(path.dirname(file), { recursive: true });
       await writeFile(file, content, 'utf8');
+    },
+
+    async createDir(dir: string): Promise<void> {
+      await mkdir(dir, { recursive: true });
+    },
+
+    async rename(from: string, to: string): Promise<void> {
+      await rename(from, to);
+    },
+
+    async removeDir(dir: string): Promise<void> {
+      await rm(dir, { recursive: true, force: true });
     },
   };
 }

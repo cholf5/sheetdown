@@ -60,6 +60,11 @@ export type {
   WorkbookProject,
   WorkbookSheet,
 } from './workbook.js';
+export type {
+  WriteSheetInput,
+  WriteWorkbookInput,
+  WriteWorkbookResult,
+} from './write.js';
 export {
   type DiscardFeature,
   type DiscardItem,
