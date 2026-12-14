@@ -15,11 +15,13 @@ function key(
 }
 
 describe('命令注册表', () => {
-  it('五个外壳命令 + 十个样式命令，id 唯一；保存的快捷键是 CmdOrCtrl+S', () => {
+  it('七个外壳命令 + 十个样式命令，id 唯一；保存的快捷键是 CmdOrCtrl+S', () => {
     expect(COMMANDS.map((command) => command.id)).toEqual([
       COMMAND_ID.open,
       COMMAND_ID.reload,
       COMMAND_ID.save,
+      COMMAND_ID.importXlsx,
+      COMMAND_ID.exportXlsx,
       COMMAND_ID.selectSheet,
       COMMAND_ID.nextSheet,
       COMMAND_ID.styleBold,
@@ -51,6 +53,10 @@ describe('命令注册表', () => {
       commandById(COMMAND_ID.save).isEnabled({ ...ready, dirty: true, hasWorkbook: false }),
     ).toBe(false);
     expect(commandById(COMMAND_ID.selectSheet).isEnabled(idle)).toBe(false);
+    // 导入永远可用（它开新窗口，空状态也能用）；导出跟 workbook 走。
+    expect(commandById(COMMAND_ID.importXlsx).isEnabled(idle)).toBe(true);
+    expect(commandById(COMMAND_ID.exportXlsx).isEnabled(idle)).toBe(false);
+    expect(commandById(COMMAND_ID.exportXlsx).isEnabled(ready)).toBe(true);
     expect(commandById(COMMAND_ID.nextSheet).isEnabled({ ...ready, sheetCount: 1 })).toBe(false);
   });
 });

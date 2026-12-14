@@ -18,7 +18,7 @@ apps/ui/
 
 ## 三条硬边界
 
-1. **不碰 fs、不 import `node:*`**。所有文件操作走 `window.sheetdown`（preload 暴露的七个方法）。
+1. **不碰 fs、不 import `node:*`**。所有文件操作走 `window.sheetdown`（preload 暴露的九个方法）。
 2. **不解析格式**。不 import `@sheetdown/codec` 的任何 parse / serialize，不拼 `data.tsv`，
    不读 `style.css`。进来的只有快照类型（`@sheetdown/model` 的 `SheetSnapshot`）与主进程算好的
    层叠样式结果（`ResolvedSheetStyle`）。
@@ -88,7 +88,7 @@ Univer 自带的工具栏与样式快捷键（Ctrl/Cmd+B/I/U、Ctrl+Shift+X、�
 ## 命令注册表
 
 `id / title / shortcut / enabled` 只有一份，在 `apps/desktop/src/shared/commands.ts`
-（主进程建菜单也用它）。`run` 按端注册：主进程跑原生动作，渲染层跑状态切换。本轮五个命令：
+（主进程建菜单也用它）。`run` 按端注册：主进程跑原生动作，渲染层跑状态切换。本轮七个外壳命令（外加十个样式命令）：
 
 | id | 标题 | 快捷键 | 渲染层做什么 |
 | --- | --- | --- | --- |
@@ -97,6 +97,12 @@ Univer 自带的工具栏与样式快捷键（Ctrl/Cmd+B/I/U、Ctrl+Shift+X、�
 | `workbook.save` | 保存 | CmdOrCtrl+S | `window.sheetdown.save()` |
 | `sheet.select` | 切换 sheet | — | 接收 sheet 目录名，切当前表 |
 | `sheet.next` | 下一张 sheet | CmdOrCtrl+PageDown | 循环切下一张 |
+| `workbook.import` | 导入 xlsx… | — | `window.sheetdown.importXlsx()` → 弹"改目录名"→ `importConfirm` |
+| `workbook.export` | 导出 xlsx… | — | `window.sheetdown.exportXlsx()`，结论写进状态栏 |
+
+导入分两段：先只选（文件 + 父目录），再确认目录名。界面只在第二段出现一个提示框，
+不改名字就按"文件名去扩展名"直接导入；导入写进新目录并在**新窗口**打开，当前窗口的 workbook 不动。
+失败（目标非空 / 容量超限 / 非法 sheet 名）留在提示框里报 `code` + 一句人话，让用户改个名字重试。
 
 快捷键监听挂在 **window 的捕获阶段**并 `stopImmediatePropagation()`：网格引擎自己也有一批同名键位
 （`Ctrl+R` 在表格里是"向右填充"），落在冒泡阶段就已经被它先吃掉了。应用级命令优先。
@@ -111,6 +117,7 @@ Univer 侧只拆了两道闸：`workbook.setEditable(true)`，以及不渲染工
 
 未保存标记只有一个来源：`dirtyUnits().length`（随快照下发）。它同时决定大写意处的三件事——
 侧栏的 `未保存 N 处`、窗口标题的 `•`、以及"保存"命令是否可用。保存之后主进程推新快照，标记自动消失。
+导出**不另立一套判据**：有未保存改动时主进程先弹"保存并导出"，取消就一个文件都不生成。
 
 状态栏说人话：写了哪些文件、`absorbedExternal` 非空时"已吸收外部改动 N 处"、`save()` 的错误是一句
 人话加一个 code（冲突阶段不做三选 UI，只说"文件被外部修改，请重新打开或稍后处理"）。
@@ -120,6 +127,10 @@ Univer 侧只拆了两道闸：`workbook.setEditable(true)`，以及不渲染工
 `checkWorkbook` 的输出**原样**展示（级别 / code / 文件与位置 / 消息 / 统计），UI 不新增、
 不合并、不重新判断任何一条。它读的是**磁盘**，所以有未保存改动时它描述的是盘上那份——
 `dirty` 就是在提醒这件事。样式渲染与样式编辑已接入（样式编辑不可撤销），公式编辑下一轮。
+
+导入出来的窗口在同一块面板上方多一行**丢弃报告摘要**：`导入丢弃 N 条（合计 M 处）：合并单元格 1 处、样式 2 处`。
+不弹几十行明细：完整列表（sheet / 特性 / 首个位置 / 详情）点「查看详情」才展开。
+这份报告是**一次性**的（主进程取走即删），不会跟着目录长期留着。
 
 ## 编辑回路的粒度约定
 

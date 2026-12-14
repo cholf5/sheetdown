@@ -3,6 +3,8 @@ import { type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { COMMAND_ID, type CommandContext } from '../../desktop/src/shared/commands';
 import type {
   ApplyOutcome,
+  ImportRequest,
+  ImportSummary,
   OpenOutcome,
   SaveOutcome,
   WorkbookSnapshot,
@@ -11,6 +13,19 @@ import { CommandRegistry } from './commands';
 import { sheetTitle, toGrid } from './grid-projection';
 import { type StyleCommand, styleTransactionForCommand } from './grid-style';
 import { createGridAdapter, type GridAdapter } from './univer/adapter';
+
+/** 失败结论的人读形态：有 code 就把 code 摆前面，让人能搜。 */
+function codeText(code: string | null, message: string): string {
+  return code === null ? message : `${code}：${message}`;
+}
+
+/** 丢弃报告的一行摘要：条数 / 处数 / 每种特性各多少处。完整列表留给“查看详情”。 */
+function discardLine(report: ImportSummary): string {
+  const { total, features, items } = report.discards;
+  if (items.length === 0) return `已导入 ${report.sheets.length} 张表，没有丢弃任何东西。`;
+  const parts = features.map((entry) => `${entry.feature} ${entry.count} 处`);
+  return `导入丢弃 ${items.length} 条（合计 ${total} 处）：${parts.join('、')}`;
+}
 
 /** Univer 自带的样式快捷键：不在我们的命令表里也要吞掉，否则会改 Univer 模型而不产生事务。 */
 function isUniverStyleShortcut(event: KeyboardEvent): boolean {
@@ -31,6 +46,13 @@ export function App(): JSX.Element {
   const [activeSheet, setActiveSheet] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  /** 待确认的导入计划（已选好文件与父目录，就差一个目录名） */
+  const [importRequest, setImportRequest] = useState<ImportRequest | null>(null);
+  const [importName, setImportName] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
+  /** 这个窗口是不是导入出来的：是就多一份丢弃报告（完整列表默认收起） */
+  const [importReport, setImportReport] = useState<ImportSummary | null>(null);
+  const [showDiscards, setShowDiscards] = useState(false);
 
   // 命令的 `enabled` 与快捷键匹配要读"现在"的状态，所以状态同时留在 ref 里。
   const stateRef = useRef<{ snapshot: WorkbookSnapshot | null; activeSheet: string | null }>({
@@ -116,6 +138,52 @@ export function App(): JSX.Element {
     [applySnapshot],
   );
 
+  const beginImport = useCallback(async (): Promise<void> => {
+    const outcome = await window.sheetdown.importXlsx();
+    if (outcome.status === 'ok') {
+      setImportRequest(outcome.request);
+      setImportName(outcome.request.name);
+      setImportError(null);
+      return;
+    }
+    if (outcome.status === 'error') setStatus(codeText(outcome.code, outcome.message));
+  }, []);
+
+  const cancelImport = useCallback((): void => {
+    setImportRequest(null);
+    setImportError(null);
+  }, []);
+
+  /** 目录名由用户确认后才写盘；目标是新窗口，所以这里只报结果、不换当前快照。 */
+  const submitImport = useCallback(async (): Promise<void> => {
+    if (importRequest === null) return;
+    const outcome = await window.sheetdown.importConfirm({ ...importRequest, name: importName });
+    if (outcome.status === 'ok') {
+      setImportRequest(null);
+      setImportError(null);
+      setStatus(`已导入到 ${outcome.summary.dir}（在新窗口打开）`);
+      return;
+    }
+    // 目标非空 / 名字不合法：留在提示框里让用户改名字，不静默覆盖、不关窗。
+    setImportError(codeText(outcome.code, outcome.message));
+  }, [importRequest, importName]);
+
+  const runExport = useCallback(async (): Promise<void> => {
+    const outcome = await window.sheetdown.exportXlsx();
+    if (outcome.status === 'ok') {
+      setStatus(`已导出 ${outcome.sheets.length} 个 sheet 到 ${outcome.path}`);
+      return;
+    }
+    if (outcome.status === 'canceled') {
+      if (outcome.reason === 'dirty') setStatus('导出已取消：还没保存的改动没有落盘，不导出。');
+      else if (outcome.reason === 'target-exists') {
+        setStatus('导出已取消：目标文件已存在，没有覆盖。');
+      } else setStatus('导出已取消。');
+      return;
+    }
+    setStatus(codeText(outcome.code, outcome.message));
+  }, []);
+
   const runStyle = useCallback(
     async (command: StyleCommand, argument?: string): Promise<void> => {
       const current = stateRef.current;
@@ -157,6 +225,8 @@ export function App(): JSX.Element {
       if (outcome.snapshot !== null) applySnapshot(outcome.snapshot);
       setStatus(saveStatus(outcome));
     });
+    registry.register(COMMAND_ID.importXlsx, beginImport);
+    registry.register(COMMAND_ID.exportXlsx, runExport);
     registry.register(COMMAND_ID.selectSheet, (arg) => {
       if (arg !== undefined) setActiveSheet(arg);
     });
@@ -178,7 +248,7 @@ export function App(): JSX.Element {
     registry.register(COMMAND_ID.styleBg, (arg) => runStyle('bg', arg ?? ''));
     registry.register(COMMAND_ID.styleAlign, (arg) => runStyle('align', arg ?? ''));
     registry.register(COMMAND_ID.styleValign, (arg) => runStyle('valign', arg ?? ''));
-  }, [registry, reportOutcome, applySnapshot, saveStatus, runStyle]);
+  }, [registry, reportOutcome, applySnapshot, saveStatus, runStyle, beginImport, runExport]);
 
   // 挂载时拉一次 + 订阅推送：推送与拉取谁先到都不会把界面留空。
   useEffect(() => {
@@ -190,6 +260,17 @@ export function App(): JSX.Element {
     const unsubscribeNotice = window.sheetdown.onNotice((notice) => {
       if (alive) setStatus(notice.message);
     });
+    // 菜单发起的导入：主进程已经把文件和父目录选好了，这里只负责弹改名字那一步。
+    const unsubscribePlan = window.sheetdown.onImportPlan((request) => {
+      if (!alive) return;
+      setImportRequest(request);
+      setImportName(request.name);
+      setImportError(null);
+    });
+    // 这个窗口是导入出来的：取一次丢弃报告（取完主进程就删，不会跟着目录长期留着）。
+    void window.sheetdown.getImportReport().then((report) => {
+      if (alive && report !== null) setImportReport(report);
+    });
     void window.sheetdown.getSnapshot().then((next) => {
       if (alive) applySnapshot(next);
     });
@@ -197,6 +278,7 @@ export function App(): JSX.Element {
       alive = false;
       unsubscribe();
       unsubscribeNotice();
+      unsubscribePlan();
     };
   }, [applySnapshot]);
 
@@ -266,6 +348,27 @@ export function App(): JSX.Element {
           ) : (
             <div className="hint">已保存</div>
           )}
+          <div className="sidebar-actions">
+            <button
+              type="button"
+              className="ghost-btn"
+              data-testid="import-xlsx"
+              title="导入 xlsx（在新窗口打开，当前 workbook 不动）"
+              onClick={() => void registry.run(COMMAND_ID.importXlsx)}
+            >
+              导入 xlsx…
+            </button>
+            <button
+              type="button"
+              className="ghost-btn"
+              data-testid="export-xlsx"
+              title="导出 xlsx（先从当前快照导出，必要时先保存）"
+              disabled={snapshot === null}
+              onClick={() => void registry.run(COMMAND_ID.exportXlsx)}
+            >
+              导出 xlsx…
+            </button>
+          </div>
         </div>
         <nav className="sheets" data-testid="sheet-list" aria-label="sheets">
           {sheets.map((sheet) => (
@@ -474,6 +577,37 @@ export function App(): JSX.Element {
               {summary.errors} error · {summary.warnings} warn
             </span>
           </header>
+          {importReport !== null && (
+            <div className="discard" data-testid="discard-summary">
+              <span className="discard-line" data-testid="discard-line">
+                {discardLine(importReport)}
+              </span>
+              <button
+                type="button"
+                className="ghost-btn"
+                data-testid="discard-details"
+                onClick={() => setShowDiscards((shown) => !shown)}
+              >
+                {showDiscards ? '收起详情' : '查看详情'}
+              </button>
+            </div>
+          )}
+          {importReport !== null && showDiscards && (
+            <ul className="discard-items" data-testid="discard-items">
+              {importReport.discards.items.map((item) => (
+                <li
+                  key={`${item.sheet}|${item.feature}|${item.location}`}
+                  data-feature={item.feature}
+                >
+                  <span className="message">
+                    {item.sheet} · {item.feature}
+                  </span>
+                  <span className="where">{item.location}</span>
+                  <span>{item.detail}</span>
+                </li>
+              ))}
+            </ul>
+          )}
           <ul>
             {issues.map((issue) => (
               <li
@@ -495,6 +629,49 @@ export function App(): JSX.Element {
           </ul>
         </section>
       </main>
+
+      {importRequest !== null && (
+        <div
+          className="modal"
+          data-testid="import-prompt"
+          role="dialog"
+          aria-modal="true"
+          aria-label="导入 xlsx"
+        >
+          <div className="modal-card">
+            <h2>导入 xlsx</h2>
+            <p className="modal-source" data-testid="import-source">
+              {importRequest.sourceFile}
+            </p>
+            <label className="modal-field">
+              <span>新目录名</span>
+              <input
+                data-testid="import-name"
+                aria-label="新目录名"
+                value={importName}
+                onChange={(event) => setImportName(event.target.value)}
+              />
+            </label>
+            <p className="hint">
+              写入 {importRequest.parentDir} / {importName === '' ? '…' : importName}
+              ，在新窗口打开（当前窗口不动）。 目标已存在且非空会拒写，不会覆盖。
+            </p>
+            {importError !== null && (
+              <p className="modal-error" data-testid="import-error" role="alert">
+                {importError}
+              </p>
+            )}
+            <div className="modal-actions">
+              <button type="button" data-testid="import-cancel" onClick={cancelImport}>
+                取消
+              </button>
+              <button type="button" data-testid="import-submit" onClick={() => void submitImport()}>
+                导入
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
