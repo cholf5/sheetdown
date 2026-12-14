@@ -44,6 +44,7 @@ export type {
   MetaUnit,
   ReconcileInput,
   ReconcileResult,
+  RowsAppendOp,
   RowUnit,
   SavePlan,
   SaveResult,

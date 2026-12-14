@@ -123,7 +123,16 @@ export interface ParsedStyle {
   readonly issues: readonly DataIssue[];
 }
 
-/** 表的数据范围，检查层用来判 selector 是否越界。 */
+/**
+ * 表的数据范围，检查层用来判 selector 是否越界。
+ *
+ * 两个轴在文件里的地位**不对称**，这决定了"末尾加行 / 加列"只能是两种东西：
+ * - **行**：一条物理行 = 一行数据，空行就是它的行终符（spec 02 §3）。加一行空行真的换了字节，
+ *   能保存、能重新读回来，所以是一次数据改动。
+ * - **列**：列数 = 全文件最大列数，而行末空单元格写出时一律省略（spec 02 §8.1）。
+ *   所以"某列存在但全空"在 `data.tsv` 里**无法表达**：谁也没有内容，也就没有那一格。
+ *   列只随内容出现，因此加列只可能先在界面上腾出位置，等真的写进内容才落到文件。
+ */
 export interface SheetExtent {
   readonly rows: number;
   readonly cols: number;

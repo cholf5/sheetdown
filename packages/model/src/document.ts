@@ -29,6 +29,7 @@ import type { Decl, SheetExtent, StyleKey, StyleRule } from './style.js';
 export type DocumentOp =
   | CellsSetOp
   | CellsClearOp
+  | RowsAppendOp
   | StyleSetOp
   | StyleClearOp
   | MetaSetOp
@@ -55,6 +56,20 @@ export interface CellsClearOp {
   readonly rows?: number;
   /** 清零的列数，缺省 1 */
   readonly cols?: number;
+}
+
+/**
+ * 在末尾追加 `count` 个**空行**（记录新数据的第一格落点）。
+ *
+ * 只做末尾扩展，不做中间插入、不删行：那要连带搬动样式选择器与公式坐标。
+ * 空行是**能被文件表达**的（spec 02 §3：一条物理行 = 一行数据，`a\n\n\n` 是 3 行），
+ * 所以这是一笔真正的数据改动、会进 dirty、会落盘——空列则相反，见 `SheetSnapshot.extent` 的注释。
+ */
+export interface RowsAppendOp {
+  readonly op: 'rows.append';
+  readonly sheet: string;
+  /** 追加的空行数，≥ 1 */
+  readonly count: number;
 }
 
 /**
@@ -228,7 +243,14 @@ export type SheetUnit = {
   readonly dir: string;
 };
 
-export type DocumentUnit = CellUnit | StyleUnit | FormulaUnit | MetaUnit | SheetUnit;
+/**
+ * 行本身的存在 / 不存在也是一个 dirty 单元。
+ *
+ * 末尾的空行在 `data.tsv` 里就是它的行终符，所以"加了一行空行"是**真的换了字节**；
+ * 但它的每一格都是空的，没有任何 `cell:` 单元可报。不单列这个单元，加行之后 dirty 会是 0，
+ * 保存按钮就会灰着——一个点了没反应的按钮。
+ */
+export type DocumentUnit = CellUnit | RowUnit | StyleUnit | FormulaUnit | MetaUnit | SheetUnit;
 
 /* ------------------------------------------------------------------ 外部改动 */
 
@@ -294,9 +316,15 @@ interface ChangeBase {
 export interface RowChange extends ChangeBase {
   readonly kind: 'row';
   readonly unit: RowUnit;
-  readonly base: readonly Cell[];
-  readonly ours: readonly Cell[];
-  readonly theirs: readonly Cell[];
+  /**
+   * 行末空单元格已裁掉；`undefined` = **这一边没有这一行**。
+   *
+   * "没有这一行"与"有一个全空的行"不是一回事：前者在文件里没有字节，后者有一个行终符。
+   * 所以末尾加 / 删空行是语义改动，必须能被判出来（否则外部删掉末行会静默写坏）。
+   */
+  readonly base: readonly Cell[] | undefined;
+  readonly ours: readonly Cell[] | undefined;
+  readonly theirs: readonly Cell[] | undefined;
 }
 
 export interface RuleChange extends ChangeBase {

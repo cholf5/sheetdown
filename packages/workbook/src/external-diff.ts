@@ -96,9 +96,15 @@ export function compareUnits(a: ExternalUnit, b: ExternalUnit): number {
 
 /* ------------------------------------------------------------------ 三份快照的取值 */
 
-/** 一行的语义值：行末空单元格裁掉（行末空格不是语义，spec 02 §8.1）。 */
-export function rowOf(sheet: SheetSnapshot | undefined, row: number): readonly Cell[] {
-  return trimRow(sheet?.data[row]);
+/**
+ * 一行的语义值：行末空单元格裁掉（行末空格不是语义，spec 02 §8.1）。
+ *
+ * `undefined` = **这一边没有这一行**，与"有一个全空的行"不同（后者在文件里有一个行终符）。
+ * 末尾加 / 删空行因此能被判出来，而不是两边的空行看起来一样。
+ */
+export function rowOf(sheet: SheetSnapshot | undefined, row: number): readonly Cell[] | undefined {
+  const line = sheet?.data[row];
+  return line === undefined ? undefined : trimRow(line);
 }
 
 /** 某个选择器最后一条规则的 decl 原文；没有这条规则就是 `''`。 */
@@ -150,9 +156,9 @@ function verdictOf(oursChanged: boolean, theirsChanged: boolean, sameResult: boo
 }
 
 function rowVerdict(
-  base: readonly Cell[],
-  ours: readonly Cell[],
-  theirs: readonly Cell[],
+  base: readonly Cell[] | undefined,
+  ours: readonly Cell[] | undefined,
+  theirs: readonly Cell[] | undefined,
 ): Verdict {
   return verdictOf(!rowsEqual(ours, base), !rowsEqual(theirs, base), rowsEqual(ours, theirs));
 }
@@ -187,9 +193,9 @@ function frame(category: 'untouched' | 'conflicting'): {
 export function rowChange(
   sheet: string,
   row: number,
-  base: readonly Cell[],
-  ours: readonly Cell[],
-  theirs: readonly Cell[],
+  base: readonly Cell[] | undefined,
+  ours: readonly Cell[] | undefined,
+  theirs: readonly Cell[] | undefined,
 ): ExternalChange | null {
   const verdict = rowVerdict(base, ours, theirs);
   if (verdict === 'none') return null;

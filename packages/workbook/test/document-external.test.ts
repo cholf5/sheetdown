@@ -581,3 +581,60 @@ describe('两种粗暴出口', () => {
     expect(document.phase).toBe('ready');
   });
 });
+
+/**
+ * 末尾空行也是语义：`a\n` 是 1 行、`a\n\n` 是 2 行（spec 02 §3）。
+ *
+ * 这一组守的是"加行"这个功能带来的那一层：行**存在与否**必须参与三方比较。
+ * 不参与的话，外部删掉一个末尾空行时我们看不见，保存就会拿着一个已经不存在的行号去 patch，
+ * 最后以 `DocumentSelfCheckError`（内部不变式被破坏）收场——那是把"没看见外部改动"报成"代码坏了"。
+ */
+describe('末尾空行的存在与否参与三方比较', () => {
+  it('对方在末尾加了一个空行：吸收它，不是冲突，保存也不把它抹掉', async () => {
+    const dir = await makeWorkbook({ 'index.sd': INDEX, 'items/data.tsv': DATA });
+    const document = await openDocument(storage, dir);
+    document.apply({
+      ops: [{ op: 'cells.set', sheet: 'items', row: 1, col: 1, rows: [[textCell('orc')]] }],
+    });
+    await writeFile(fileOf(dir, 'items/data.tsv'), `${DATA}\n`, 'utf8');
+
+    const saved = await document.save();
+    expect(saved.ok).toBe(true);
+    expect(saved.absorbedExternal).toEqual(['items:3']);
+    expect(await textOf(dir, 'items/data.tsv')).toBe('id\tname\n1\torc\n\n');
+    expect(document.snapshot().sheets.get('items')?.extent.rows).toBe(3);
+    expect(document.dirtyUnits()).toEqual([]);
+  });
+
+  it('对方删掉了末尾的空行：跟着消失，不把这一行又写回去', async () => {
+    const dir = await makeWorkbook({ 'index.sd': INDEX, 'items/data.tsv': `${DATA}\n` });
+    const document = await openDocument(storage, dir);
+    document.apply({
+      ops: [{ op: 'cells.set', sheet: 'items', row: 1, col: 1, rows: [[textCell('orc')]] }],
+    });
+    await writeFile(fileOf(dir, 'items/data.tsv'), DATA, 'utf8');
+
+    const saved = await document.save();
+    expect(saved.ok).toBe(true);
+    expect(saved.absorbedExternal).toEqual(['items:3']);
+    expect(await textOf(dir, 'items/data.tsv')).toBe('id\tname\n1\torc\n');
+    expect(document.snapshot().sheets.get('items')?.extent.rows).toBe(2);
+    expect(document.dirtyUnits()).toEqual([]);
+  });
+
+  it('双方都动了同一行"存在与否"：是冲突，三元里缺的那一边是 undefined', () => {
+    const base = new Map([['items', snapFrom('items', DATA)]]);
+    const ours = new Map([['items', snapFrom('items', `${DATA}\n`)]]);
+    const theirs = new Map([['items', snapFrom('items', 'id\tname\n1\tgoblin\n2\torc\n')]]);
+
+    const report = reconcile({ base, ours, theirs }, { 'row:items:2': 'theirs' });
+    expect(report.conflicts).toHaveLength(1);
+    const change = report.conflicts[0];
+    expect(change?.kind).toBe('row');
+    if (change?.kind !== 'row') throw new Error('应该是行冲突');
+    expect(change.base).toBeUndefined();
+    expect(change.ours).toEqual([]);
+    expect(rowText(change.theirs)).toEqual(['2', 'orc']);
+    expect(rowText(report.merged.get('items')?.data[2])).toEqual(['2', 'orc']);
+  });
+});

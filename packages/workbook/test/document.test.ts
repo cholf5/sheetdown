@@ -125,7 +125,8 @@ describe('保存的字节纪律：只改该改的字节', () => {
     document.apply({
       ops: [{ op: 'cells.set', sheet: 'items', row: 4, col: 0, rows: [[textCell('x')]] }],
     });
-    expect(document.dirtyUnits()).toEqual(['cell:items:4:0']);
+    // 第 4 行是补出来的空行：它是一行**数据**（文件里有一个行终符），所以它自己也脏。
+    expect(document.dirtyUnits()).toEqual(['row:items:3', 'cell:items:4:0']);
     expect((await document.save()).ok).toBe(true);
     expect(await textOf(dir, 'items/data.tsv')).toBe('id\tname\n1\ta\n2\tb\n\nx\n');
   });

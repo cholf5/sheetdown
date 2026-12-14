@@ -66,6 +66,7 @@ import type {
   MetaSetOp,
   MetaTable,
   OpenedWorkbook,
+  RowsAppendOp,
   SavePlan,
   SaveResult,
   SaveStep,
@@ -386,9 +387,16 @@ function dirtyUnitsOf(
       const target = trimRow(sheet.data[row]);
       const source = trimRow(base?.data[row]);
       const width = Math.max(target.length, source.length);
+      let anyCell = false;
       for (let col = 0; col < width; col += 1) {
-        if (!cellsEqual(target[col], source[col])) units.push(`cell:${sheetDir}:${row}:${col}`);
+        if (!cellsEqual(target[col], source[col])) {
+          units.push(`cell:${sheetDir}:${row}:${col}`);
+          anyCell = true;
+        }
       }
+      // **行本身**（存在 / 不存在）也是语义：一行空行只能靠行数表达（spec 02 §3）。
+      // 不单列这个单元，"末尾加 3 行空行"就是 0 个 dirty 单元：保存按钮灰着，点了也没反应。
+      if (!anyCell) units.push(`row:${sheetDir}:${row}`);
     }
     for (const selector of dirty.selectors) units.push(`style:${sheetDir}:${selector}`);
     for (const coord of dirty.coords) units.push(`formula:${sheetDir}:${coordName(coord)}`);
@@ -734,6 +742,9 @@ function validateOp(
       }
       return [];
     }
+    case 'rows.append': {
+      return validateRowsAppend(op, sheet);
+    }
     default: {
       const size = sizeProblem(op);
       if (size !== null) return [size];
@@ -904,6 +915,26 @@ function applyStructural(
   return { sheets: next, warnings };
 }
 
+function validateRowsAppend(op: RowsAppendOp, sheet: SheetSnapshot): TransactionProblem[] {
+  if (!Number.isInteger(op.count) || op.count < 1) {
+    return [
+      problem('transaction/bad-op', 'rows.append 的 count 必须是 ≥ 1 的整数。', {
+        sheet: sheet.dir,
+        row: sheet.extent.rows,
+      }),
+    ];
+  }
+  if (sheet.extent.rows + op.count > MAX_ROWS) {
+    return [
+      problem('transaction/out-of-range', '追加的行数超出 Excel 上限。', {
+        sheet: sheet.dir,
+        row: sheet.extent.rows,
+      }),
+    ];
+  }
+  return [];
+}
+
 function sizeProblem(op: CellsSetOp | CellsClearOp): TransactionProblem | null {
   if (!Number.isInteger(op.row) || !Number.isInteger(op.col) || op.row < 0 || op.col < 0) {
     return problem('transaction/out-of-range', 'row / col 必须是 ≥ 0 的整数（从 0 起算）。', {
@@ -1029,6 +1060,21 @@ function applyClear(sheet: SheetSnapshot, op: CellsClearOp): SheetSnapshot {
   });
 
   return { ...withData(sheet, next), formulas };
+}
+
+/**
+ * 末尾追加空行。**真的改数据**：一个空行在文件里就是一个行终符（spec 02 §3），
+ * dirty 由"行存在与否"比出来（`rowsEqual` / `dirtyRows`），所以它会被保存、也会被重新读回来。
+ *
+ * 新行按现有宽度补空（`normalizeSheets` 会把所有行补齐到全表最大列数）；
+ * 宽度为 0 的空表照样能加行：那是 `0 行 × 0 列 → N 行 × 0 列`，`sd check` 继续报
+ * `style/empty-sheet`（0 列就是没列，不是错误）。
+ */
+function applyRowsAppend(sheet: SheetSnapshot, op: RowsAppendOp): SheetSnapshot {
+  const width = widthOf(sheet.data);
+  const extra: Cell[][] = [];
+  for (let index = 0; index < op.count; index += 1) extra.push(padRow([], width));
+  return withData(sheet, [...sheet.data, ...extra]);
 }
 
 function applyFormulaSet(sheet: SheetSnapshot, op: FormulaSetOp): SheetSnapshot {
@@ -1543,9 +1589,12 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
       const count = Math.max(current.data.length, written.length);
       for (let row = 0; row < count; row += 1) {
         const ours = dirty.rows.has(row);
-        rows.push((ours ? current.data[row] : written[row])?.slice() ?? []);
-        // 我们没碰、但磁盘上这一行已经不是快照里的值：这就是吸收进来的外部改动。
+        const source = ours ? current.data[row] : written[row];
+        // 磁盘上这行已经没了、我们也没碰：跟着消失。不补一个空行出来，
+        // 否则快照会永远比 baseline 多几行 → 永远 dirty，下次保存又把它写回去。
         if (!ours && !rowsEqual(current.data[row], written[row])) absorbed.push(row);
+        if (source === undefined) continue;
+        rows.push(source.slice());
       }
       sheets.set(sheetDir, withData(current, rows));
       return absorbedRanges(sheetDir, absorbed);
@@ -1947,6 +1996,8 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
         return applySet(sheet, op);
       case 'cells.clear':
         return applyClear(sheet, op);
+      case 'rows.append':
+        return applyRowsAppend(sheet, op);
       case 'style.set': {
         const resolved = resolveStyleSet(op, sheet);
         return 'rules' in resolved ? { ...sheet, rules: resolved.rules } : sheet;

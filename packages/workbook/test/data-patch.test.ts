@@ -1,7 +1,7 @@
 import { parseTsv } from '@sheetdown/codec';
 import { numberCell, textCell } from '@sheetdown/model';
 import { describe, expect, it } from 'vitest';
-import { planDataPatch } from '../src/data-patch.js';
+import { planDataPatch, rowsEqual } from '../src/data-patch.js';
 
 /**
  * 这些用例守的是"行级 patch 计划"的不变式，不是 Document 的对外行为：
@@ -72,6 +72,50 @@ describe('planDataPatch', () => {
       [1],
     );
     expect(asNumber.text).toBe('id\n123\n');
+  });
+});
+
+describe('行的存在本身就是语义', () => {
+  it('「没有这一行」与「有一个全空的行」不相等（前者没有字节，后者有一个行终符）', () => {
+    expect(rowsEqual(undefined, undefined)).toBe(true);
+    expect(rowsEqual(undefined, [])).toBe(false);
+    expect(rowsEqual([], undefined)).toBe(false);
+    expect(rowsEqual([], [])).toBe(true);
+    // 行末空单元格仍然不是语义：补齐的空格与短行相等。
+    expect(rowsEqual([textCell('a')], [textCell('a'), textCell('')])).toBe(true);
+  });
+
+  it('末尾加 3 行空行：写出三个空的物理行，parse 回来是 5 行', () => {
+    const base = 'id\tname\n1\tgoblin\n';
+    const target = [
+      [textCell('id'), textCell('name')],
+      [textCell('1'), textCell('goblin')],
+      [],
+      [],
+      [],
+    ];
+    const plan = planDataPatch(base, parse(base), target, [2, 3, 4]);
+    expect(plan.problems).toEqual([]);
+    expect(plan.text).toBe('id\tname\n1\tgoblin\n\n\n\n');
+    expect(parseTsv(plan.text).data).toHaveLength(5);
+  });
+
+  it('末尾没有行终符时加一行空行：先补分隔符，最后那行必须带终符', () => {
+    const base = 'a\tb';
+    const plan = planDataPatch(base, parse(base), [[textCell('a'), textCell('b')], []], [1]);
+    expect(plan.problems).toEqual([]);
+    expect(plan.text).toBe('a\tb\n\n');
+    expect(parseTsv(plan.text).data).toHaveLength(2);
+  });
+
+  it('行级 patch 不会删行：目标行数少于 base 时，多出来的行一个字节不动', () => {
+    const base = 'id\n1\n2\n';
+    const target = [[textCell('id')]];
+    // 行删除不在行级 patch 的职责里（设计 §4.3）：没 dirty 行 → 没有 splice，文本原样。
+    const plan = planDataPatch(base, parse(base), target, []);
+    expect(plan.problems).toEqual([]);
+    expect(plan.splices).toEqual([]);
+    expect(plan.text).toBe(base);
   });
 });
 

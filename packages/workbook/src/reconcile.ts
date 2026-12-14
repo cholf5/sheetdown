@@ -154,12 +154,16 @@ function mergeSheet(
     if (side === 'conflict') {
       const found = rowChange(dir, row, b, o, t);
       const take = found === null ? false : resolveConflict(sink, found);
-      data.push(((take ? ours.data[row] : theirs.data[row]) ?? []).slice());
+      const chosen = take ? ours.data[row] : theirs.data[row];
+      if (chosen !== undefined) data.push(chosen.slice());
       continue;
     }
     const found = rowChange(dir, row, b, o, t);
     if (found !== null && found.category === 'untouched') sink.absorbed.push(found);
-    data.push((theirs.data[row] ?? []).slice());
+    // 取对方：对方**没有这一行**（删了末尾的空行）就不补一个空行出来，
+    // 否则行数又被我们自己的调和写回去。
+    const chosen = theirs.data[row];
+    if (chosen !== undefined) data.push(chosen.slice());
   }
   const width = widthOf(data);
   const padded = data.map((row) => padRow(row, width));

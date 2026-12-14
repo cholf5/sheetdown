@@ -35,6 +35,10 @@ export function rowsEqual(
   left: readonly Cell[] | undefined,
   right: readonly Cell[] | undefined,
 ): boolean {
+  // **行存在与否本身就是语义**：没有这一行 = 文件里没有那一份字节；
+  // 有一个全空的行 = 一个行终符（spec 02 §3：`a\n\n` 是 2 行）。
+  // 两者不能当相等，否则"末尾加一行空行"会静默不落盘（dirty 永远是 0）。
+  if (left === undefined || right === undefined) return left === right;
   const a = trimRow(left);
   const b = trimRow(right);
   if (a.length !== b.length) return false;
@@ -64,6 +68,10 @@ export interface DataPatch {
 /**
  * 自检：把写出的字节解析回来逐行比。
  *
+ * `materialized` 是**这次 patch 自己造出来的行**（行号 ≥ 原文件行数的追加行，包括为了对上
+ * 行号而补出来的中间空行）。它们不在 dirty 里，期望值却必须从快照拿：拿 `base` 比就永远误报。
+ * 这个集合由 `planDataPatch` 边造边记，**不靠猜**（"base 里没有、快照里有" 也可能是别人删了一行）。
+ *
  * 注意这里**不**把"解析出 error"当自检失败：base 里本来就有的病（比如未触碰行里的非法转义）
  * 该由保存前的 `sd check` 闸门拦住并给出诊断码；自检只回答"patch 是不是按计划落到了行上"。
  */
@@ -72,13 +80,15 @@ function verifyPatch(
   nextText: string,
   targetRows: SheetData,
   dirty: ReadonlySet<number>,
+  materialized: ReadonlySet<number>,
 ): string[] {
   const parsed = parseTsv(nextText);
   const problems: string[] = [];
 
   const count = Math.max(baseRows.length, targetRows.length, parsed.data.length);
   for (let row = 0; row < count; row += 1) {
-    const expected = dirty.has(row) ? targetRows[row] : baseRows[row];
+    // 我们改的行 / 我们自己补出来的行 → 快照值；其余 → base 值（缺失就是缺失）。
+    const expected = dirty.has(row) || materialized.has(row) ? targetRows[row] : baseRows[row];
     if (!rowsEqual(parsed.data[row], expected)) {
       const which = dirty.has(row) ? '我们改的行' : '未触碰的行';
       problems.push(`第 ${row + 1} 行（${which}）读回来不是期望值。`);
@@ -104,6 +114,7 @@ export function planDataPatch(
   const lines = scanLines(base);
   const splices: Splice[] = [];
   const appended: string[] = [];
+  const materialized = new Set<number>();
   let appendedAt = lines.length;
 
   for (const row of dirty) {
@@ -114,6 +125,7 @@ export function planDataPatch(
     if (row < appendedAt) continue;
     for (let index = appendedAt; index <= row; index += 1) {
       appended.push(serializeRow(targetRows[index] ?? []));
+      materialized.add(index);
     }
     appendedAt = row + 1;
   }
@@ -124,6 +136,6 @@ export function planDataPatch(
   return {
     splices,
     text,
-    problems: verifyPatch(baseRows, text, targetRows, new Set(dirty)),
+    problems: verifyPatch(baseRows, text, targetRows, new Set(dirty), materialized),
   };
 }
