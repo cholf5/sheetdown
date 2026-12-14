@@ -26,7 +26,7 @@ apps/desktop/
 
 ## IPC 面
 
-preload 只暴露这六个方法（`window.sheetdown`），没有 `ipcRenderer` 本体、没有 fs：
+preload 只暴露这七个方法（`window.sheetdown`），没有 `ipcRenderer` 本体、没有 fs：
 
 | 方法 | 方向 | 说明 |
 | --- | --- | --- |
