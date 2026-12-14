@@ -4,10 +4,16 @@
  * 这一层只做：解析参数 → 拿现成的适配器 → 调 check / import → 打印 → 给退出码。
  * 任何校验或写入规则都不允许写在这里。
  */
-import { statSync } from 'node:fs';
-import type { CheckReport, ImportResult } from '@sheetdown/model';
-import { checkWorkbook, createFileSystemStorage, writeWorkbook } from '@sheetdown/workbook';
-import { importXlsxFile } from '@sheetdown/xlsx';
+import { existsSync, statSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import type { CheckReport, ExportSheetInput, ImportResult } from '@sheetdown/model';
+import {
+  checkWorkbook,
+  createFileSystemStorage,
+  openWorkbook,
+  writeWorkbook,
+} from '@sheetdown/workbook';
+import { exportXlsx, importXlsxFile } from '@sheetdown/xlsx';
 
 export const EXIT_OK = 0;
 export const EXIT_ERRORS = 1;
@@ -23,8 +29,10 @@ const USAGE = `用法：
   sd check <目录> --json         输出 sd check --json 契约（version 1）
   sd import <xlsx> <目标目录> [--json]
                                  把 xlsx 写成新的 workbook 目录（目标必须为空）
+  sd export <目录> <输出.xlsx> [--force]
+                                 把 workbook 目录导出成 xlsx；源有 error 就不导
 
-退出码：0 = 成功（有 warn 也算 0），1 = 有 error / 写入失败，2 = 用法错。
+退出码：0 = 成功（有 warn 也算 0），1 = 有 error / 写入失败 / 目标已存在，2 = 用法错。
 `;
 
 function statKind(target: string): 'file' | 'directory' | null {
@@ -42,21 +50,27 @@ function errorMessage(error: unknown): string {
 interface ParsedArgs {
   readonly positional: readonly string[];
   readonly json: boolean;
+  readonly force: boolean;
   readonly problem: string | null;
 }
 
 function parseArgs(args: readonly string[]): ParsedArgs {
   const positional: string[] = [];
   let json = false;
+  let force = false;
   for (const arg of args) {
     if (arg === '--json') {
       json = true;
       continue;
     }
-    if (arg.startsWith('-')) return { positional, json, problem: `未知参数：${arg}` };
+    if (arg === '--force') {
+      force = true;
+      continue;
+    }
+    if (arg.startsWith('-')) return { positional, json, force, problem: `未知参数：${arg}` };
     positional.push(arg);
   }
-  return { positional, json, problem: null };
+  return { positional, json, force, problem: null };
 }
 
 const columnsOf = (rows: readonly (readonly unknown[])[]): number => rows[0]?.length ?? 0;
@@ -123,6 +137,10 @@ async function runCheck(args: readonly string[], io: RunIo): Promise<number> {
     io.stderr(`${parsed.problem}\n${USAGE}`);
     return EXIT_USAGE;
   }
+  if (parsed.force) {
+    io.stderr(`check 不接受 --force\n${USAGE}`);
+    return EXIT_USAGE;
+  }
   if (parsed.positional.length !== 1) {
     io.stderr(USAGE);
     return EXIT_USAGE;
@@ -150,6 +168,10 @@ async function runImport(args: readonly string[], io: RunIo): Promise<number> {
     io.stderr(`${parsed.problem}\n${USAGE}`);
     return EXIT_USAGE;
   }
+  if (parsed.force) {
+    io.stderr(`import 不接受 --force（目标非空就是不导）\n${USAGE}`);
+    return EXIT_USAGE;
+  }
   if (parsed.positional.length !== 2) {
     io.stderr(USAGE);
     return EXIT_USAGE;
@@ -168,10 +190,94 @@ async function runImport(args: readonly string[], io: RunIo): Promise<number> {
   try {
     const imported = await importXlsxFile(source);
     const { written } = await writeWorkbook(createFileSystemStorage(), target, {
-      sheets: imported.sheets.map((sheet) => ({ name: sheet.name, rows: sheet.rows })),
+      sheets: imported.sheets.map((sheet) => ({
+        name: sheet.name,
+        rows: sheet.rows,
+        formulas: sheet.formulas,
+      })),
     });
     io.stdout(
       parsed.json ? formatImportJson(imported, written) : formatImportHuman(target, imported),
+    );
+    return EXIT_OK;
+  } catch (error) {
+    io.stderr(`${errorMessage(error)}\n`);
+    return EXIT_ERRORS;
+  }
+}
+
+export function formatExportHuman(
+  output: string,
+  sheets: readonly { name: string; rows: number; cols: number }[],
+): string {
+  const lines = [`已导出 ${sheets.length} 个 sheet 到 ${output}：`];
+  for (const sheet of sheets) {
+    lines.push(`  ${sheet.name}  ${sheet.rows} 行 × ${sheet.cols} 列`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+async function runExport(args: readonly string[], io: RunIo): Promise<number> {
+  const parsed = parseArgs(args);
+  if (parsed.problem !== null) {
+    io.stderr(`${parsed.problem}\n${USAGE}`);
+    return EXIT_USAGE;
+  }
+  if (parsed.json) {
+    io.stderr(`export 没有 --json（导出的结果就是那个 xlsx 文件）\n${USAGE}`);
+    return EXIT_USAGE;
+  }
+  if (parsed.positional.length !== 2) {
+    io.stderr(USAGE);
+    return EXIT_USAGE;
+  }
+
+  const [dir, output] = parsed.positional as [string, string];
+  if (statKind(dir) !== 'directory') {
+    io.stderr(`不是目录或不存在：${dir}\n`);
+    return EXIT_USAGE;
+  }
+  if (statKind(output) === 'directory') {
+    io.stderr(`输出是目录，不是文件：${output}\n`);
+    return EXIT_USAGE;
+  }
+  if (existsSync(output) && !parsed.force) {
+    io.stderr(`输出已存在：${output}（要覆盖就加 --force）\n`);
+    return EXIT_ERRORS;
+  }
+
+  const storage = createFileSystemStorage();
+
+  // 先检查：源有 error 就一个字节也不导。半个表比没有表更糟。
+  const report = await checkWorkbook(storage, dir);
+  if (report.summary.errors > 0) {
+    io.stderr(formatHuman(report));
+    io.stderr(`源有 ${report.summary.errors} 个错误，不导出。\n`);
+    return EXIT_ERRORS;
+  }
+
+  try {
+    const opened = await openWorkbook(storage, dir);
+    const sheets: readonly ExportSheetInput[] = opened.sheets.map((sheet) => ({
+      // Excel 表名用目录名（sheet 的规范名）；meta.name 是显示名，不参与
+      name: sheet.dir,
+      rows: sheet.data,
+      formulas: sheet.formulas,
+      ...(sheet.freezeRows === null && sheet.freezeCols === null
+        ? {}
+        : { freeze: { rows: sheet.freezeRows ?? 0, cols: sheet.freezeCols ?? 0 } }),
+    }));
+    const bytes = await exportXlsx({ sheets });
+    await writeFile(output, bytes);
+    io.stdout(
+      formatExportHuman(
+        output,
+        sheets.map((sheet) => ({
+          name: sheet.name,
+          rows: sheet.rows.length,
+          cols: sheet.rows[0]?.length ?? 0,
+        })),
+      ),
     );
     return EXIT_OK;
   } catch (error) {
@@ -184,6 +290,7 @@ export async function run(argv: readonly string[], io: RunIo): Promise<number> {
   const [command, ...rest] = argv;
   if (command === 'check') return runCheck(rest, io);
   if (command === 'import') return runImport(rest, io);
+  if (command === 'export') return runExport(rest, io);
 
   io.stderr(USAGE);
   return EXIT_USAGE;
