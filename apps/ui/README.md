@@ -11,6 +11,7 @@ apps/ui/
   src/grid-projection.ts # toGrid：快照 → 网格
   src/grid-edit.ts       # fromGrid：网格上的一次动作 → 一笔 Transaction
   src/grid-style.ts      # 样式命令 → style.set Transaction（含取消值与选区边界）
+  src/grid-visibility.ts # 隐藏 / 取消隐藏行列 → style.set（行 / 列选择器 + 幂等）
   src/commands.ts        # 命令注册表（run 的渲染层实现 + 快捷键匹配）
   src/univer/adapter.ts  # 唯一 import @univerjs/* 的地方（两个方向 + 就地样式同步）
   test/                  # toGrid / fromGrid / grid-style / 快捷键匹配的单测
@@ -80,15 +81,47 @@ Univer 自带的工具栏与样式快捷键（Ctrl/Cmd+B/I/U、Ctrl+Shift+X、�
 **撤销口径**：样式改动目前不可撤销；撤销栈只覆盖单元格值。
 
 样式编辑这一轮只支持单元格 / 矩形选区；整行 / 整列选区会被拒绝并提示，不降级成矩形。
-列宽 / 行高 / 隐藏的拖拽与隐藏行列编辑下一轮再做。
+隐藏 / 取消隐藏行列走的是另一条（见下节），列宽 / 行高拖拽与精确输入下一轮再做。
 
 公式**这一轮不产生事务**：用户敲进来的 `=…` 会被拦下并提示"公式编辑下一轮再做"，
 绝不把公式写成文本存盘。
 
+## 隐藏 / 取消隐藏行列
+
+四条命令（`view.hide-rows` / `view.hide-columns` / `view.show-rows` / `view.show-columns`）
+**只作用于当前选区的行 / 列**，写的还是一笔 `style.set`：
+
+```
+选中 B 列 → 隐藏列  →  style.set  B:B  { hidden }
+选中 B 列 → 取消隐藏 →  style.set  B:B  { hidden: false }
+```
+
+- `hidden` 只出现在**行 / 列选择器**上（`B:C` / `2:4`）：矩形上的 `hidden` 是 spec 03 §6 的
+  `style/attr-not-allowed`，所以选区不是整行 / 整列就直接拒绝并提示，不降级成矩形。
+  拼选择器的是 `@sheetdown/model` 的 `selectorForRows` / `selectorForColumns`——与 `style.set`
+  共用一处实现，写出去的形状只有一种（单列写 `B:B`，不写宽容读的 `B`）。
+- **幂等**：目标状态已经成立就不产生事务（连按两次只有第一次有 diff），状态栏说"已经是隐藏的"。
+  这也保证了磁盘上不会出现 `hidden: false; hidden` 这种东西。
+- **坐标不漂**：隐藏只改可见性（`sheet.mutation.set-col-data` 里的 `hd`），不重建工作簿、不产生值事务；
+  `B2` 仍然是 `B2`，`cellStyle` 与诊断位置一个字不变（e2e 钉住）。
+- 取消隐藏写的是**取消值** `hidden: false`，不是把规则删掉——与 `bold: false` 同一条口径。
+
+**入口与"隐藏了就点不到"**：被隐藏的列宽为 0、行高为 0，鼠标根本点不到它，而取消隐藏作用于选区。
+所以界面在工具栏下面多一条**"已隐藏"提示条**（`hidden-indicator`），按连续区间列出隐藏的行 / 列；
+点一下就**先把它选中、再取消隐藏**（`selectColumns` / `selectRows` 用的是同一套选择器构造函数，
+所以"选中的"和"写进 style.css 的"一定对得上）。右键菜单与快捷键也能取消隐藏，
+作用于当前选区——当隐藏的正是你选中的那一列时它们是一回事。
+
+Univer 自带的隐藏 / 显示行列命令（`sheet.command.set-rows-hidden`、
+`set-col-hidden`、`set-specific-rows-visible`、`set-col-visible-on-cols`、
+`set-selected-*-visible`、`hide-*-confirm`）在建工作簿时被**注销**，
+它的 `Ctrl+9` / `Ctrl+Shift+0` 也由我们的命令接走——否则又是一条"改 Univer 模型、不产生事务"的旁路。
+
 ## 命令注册表
 
 `id / title / shortcut / enabled` 只有一份，在 `apps/desktop/src/shared/commands.ts`
-（主进程建菜单也用它）。`run` 按端注册：主进程跑原生动作，渲染层跑状态切换。本轮七个外壳命令（外加十个样式命令）：
+（主进程建菜单也用它）。`run` 按端注册：主进程跑原生动作，渲染层跑状态切换。本轮七个外壳命令
+（外加十个样式命令与四个隐藏行列）：
 
 | id | 标题 | 快捷键 | 渲染层做什么 |
 | --- | --- | --- | --- |
@@ -99,6 +132,11 @@ Univer 自带的工具栏与样式快捷键（Ctrl/Cmd+B/I/U、Ctrl+Shift+X、�
 | `sheet.next` | 下一张 sheet | CmdOrCtrl+PageDown | 循环切下一张 |
 | `workbook.import` | 导入 xlsx… | — | `window.sheetdown.importXlsx()` → 弹"改目录名"→ `importConfirm` |
 | `workbook.export` | 导出 xlsx… | — | `window.sheetdown.exportXlsx()`，结论写进状态栏 |
+| `style.*` | 十个样式命令 | 部分有 | 工具栏按钮 → `style.set`（见上） |
+| `view.hide-rows` | 隐藏行 | CmdOrCtrl+9 | `style.set` `2:4 { hidden }` |
+| `view.hide-columns` | 隐藏列 | CmdOrCtrl+0 | `style.set` `B:C { hidden }` |
+| `view.show-rows` | 取消隐藏行 | CmdOrCtrl+Shift+9 | `style.set` … `{ hidden: false }` |
+| `view.show-columns` | 取消隐藏列 | CmdOrCtrl+Shift+0 | `style.set` … `{ hidden: false }` |
 
 导入分两段：先只选（文件 + 父目录），再确认目录名。界面只在第二段出现一个提示框，
 不改名字就按"文件名去扩展名"直接导入；导入写进新目录并在**新窗口**打开，当前窗口的 workbook 不动。
@@ -112,6 +150,10 @@ Univer 自带的工具栏与样式快捷键（Ctrl/Cmd+B/I/U、Ctrl+Shift+X、�
 Univer 侧只拆了两道闸：`workbook.setEditable(true)`，以及不渲染工具栏 / 表头菜单 / 右键菜单 / 公式栏
 （那是**这次不做**的编辑面，不是"只读"的保证）。仍然成立的约束：每次只挂一张 sheet（切表就换一份
 工作簿）、数据源是快照的副本、以及**没有写文件的路径**。
+
+右键菜单是**应用层自己的**（Univer 的 `contextMenu` 关着）：一个 `window` 捕获阶段的
+`contextmenu` 监听开菜单，菜单项就是那四条隐藏行列命令。挂在捕获阶段的原因与快捷键一样——
+落在冒泡阶段可能已经被网格引擎挡住。
 
 ## 脏状态与状态栏
 
