@@ -63,3 +63,20 @@ export function checkImportLimits(shape: ImportShape): void {
     );
   }
 }
+
+/**
+ * 累加 zip 条目声明的解压后大小。
+ *
+ * 只读元数据、不解压。**读不到就跳过**：条目没有 `_data` 或其中没有 `uncompressedSize`（jszip 内部字段），
+ * 就当这条不计入——文件大小与单元格上限这两道仍然会拦。
+ */
+export function sumDeclaredSizes(entries: Iterable<unknown>): number {
+  let total = 0;
+  for (const raw of entries) {
+    // jszip 的内部字段：形状不做类型承诺，运行时校验
+    const entry = raw as { readonly _data?: { readonly uncompressedSize?: unknown } } | null;
+    const size = entry?._data?.uncompressedSize;
+    if (typeof size === 'number' && Number.isFinite(size) && size > 0) total += size;
+  }
+  return total;
+}

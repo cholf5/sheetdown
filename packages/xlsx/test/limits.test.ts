@@ -8,6 +8,7 @@ import {
   MAX_SHEETS,
   MAX_TOTAL_CELLS,
   MAX_UNCOMPRESSED_BYTES,
+  sumDeclaredSizes,
 } from '../src/limits.js';
 
 const shape = (overrides: Partial<Parameters<typeof checkImportLimits>[0]>) => ({
@@ -95,5 +96,29 @@ describe('极端浮点：类型降级要报', () => {
       detail: '共 1 处，首个在 S!A1',
       count: 1,
     });
+  });
+});
+
+describe('解压后大小的读取：读不到就跳过', () => {
+  it('没有 _data、没有 uncompressedSize、值非数字 → 不计入且不抛', () => {
+    expect(sumDeclaredSizes([{}])).toBe(0);
+    expect(sumDeclaredSizes([{ _data: {} }])).toBe(0);
+    expect(
+      sumDeclaredSizes([
+        { _data: { uncompressedSize: Number.NaN } },
+        { _data: { uncompressedSize: -5 } },
+        { _data: { uncompressedSize: '100' } },
+      ]),
+    ).toBe(0);
+  });
+
+  it('能读到的照常累加', () => {
+    expect(
+      sumDeclaredSizes([
+        { _data: { uncompressedSize: 100 } },
+        { _data: { uncompressedSize: 250 } },
+        { _data: {} },
+      ]),
+    ).toBe(350);
   });
 });

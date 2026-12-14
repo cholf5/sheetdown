@@ -68,8 +68,12 @@ export type {
 export {
   type DiscardFeature,
   type DiscardItem,
+  type ExportInput,
+  type ExportRejectReason,
+  type ExportSheetInput,
   type ImportedSheet,
   type ImportRejectReason,
   type ImportResult,
+  XlsxExportError,
   XlsxImportError,
 } from './xlsx.js';

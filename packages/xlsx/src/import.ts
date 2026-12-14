@@ -1,7 +1,7 @@
 /**
  * xlsx 导入：分页 + 单元格值 + 丢弃报告。
  *
- * 不写盘、不碰 fs（路径入口在 filesystem.ts），样式 / 主题色 / 公式旁路 / 导出都不在这一轮。
+ * 不写盘、不碰 fs（路径入口在 filesystem.ts）。样式、主题色不做；导出在 export.ts。
  *
  * 值映射（分界线是"值的类型会不会变"）：
  * - 数字 → 原值（百分比、科学计数法都取底层数值；numFmt 属样式，不导）
@@ -10,7 +10,7 @@
  * - 日期 → 按 UTC 格式化成本地无时区的文本，记一条丢弃
  * - 错误值 → 显示文本（如 #DIV/0!），记一条丢弃
  * - 富文本 / 超链接 → 显示文本
- * - 公式 → 只取缓存值，记一条丢弃（公式旁路下一轮）
+ * - 公式 → 公式原文（带 =）与缓存值都留下；值不做求值，也不猜
  *
  * exceljs 的类型不泄出包外：对外只有 model 里的类型。
  */
@@ -18,6 +18,7 @@ import type {
   Cell,
   DiscardFeature,
   DiscardItem,
+  FormulaCell,
   ImportedSheet,
   ImportResult,
   SheetData,
@@ -25,7 +26,7 @@ import type {
 import { colName, isNumberLiteral, numberCell, textCell } from '@sheetdown/model';
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
-import { checkImportLimits, MAX_FILE_BYTES } from './limits.js';
+import { checkImportLimits, MAX_FILE_BYTES, sumDeclaredSizes } from './limits.js';
 
 /** 报告里的固定顺序，保证同内容出同序。 */
 const FEATURE_ORDER: readonly DiscardFeature[] = [
@@ -39,7 +40,6 @@ const FEATURE_ORDER: readonly DiscardFeature[] = [
   '样式',
   '布尔值',
   '错误值',
-  '公式',
   '超大数值',
 ];
 
@@ -100,6 +100,7 @@ function toCell(
   row: number,
   col: number,
   tally: SheetTally,
+  formulas: FormulaCell[],
 ): Cell {
   const where = address(sheet, row, col);
   const value = cell.value;
@@ -125,7 +126,10 @@ function toCell(
     case ExcelJS.ValueType.Hyperlink:
       return textCell(String((value as { text?: unknown }).text ?? cell.text));
     case ExcelJS.ValueType.Formula: {
-      tallyCase(tally, '公式', where);
+      formulas.push({
+        coordinate: { row, col },
+        source: `=${(value as { formula: string }).formula}`,
+      });
       const result = (value as { result?: unknown }).result;
       if (result === undefined || result === null) return textCell('');
       if (result instanceof Date) return textCell(formatDate(result));
@@ -274,13 +278,7 @@ function trimRows(rows: Cell[][]): SheetData {
 async function declaredZipSize(data: Uint8Array): Promise<number> {
   try {
     const zip = await JSZip.loadAsync(data);
-    let total = 0;
-    for (const entry of Object.values(zip.files)) {
-      const size = (entry as unknown as { _data?: { uncompressedSize?: number } })._data
-        ?.uncompressedSize;
-      if (typeof size === 'number') total += size;
-    }
-    return total;
+    return sumDeclaredSizes(Object.values(zip.files));
   } catch {
     return 0;
   }
@@ -326,6 +324,7 @@ export async function importXlsx(data: Uint8Array): Promise<ImportResult> {
     const rowCount = worksheet.rowCount;
     const colCount = worksheet.columnCount;
     const grid: Cell[][] = [];
+    const formulas: FormulaCell[] = [];
     let noteCount = 0;
     let notesFirst: string | null = null;
     let styleCount = 0;
@@ -344,7 +343,7 @@ export async function importXlsx(data: Uint8Array): Promise<ImportResult> {
           styleCount += 1;
           if (styleFirst === null) styleFirst = address(name, row, col);
         }
-        cells.push(toCell(cell, name, row, col, tally));
+        cells.push(toCell(cell, name, row, col, tally, formulas));
       }
       grid.push(cells);
     }
@@ -382,7 +381,17 @@ export async function importXlsx(data: Uint8Array): Promise<ImportResult> {
       });
     }
 
-    sheets.push({ name, rows: trimRows(grid) });
+    const rows = trimRows(grid);
+    const height = rows.length;
+    const width = rows[0]?.length ?? 0;
+    sheets.push({
+      name,
+      rows,
+      // 裁掉的行列里也可能有公式，按最终矩形过滤，坐标不变
+      formulas: formulas.filter(
+        (formula) => formula.coordinate.row <= height && formula.coordinate.col <= width,
+      ),
+    });
   }
 
   return { sheets, discards };

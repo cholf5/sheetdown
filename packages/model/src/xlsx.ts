@@ -4,6 +4,7 @@
  * 子集很窄：分页 + 单元格值。样式、主题色、公式旁路、导出都在别处。
  */
 import type { SheetData } from './cell.js';
+import type { FormulaCell } from './formula.js';
 
 /** 不进子集的特性。未知的、没见过的都不许临时加，先扩这张表。 */
 export type DiscardFeature =
@@ -17,7 +18,6 @@ export type DiscardFeature =
   | '样式'
   | '布尔值'
   | '错误值'
-  | '公式'
   | '超大数值';
 
 /**
@@ -43,6 +43,8 @@ export interface DiscardItem {
 export interface ImportedSheet {
   readonly name: string;
   readonly rows: SheetData;
+  /** 公式原文（带 =）+ 坐标；值仍然是 Excel 最后的缓存值，我们不做求值 */
+  readonly formulas: readonly FormulaCell[];
 }
 
 /**
@@ -70,6 +72,37 @@ export class XlsxImportError extends Error {
     this.name = 'XlsxImportError';
     this.reason = reason;
   }
+}
+
+/** 导出被拒：sheet 名不合 Excel 规则，或者值写不进去。 */
+export type ExportRejectReason = 'invalid-sheet-name' | 'duplicate-sheet-name' | 'invalid-value';
+
+export class XlsxExportError extends Error {
+  readonly reason: ExportRejectReason;
+
+  constructor(reason: ExportRejectReason, message: string) {
+    super(message);
+    this.name = 'XlsxExportError';
+    this.reason = reason;
+  }
+}
+
+export interface ExportSheetInput {
+  /** 直接用作 Excel 表名：超过 31 字符或含 []:*?/\ 的，导出时直接报错，不改名 */
+  readonly name: string;
+  readonly rows: SheetData;
+  /** 公式旁路：坐标 + 带 = 的原文；值仍然来自 rows */
+  readonly formulas?: readonly FormulaCell[];
+  /** 冻结前 N 行 / N 列 */
+  readonly freeze?: { readonly rows: number; readonly cols: number };
+  /** 每列宽（像素），null 表示不写 */
+  readonly columnWidths?: readonly (number | null)[];
+  /** 每行高（像素），null 表示不写 */
+  readonly rowHeights?: readonly (number | null)[];
+}
+
+export interface ExportInput {
+  readonly sheets: readonly ExportSheetInput[];
 }
 
 export interface ImportResult {

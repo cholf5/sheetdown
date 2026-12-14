@@ -145,7 +145,7 @@ describe('值类型降级都要报', () => {
     expect(discardOf(result, '错误值')?.count).toBe(1);
   });
 
-  it('公式格只取缓存值，公式进丢弃报告', async () => {
+  it('公式格留下原文与缓存值，不进丢弃报告', async () => {
     const bytes = await build((workbook) => {
       const sheet = workbook.addWorksheet('S');
       sheet.getCell('A1').value = 3;
@@ -157,11 +157,10 @@ describe('值类型降级都要报', () => {
       { kind: 'number', literal: '3' },
       { kind: 'number', literal: '6' },
     ]);
-    expect(discardOf(result, '公式')).toMatchObject({
-      sheet: 'S',
-      location: 'S!B1',
-      count: 1,
-    });
+    expect(sheetNamed(result, 'S').formulas).toEqual([
+      { coordinate: { row: 1, col: 2 }, source: '=A1*2' },
+    ]);
+    expect(result.discards.some((item) => item.feature === ('公式' as never))).toBe(false);
   });
 
   it('富文本与超链接取显示文本', async () => {
