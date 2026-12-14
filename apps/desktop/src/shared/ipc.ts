@@ -10,6 +10,8 @@
 import type {
   CheckIssue,
   CheckReport,
+  DiscardFeature,
+  DiscardItem,
   ResolvedSheetStyle,
   SheetSnapshot,
   Transaction,
@@ -28,10 +30,20 @@ export const IPC = {
   apply: 'sheetdown:apply',
   /** 渲染层请求保存当前 workbook，返回 SaveOutcome */
   save: 'sheetdown:save',
+  /** 渲染层请求导入 xlsx（弹选文件 + 选父目录），返回 ImportPlanOutcome */
+  importXlsx: 'sheetdown:import-xlsx',
+  /** 渲染层确认导入（目录名可改），返回 ImportOutcome */
+  importConfirm: 'sheetdown:import-confirm',
+  /** 导入完成的那份丢弃报告（新窗口挂载时拉一次） */
+  importReport: 'sheetdown:import-report',
+  /** 渲染层请求导出 xlsx（先查 check、必要时先存、再选目标文件），返回 ExportOutcome */
+  exportXlsx: 'sheetdown:export-xlsx',
   /** 主进程推送快照（菜单 / 快捷键 / 打开完成之后） */
   snapshotChanged: 'sheetdown:snapshot-changed',
   /** 主进程推送一句人话（菜单触发的保存结果、被拦下的操作） */
   notice: 'sheetdown:notice',
+  /** 主进程推来一份待确认的导入计划（菜单发起时要让渲染层有机会改目录名） */
+  importPlan: 'sheetdown:import-plan',
 } as const;
 
 /** 主进程推给渲染层的一句话。`level` 只决定用哪种颜色，不改内容。 */
@@ -120,8 +132,104 @@ export interface SheetdownApi {
   /** 提交一笔事务（一次用户动作）。`true` = 收下了，`false` 或 `rejected` = 快照没变 */
   apply(transaction: Transaction): Promise<ApplyOutcome>;
   save(): Promise<SaveOutcome>;
+  /** 选 xlsx 文件 + 目标父目录（只选，不写盘）；目录名由用户确认时给 */
+  importXlsx(): Promise<ImportPlanOutcome>;
+  /** 确认导入：写一棵新目录，并在**新窗口**打开它（当前窗口不动） */
+  importConfirm(request: ImportRequest): Promise<ImportOutcome>;
+  /** 这个窗口是不是刚导入出来的；是的就给一份丢弃报告，否则 null */
+  getImportReport(): Promise<ImportSummary | null>;
+  /** 导出：有未保存改动先问一句再存、跑 check、选目标文件、默认拒绝覆盖 */
+  exportXlsx(): Promise<ExportOutcome>;
   /** 返回取消订阅的函数 */
   onSnapshotChanged(listener: (snapshot: WorkbookSnapshot | null) => void): () => void;
   /** 主进程推来的一句话（菜单触发的保存、被拦下的操作）；返回取消订阅的函数 */
   onNotice(listener: (notice: Notice) => void): () => void;
+  /** 菜单发起的导入：主进程挑好文件和父目录，让渲染层改目录名 */
+  onImportPlan(listener: (request: ImportRequest) => void): () => void;
 }
+
+/* ------------------------------------------------------------------ 导入 */
+
+/**
+ * 一份导入计划：源文件、目标父目录、默认目录名（去扩展名，可改）。
+ * 只选不写——真正的写盘在 `importConfirm`。
+ */
+export interface ImportRequest {
+  readonly sourceFile: string;
+  readonly parentDir: string;
+  readonly name: string;
+}
+
+export type ImportPlanOutcome =
+  | { readonly status: 'ok'; readonly request: ImportRequest }
+  | { readonly status: 'canceled' }
+  | { readonly status: 'error'; readonly code: string | null; readonly message: string };
+
+/** 一种被丢弃特性在这份文件里一共多少处（同一个 sheet 内已按特性聚合过，这里再跨 sheet 合计）。 */
+export interface DiscardFeatureCount {
+  readonly feature: DiscardFeature;
+  readonly count: number;
+}
+
+/**
+ * 丢弃报告的人读形态。
+ *
+ * `items.length` 是**条数**（每 sheet × 特性一条），`total` 是**处数**（各条 `count` 之和）。
+ * 摘要只说聚合数字与特性清单；完整 `items` 留给诊断面板的“查看详情”，不弹几十行。
+ */
+export interface ImportDiscardReport {
+  readonly total: number;
+  readonly features: readonly DiscardFeatureCount[];
+  readonly items: readonly DiscardItem[];
+}
+
+export interface ImportSheetSummary {
+  readonly name: string;
+  readonly rows: number;
+  readonly cols: number;
+}
+
+/** 一次成功导入的结论：写到哪、几张表、丢了什么。 */
+export interface ImportSummary {
+  readonly dir: string;
+  readonly title: string;
+  readonly sheets: readonly ImportSheetSummary[];
+  readonly discards: ImportDiscardReport;
+}
+
+/**
+ * 导入结果。
+ *
+ * 失败必带一个 `code`（`target-not-empty` / `file-too-large` / `invalid-sheet-name` …）
+ * 与一句人话；不留半成品目录（`writeWorkbook` 保证目标不存在时先临时目录再 rename）。
+ */
+export type ImportOutcome =
+  | { readonly status: 'ok'; readonly summary: ImportSummary }
+  | { readonly status: 'error'; readonly code: string | null; readonly message: string };
+
+/* ------------------------------------------------------------------ 导出 */
+
+/**
+ * 导出结果。
+ *
+ * - `canceled` 带原因：`dirty` = 先保存那一步用户取消了（**一个文件都不生成**）；
+ *   `path` = 没选目标文件；`target-exists` = 目标已存在且用户没确认覆盖。
+ * - `blocked` = `check` 有 error，一个字节也不写（与 `sd export` 一致）。
+ */
+export type ExportOutcome =
+  | {
+      readonly status: 'ok';
+      readonly path: string;
+      readonly sheets: readonly ImportSheetSummary[];
+    }
+  | {
+      readonly status: 'canceled';
+      readonly reason?: 'dirty' | 'path' | 'target-exists';
+    }
+  | {
+      readonly status: 'blocked';
+      readonly code: string;
+      readonly message: string;
+      readonly issues: readonly CheckIssue[];
+    }
+  | { readonly status: 'error'; readonly code: string | null; readonly message: string };

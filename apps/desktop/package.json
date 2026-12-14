@@ -12,7 +12,8 @@
   },
   "dependencies": {
     "@sheetdown/codec": "*",
-    "@sheetdown/workbook": "*"
+    "@sheetdown/workbook": "*",
+    "@sheetdown/xlsx": "*"
   },
   "devDependencies": {
     "electron": "45.7.0",

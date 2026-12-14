@@ -1,14 +1,20 @@
 /**
  * preload：渲染层能看到的**全部**主进程能力。
  *
- * 这里只有六个方法（读快照 / 打开 / 重载 / 提交事务 / 保存 / 两个订阅），没有 `ipcRenderer` 本体、
- * 没有 `fs`、没有任意频道名——渲染层想干别的也没有入口。`contextIsolation` + `sandbox` 都开着。
+ * 这里只有九件事（读快照 / 打开 / 重载 / 提交事务 / 保存 / 导入两段 / 取丢弃报告 / 导出 /
+ * 三个订阅），没有 `ipcRenderer` 本体、没有 `fs`、没有任意频道名——渲染层想干别的也没有入口。
+ * `contextIsolation` + `sandbox` 都开着。
  */
 
 import type { Transaction } from '@sheetdown/model';
 import { contextBridge, ipcRenderer } from 'electron';
 import {
   type ApplyOutcome,
+  type ExportOutcome,
+  type ImportOutcome,
+  type ImportPlanOutcome,
+  type ImportRequest,
+  type ImportSummary,
   IPC,
   type Notice,
   type OpenOutcome,
@@ -24,6 +30,11 @@ const api: SheetdownApi = {
   apply: (transaction: Transaction) =>
     ipcRenderer.invoke(IPC.apply, transaction) as Promise<ApplyOutcome>,
   save: () => ipcRenderer.invoke(IPC.save) as Promise<SaveOutcome>,
+  importXlsx: () => ipcRenderer.invoke(IPC.importXlsx) as Promise<ImportPlanOutcome>,
+  importConfirm: (request: ImportRequest) =>
+    ipcRenderer.invoke(IPC.importConfirm, request) as Promise<ImportOutcome>,
+  getImportReport: () => ipcRenderer.invoke(IPC.importReport) as Promise<ImportSummary | null>,
+  exportXlsx: () => ipcRenderer.invoke(IPC.exportXlsx) as Promise<ExportOutcome>,
   onSnapshotChanged: (listener) => {
     const handler = (_event: unknown, snapshot: WorkbookSnapshot | null): void =>
       listener(snapshot);
@@ -37,6 +48,13 @@ const api: SheetdownApi = {
     ipcRenderer.on(IPC.notice, handler);
     return () => {
       ipcRenderer.removeListener(IPC.notice, handler);
+    };
+  },
+  onImportPlan: (listener) => {
+    const handler = (_event: unknown, request: ImportRequest): void => listener(request);
+    ipcRenderer.on(IPC.importPlan, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.importPlan, handler);
     };
   },
 };

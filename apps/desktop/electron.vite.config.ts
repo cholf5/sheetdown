@@ -10,7 +10,8 @@ const uiRoot = path.resolve(__dirname, '../ui');
  * 壳、一半是界面，构建产物仍然落在 `apps/desktop/out/renderer`。
  *
  * `@sheetdown/*` 不外部化，直接打进主进程包里：它们是 ESM 的 workspace 包，`require()` 进去
- * 要走 Node 的 ESM 互操作，能省掉就省掉。
+ * 要走 Node 的 ESM 互操作，能省掉就省掉。`@sheetdown/xlsx` 也一起打——它依赖的 exceljs / jszip
+ * 是普通 CJS 包，rollup 自己处理，不靠运行时解析。
  */
 export default defineConfig({
   main: {
@@ -21,6 +22,7 @@ export default defineConfig({
           '@sheetdown/codec',
           '@sheetdown/model',
           '@sheetdown/check',
+          '@sheetdown/xlsx',
         ],
       }),
     ],

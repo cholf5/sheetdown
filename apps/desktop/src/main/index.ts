@@ -3,16 +3,27 @@
  *
  * 四条边界：
  * 1. **一个窗口一个 workbook**，不做标签页；同一个目录再打开一次就聚焦已有窗口。
- * 2. 渲染层不碰 fs：打开 / 重载 / 事务 / 保存全在这里做，只把纯 JSON 快照与一句结论发过去。
+ *    唯一例外是**导入**：它永远开新窗口，当前窗口的 workbook 不动（导入不能盖住谁）。
+ * 2. 渲染层不碰 fs：打开 / 重载 / 事务 / 保存 / 导入 / 导出全在这里做，只把纯 JSON 快照与结论发过去。
  * 3. 菜单从共享的命令元数据生成，标题与快捷键没有第二份。
- * 4. **有未保存改动就不默默丢**：关窗与重新加载都先问一句，取消就什么都不做。
+ * 4. **有未保存改动就不默默丢**：关窗、重新加载、导出都先问一句，取消就什么都不做。
+ *    导出还要求"先存再导"——导出的是当前快照，不是盘上那份旧内容。
  */
+import { existsSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Transaction } from '@sheetdown/model';
+import { XlsxExportError } from '@sheetdown/model';
+import { checkWorkbook, createFileSystemStorage } from '@sheetdown/workbook';
 import { app, BrowserWindow, ipcMain, Menu, type MenuItemConstructorOptions } from 'electron';
 import { COMMAND_ID, COMMANDS, type CommandContext, commandById } from '../shared/commands.js';
 import {
   type ApplyOutcome,
+  type ExportOutcome,
+  type ImportOutcome,
+  type ImportPlanOutcome,
+  type ImportRequest,
+  type ImportSummary,
   IPC,
   type Notice,
   type OpenOutcome,
@@ -20,6 +31,8 @@ import {
   type WorkbookSnapshot,
 } from '../shared/ipc.js';
 import { createDialogs, type Dialogs } from './dialogs.js';
+import { checkBlockedMessage, exportBytesFromSnapshot, suggestedXlsxPath } from './export-xlsx.js';
+import { defaultDirectoryName, importXlsxToWorkbook } from './import-xlsx.js';
 import { applyTransaction, loadSession, saveSession, type WorkbookSession } from './session.js';
 
 const isMac = process.platform === 'darwin';
@@ -29,6 +42,14 @@ const dialogs: Dialogs = createDialogs();
 const sessions = new Map<number, WorkbookSession>();
 const windowByDir = new Map<string, BrowserWindow>();
 const windows = new Set<BrowserWindow>();
+
+/**
+ * 导入出来的窗口 → 那份丢弃报告（key 是 workbook 目录）。
+ *
+ * 放在目录上而不是窗口 id 上：新窗口的 id 在 `createWindow()` 之后才有，而报告在写盘成功时
+ * 就已经知道了。渲染层挂载时按自己会话的目录取一次，取完即删（一次性结论，不是持久状态）。
+ */
+const importReports = new Map<string, ImportSummary>();
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -94,6 +115,9 @@ function createWindow(): BrowserWindow {
 
   windows.add(win);
   win.once('ready-to-show', () => win.show());
+  // 标题只由会话快照决定（`workbook • — Sheetdown`）。不拦这一下的话，渲染层
+  // `<title>` 会把刚设好的标题盖回“Sheetdown”——导入开新窗口时最明显。
+  win.on('page-title-updated', (event) => event.preventDefault());
   win.on('focus', refreshMenuState);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.on('close', (event) => {
@@ -143,7 +167,20 @@ function bind(win: BrowserWindow, session: WorkbookSession): void {
   publish(win, session);
 }
 
-async function openDir(dir: string): Promise<OpenOutcome> {
+interface OpenedAt {
+  readonly outcome: OpenOutcome;
+  /** 拿到工作簿的窗口；`outcome` 不是 `ok` 时为 `null` */
+  readonly win: BrowserWindow | null;
+}
+
+/**
+ * 打开一个目录。`alwaysNewWindow` 只有导入用：它必须**另开一个窗口**，当前窗口的 workbook 不动。
+ * 新窗口与普通打开走同一条路径（同一个 `loadSession` / `bind` / `publish`），标题、侧栏、诊断都一样。
+ */
+async function openDir(
+  dir: string,
+  options: { alwaysNewWindow?: boolean } = {},
+): Promise<OpenedAt> {
   const key = dirKey(dir);
   const existing = windowByDir.get(key);
   if (existing !== undefined && !existing.isDestroyed()) {
@@ -153,7 +190,7 @@ async function openDir(dir: string): Promise<OpenOutcome> {
     const session = sessionOf(existing);
     if (session !== null) {
       sendSnapshot(existing, session);
-      return { status: 'ok', snapshot: session.payload };
+      return { outcome: { status: 'ok', snapshot: session.payload }, win: existing };
     }
   }
 
@@ -161,18 +198,18 @@ async function openDir(dir: string): Promise<OpenOutcome> {
   try {
     loaded = await loadSession(dir);
   } catch (error) {
-    return { status: 'error', message: messageOf(error) };
+    return { outcome: { status: 'error', message: messageOf(error) }, win: null };
   }
 
-  const win = targetWindow();
+  const win = options.alwaysNewWindow === true ? createWindow() : targetWindow();
   bind(win, loaded);
-  return { status: 'ok', snapshot: loaded.payload };
+  return { outcome: { status: 'ok', snapshot: loaded.payload }, win };
 }
 
 async function openViaDialog(parent: BrowserWindow | null): Promise<OpenOutcome> {
   const dir = await dialogs.pickWorkbookDir(parent);
   if (dir === null) return { status: 'canceled' };
-  return openDir(dir);
+  return (await openDir(dir)).outcome;
 }
 
 /**
@@ -257,10 +294,170 @@ function noticeOf(outcome: SaveOutcome): Notice {
   };
 }
 
+/* ------------------------------------------------------------------ 导入 */
+
+/**
+ * 第一步：只选不写。挑 xlsx + 目标父目录，给出默认目录名（文件名去扩展名）。
+ * 真正的写盘在 `runImport`；这样用户可以在两步之间改目录名。
+ */
+async function beginImport(win: BrowserWindow | null): Promise<ImportPlanOutcome> {
+  if (win === null) {
+    return { status: 'error', code: null, message: '找不到发起导入的窗口。' };
+  }
+  const sourceFile = await dialogs.pickXlsxFile(win);
+  if (sourceFile === null) return { status: 'canceled' };
+
+  const parentDir = await dialogs.pickParentDir(win, path.dirname(sourceFile));
+  if (parentDir === null) return { status: 'canceled' };
+
+  return {
+    status: 'ok',
+    request: { sourceFile, parentDir, name: defaultDirectoryName(sourceFile) },
+  };
+}
+
+/**
+ * 第二步：写一棵新目录，然后在**新窗口**里用普通打开路径打开它。
+ *
+ * 当前窗口不 bind、不 reload、不动快照——导入不可能盖住谁的 workbook。
+ * 写盘失败（目标非空 / 容量超限 / sheet 名非法）时一个字节也没写，把 code 与一句人话交回去。
+ */
+async function runImport(
+  win: BrowserWindow | null,
+  request: ImportRequest,
+): Promise<ImportOutcome> {
+  if (win === null) {
+    return { status: 'error', code: null, message: '找不到发起导入的窗口。' };
+  }
+
+  let outcome: ImportOutcome;
+  try {
+    outcome = await importXlsxToWorkbook(request);
+  } catch (error) {
+    return { status: 'error', code: null, message: messageOf(error) };
+  }
+  if (outcome.status !== 'ok') return outcome;
+
+  importReports.set(dirKey(outcome.summary.dir), outcome.summary);
+  const opened = await openDir(outcome.summary.dir, { alwaysNewWindow: true });
+  if (opened.outcome.status !== 'ok' || opened.win === null) {
+    const detail = opened.outcome.status === 'error' ? opened.outcome.message : '未知原因';
+    return {
+      status: 'error',
+      code: 'open-failed',
+      message: `已写入 ${outcome.summary.dir}，但新窗口没打开：${detail}`,
+    };
+  }
+
+  notice(win, 'info', `已导入到 ${outcome.summary.dir}（在新窗口打开）`);
+  return outcome;
+}
+
+function isImportRequest(value: unknown): value is ImportRequest {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as { sourceFile?: unknown; parentDir?: unknown; name?: unknown };
+  return (
+    typeof record.sourceFile === 'string' &&
+    typeof record.parentDir === 'string' &&
+    typeof record.name === 'string'
+  );
+}
+
+/* ------------------------------------------------------------------ 导出 */
+
+function exportNotice(outcome: ExportOutcome): Notice {
+  if (outcome.status === 'ok') {
+    return {
+      level: 'info',
+      message: `已导出 ${outcome.sheets.length} 个 sheet 到 ${outcome.path}`,
+    };
+  }
+  if (outcome.status === 'canceled') {
+    if (outcome.reason === 'dirty')
+      return { level: 'info', message: '导出已取消：还没保存的改动没有落盘，不导出。' };
+    if (outcome.reason === 'target-exists') {
+      return { level: 'info', message: '导出已取消：目标文件已存在，没有覆盖。' };
+    }
+    return { level: 'info', message: '导出已取消。' };
+  }
+  return {
+    level: 'error',
+    message: `${outcome.code}：${outcome.message}`,
+  };
+}
+
+/**
+ * 导出：脏就先存（可取消）→ 跑 check（有 error 不导）→ 选目标（已存在默认拒）→ 从**快照**导。
+ *
+ * 导出内容不读盘：`session.document.snapshot()` 才是"用户眼前这份"。存不下去就中止，
+ * 绝不退回"导刚才盘上那份旧内容"——那是用户最看不见的一种数据错。
+ */
+async function runExport(
+  win: BrowserWindow | null,
+  session: WorkbookSession | null,
+): Promise<ExportOutcome> {
+  if (win === null || session === null) {
+    return { status: 'error', code: null, message: '还没有打开 workbook。' };
+  }
+
+  if (session.payload.dirty.length > 0) {
+    const count = session.payload.dirty.length;
+    const proceed = dialogs.confirmSaveBeforeExport(
+      win,
+      `${session.payload.title} 还有 ${count} 处未保存的改动。先保存，再导出这份内容？`,
+    );
+    if (!proceed) return { status: 'canceled', reason: 'dirty' };
+
+    const saved = await runSave(win, session);
+    if (saved.status !== 'ok') {
+      return {
+        status: 'error',
+        code: saved.code ?? 'save/failed',
+        message: `保存没成功，导出已中止：${saved.message}`,
+      };
+    }
+  }
+
+  // check 读的是磁盘；走到这里快照与磁盘一致（刚存过），所以它描述的就是要导出的内容。
+  const check = await checkWorkbook(createFileSystemStorage(), session.dir);
+  if (check.summary.errors > 0) {
+    return {
+      status: 'blocked',
+      code: 'check/errors',
+      message: checkBlockedMessage(check.issues),
+      issues: check.issues,
+    };
+  }
+
+  const target = await dialogs.pickXlsxTarget(win, suggestedXlsxPath(session.dir));
+  if (target === null) return { status: 'canceled', reason: 'path' };
+
+  // 与 `sd export` 一致：已存在默认拒绝，要覆盖得显式确认。
+  if (existsSync(target) && !dialogs.confirmOverwrite(win, target)) {
+    return { status: 'canceled', reason: 'target-exists' };
+  }
+
+  try {
+    const { bytes, sheets } = await exportBytesFromSnapshot(session.document.snapshot());
+    await writeFile(target, bytes);
+    return { status: 'ok', path: target, sheets };
+  } catch (error) {
+    return {
+      status: 'error',
+      code: error instanceof XlsxExportError ? error.reason : null,
+      message: messageOf(error),
+    };
+  }
+}
+
+/* ------------------------------------------------------------------ 菜单 */
+
 function menuTemplate(): MenuItemConstructorOptions[] {
   const open = commandById(COMMAND_ID.open);
   const reload = commandById(COMMAND_ID.reload);
   const save = commandById(COMMAND_ID.save);
+  const importXlsx = commandById(COMMAND_ID.importXlsx);
+  const exportXlsx = commandById(COMMAND_ID.exportXlsx);
 
   const saveItem: MenuItemConstructorOptions = {
     id: save.id,
@@ -281,6 +478,37 @@ function menuTemplate(): MenuItemConstructorOptions[] {
       label: open.title,
       ...(open.shortcut === null ? {} : { accelerator: open.shortcut }),
       click: () => void openViaDialog(BrowserWindow.getFocusedWindow()),
+    },
+    {
+      id: importXlsx.id,
+      label: importXlsx.title,
+      click: () => {
+        const win = BrowserWindow.getFocusedWindow();
+        void beginImport(win).then((outcome) => {
+          if (win === null || outcome.status === 'canceled') return;
+          if (outcome.status === 'error') {
+            notice(
+              win,
+              'error',
+              outcome.code === null ? outcome.message : `${outcome.code}：${outcome.message}`,
+            );
+            return;
+          }
+          // 菜单没有调用方接返回值：把计划推给渲染层，让它弹"改目录名"那一步。
+          win.webContents.send(IPC.importPlan, outcome.request);
+        });
+      },
+    },
+    {
+      id: exportXlsx.id,
+      label: exportXlsx.title,
+      enabled: false,
+      click: () => {
+        const win = BrowserWindow.getFocusedWindow();
+        void runExport(win, sessionOf(win)).then((outcome) => {
+          if (win !== null) notice(win, ...exportNoticePair(outcome));
+        });
+      },
     },
     saveItem,
     {
@@ -316,6 +544,11 @@ function noticePair(outcome: SaveOutcome): [Notice['level'], string] {
   return [level, message];
 }
 
+function exportNoticePair(outcome: ExportOutcome): [Notice['level'], string] {
+  const { level, message } = exportNotice(outcome);
+  return [level, message];
+}
+
 /** 菜单项的可用状态跟着"当前聚焦窗口有没有 workbook / 有没有未保存改动"走。 */
 function refreshMenuState(): void {
   const menu = Menu.getApplicationMenu();
@@ -342,6 +575,36 @@ ipcMain.handle(IPC.getSnapshot, (event) => {
 ipcMain.handle(IPC.open, (event) => openViaDialog(BrowserWindow.fromWebContents(event.sender)));
 
 ipcMain.handle(IPC.reload, (event) => reloadWindow(BrowserWindow.fromWebContents(event.sender)));
+
+ipcMain.handle(IPC.importXlsx, (event) => beginImport(BrowserWindow.fromWebContents(event.sender)));
+
+ipcMain.handle(IPC.importConfirm, (event, request: unknown): Promise<ImportOutcome> => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!isImportRequest(request)) {
+    return Promise.resolve({
+      status: 'error',
+      code: 'invalid-request',
+      message: '导入参数形状不合法：应当是 { sourceFile, parentDir, name }。',
+    });
+  }
+  return runImport(win, request);
+});
+
+ipcMain.handle(IPC.importReport, (event): ImportSummary | null => {
+  const session = sessionOf(BrowserWindow.fromWebContents(event.sender));
+  if (session === null) return null;
+  const key = dirKey(session.dir);
+  const summary = importReports.get(key);
+  if (summary === undefined) return null;
+  // 一次性结论：取走就删，避免"关掉再打开"时凭空冒出一份旧的丢弃报告。
+  importReports.delete(key);
+  return summary;
+});
+
+ipcMain.handle(IPC.exportXlsx, async (event): Promise<ExportOutcome> => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  return runExport(win, sessionOf(win));
+});
 
 ipcMain.handle(IPC.apply, (event, transaction: unknown): ApplyOutcome => {
   const win = BrowserWindow.fromWebContents(event.sender);

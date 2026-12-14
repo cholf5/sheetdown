@@ -6,16 +6,18 @@
  * `run` 的**实现**按端分开（主进程跑原生动作，渲染层跑状态切换）——同一个 id 在一个进程里
  * 只注册一次，所以不存在"两套菜单各写一遍标题"的机会。
  *
- * 登记十五个：打开、重新加载、保存、切换 sheet（选一张）、下一张 sheet，
+ * 登记十七个：打开、重新加载、保存、导入 xlsx、导出 xlsx、切换 sheet（选一张）、下一张 sheet，
  * 以及十个只走我们自己的样式命令（加粗 / 斜体 / 下划线 / 删除线 / 换行 / 字号 /
  * 字体色 / 背景色 / 水平对齐 / 垂直对齐）。
- * "保存"只在有 workbook 且有未保存改动时可用——没有 diff 的保存是纯粹的噪音。
+ * “保存”只在有 workbook 且有未保存改动时可用——没有 diff 的保存是纯粹的噪音。“导出”只跟 workbook 走。
  */
 
 export const COMMAND_ID = {
   open: 'workbook.open',
   reload: 'workbook.reload',
   save: 'workbook.save',
+  importXlsx: 'workbook.import',
+  exportXlsx: 'workbook.export',
   selectSheet: 'sheet.select',
   nextSheet: 'sheet.next',
   styleBold: 'style.bold',
@@ -67,6 +69,19 @@ export const COMMANDS: readonly CommandMeta[] = [
     title: '保存',
     shortcut: 'CmdOrCtrl+S',
     isEnabled: (context) => context.hasWorkbook && context.dirty,
+  },
+  {
+    // 导入永远开新窗口，所以空状态（还没打开 workbook）也能导入。
+    id: COMMAND_ID.importXlsx,
+    title: '导入 xlsx…',
+    shortcut: null,
+    isEnabled: () => true,
+  },
+  {
+    id: COMMAND_ID.exportXlsx,
+    title: '导出 xlsx…',
+    shortcut: null,
+    isEnabled: (context) => context.hasWorkbook,
   },
   {
     id: COMMAND_ID.selectSheet,
