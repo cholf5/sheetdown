@@ -38,6 +38,10 @@ interface Grid {
   rowCount: number;
   columnCount: number;
   columnWidths: readonly (number | null)[];   // 像素；null = 默认列宽
+  rowHeights: readonly (number | null)[];     // 像素；null = 默认行高
+  hiddenColumns: readonly boolean[];          // 隐藏列
+  hiddenRows: readonly boolean[];
+  cellStyles: Readonly<Record<string, ResolvedCellStyle>>; // key `row:col`（0 起算）
   freeze: { rows: number; columns: number };  // meta 的 freeze_rows / freeze_cols
 }
 
@@ -47,6 +51,10 @@ type GridCell = readonly ['text' | 'number', string];
 单元格带判别式：`['number', '001']` 与 `['text', '123']` 是两种东西，哪怕显示出来一个是 `001`、
 一个是 `123`。类型不参与渲染（一律按字面量文本显示，`001` 不会变成 `1`），但必须跟着走过投影——
 `fromGrid` 靠它，而不是靠"看起来像不像数字"。
+
+样式也只在主进程算：`style.css` 由主进程用 codec 的 `resolveSheetStyle` 按**属性**层叠成
+`ResolvedSheetStyle`，`cellStyles` 保留三态——属性不在对象上 = 没提到，`null` = 显式取消，
+具体值 = 设上。渲染层只吃这份结果，不遍历规则、不解析 CSS。
 
 ## fromGrid：一次动作 = 一笔事务
 
@@ -62,7 +70,7 @@ type GridCell = readonly ['text' | 'number', string];
 真正的 diff 排到一个 0ms 宏任务里统一算一次，于是撤销回灌、批量粘贴都不会变成几十笔。
 主进程拒了这笔（`apply` 返回 `rejected`），适配器把网格退回原值——界面不显示一个不存在的事实。
 
-样式与公式**这一轮不产生事务**：样式本来就不渲染；用户敲进来的 `=…` 会被拦下并提示"公式编辑下一轮再做"，
+样式**这一轮只读**：`style.css` 渲染到 Univer，但不产生事务；用户敲进来的 `=…` 会被拦下并提示"公式编辑下一轮再做"，
 绝不把公式写成文本存盘。
 
 ## 命令注册表
@@ -99,7 +107,7 @@ Univer 侧只拆了两道闸：`workbook.setEditable(true)`，以及不渲染工
 
 `checkWorkbook` 的输出**原样**展示（级别 / code / 文件与位置 / 消息 / 统计），UI 不新增、
 不合并、不重新判断任何一条。它读的是**磁盘**，所以有未保存改动时它描述的是盘上那份——
-`dirty` 就是在提醒这件事。样式渲染下一轮。
+`dirty` 就是在提醒这件事。样式渲染已只读接入，样式编辑下一轮。
 
 ## 编辑回路的粒度约定
 
