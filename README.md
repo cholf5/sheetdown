@@ -3,11 +3,14 @@
 **Sheetdown is Excel as Markdown** — 一个用纯文本存放的表格工作簿：workbook 是目录，sheet 是子目录，
 数据用 TSV，样式用受限 CSS，元信息用 TOML。
 
-> 状态：**编辑 / 保存 / 样式 / xlsx 导入导出打通。** CLI（`sd check/import/export/fmt/init`）、格式层与
+> 状态：**编辑 / 保存 / 样式 / xlsx 导入导出打通；能打 Windows 安装包。** CLI（`sd check/import/export/fmt/init`）、格式层与
 > Document 引擎已完成；桌面壳能打开 workbook、在网格上改单元格、`Ctrl/Cmd+S` 保存，按 `style.css` 渲染
 > 格式并通过工具栏改样式，导入 xlsx 会**新开窗口**并给出丢弃报告的摘要与明细，导出走**当前快照**
 > （有未保存改动先存、有 error 不导、目标已存在默认拒绝覆盖）。保存只改该改的字节（行级 patch，
 > CRLF / BOM / 未触碰的行逐字节保留）。样式改动目前不可撤销（撤销栈只覆盖单元格值）；公式编辑还没开始。
+>
+> 当前版本 **`0.1.0-alpha.1`，尚未发布**：能产出 NSIS 安装包与免安装 zip（未签名，未接自动更新，
+> 也还没有 GitHub Release）。打包与本地验证的口径见 [docs/build.md](docs/build.md)。
 
 ## 为什么
 
@@ -86,11 +89,18 @@ npm run conformance
 # 桌面壳（Electron）
 npm run dev          # 构建 packages + 启动壳，Ctrl/Cmd+O 打开一个 workbook 目录
 npm run e2e          # 构建 + Playwright 的 Electron e2e（Linux CI 里用 xvfb-run）
+
+# 打包（产物在 apps/desktop/release，未签名、不发布）
+npm run dist:win     # Windows：NSIS 安装包 + 免安装 zip
+npm run dist:mac     # macOS：dmg（arm64）
+npm run dist:linux   # Linux：AppImage
+npm run e2e:packaged # 打包 → 解 zip → 用解出来的 exe 跑冒烟
 ```
 
-`npm run verify` 串起依赖自检 / typecheck / lint / 单测 / 黄金用例；e2e 单独一条，
-因为它要启动真正的 Electron。两个 app 的说明见 [apps/desktop/README.md](apps/desktop/README.md)
-与 [apps/ui/README.md](apps/ui/README.md)。
+`npm run verify` 串起依赖自检 / typecheck / lint / 单测 / 黄金用例；e2e 与打包各自一条，
+因为它们要启动真正的 Electron、也都比 verify 慢得多。两个 app 的说明见
+[apps/desktop/README.md](apps/desktop/README.md) 与 [apps/ui/README.md](apps/ui/README.md)；
+打包、未签名提示与手工验证步骤见 [docs/build.md](docs/build.md)。
 
 需要 Node 24 及以上（当前 LTS 是 26，见 `.nvmrc`）。贡献流程与规矩见 [CONTRIBUTING.md](CONTRIBUTING.md)，
 设计取舍见 [docs/architecture.md](docs/architecture.md) 与 [docs/decisions.md](docs/decisions.md)；

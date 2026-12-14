@@ -209,6 +209,8 @@ xlsx → `ImportResult` + 丢弃报告 → Document；Document → xlsx（公式
 - 仓库：新 repo（清理内部引用）；Apache-2.0；CONTRIBUTING / CODE_OF_CONDUCT / ADR。
 - 文档：README（5 分钟）、spec 站、架构、迁移指南。
 - 发布：GitHub Releases；electron-updater；Windows NSIS、macOS dmg、Linux AppImage / deb；签名可选。
+  当前状态：**只到“能打本地包”**——三个平台各一个产物、未签名、未接 electron-updater、没有发布流程，
+  口径见 [build.md](build.md)。
 - i18n：en / zh 从第一天。
 - 兼容：格式与内部 v2 一致，内部团队可试用。
 

@@ -15,7 +15,9 @@ apps/desktop/
   src/preload/index.ts      # contextBridge 暴露的全部能力
   src/shared/ipc.ts         # IPC 频道与纯 JSON 快照类型（渲染层也 import 这一份）
   src/shared/commands.ts    # 命令注册表的元数据（id / title / shortcut / enabled）
-  e2e/                      # Playwright + Electron 的 e2e 与它现造的 fixture
+  e2e/                      # Playwright + Electron 的 e2e 与它现造的 fixture；packaged.test.mjs 跑打包产物
+  electron-builder.yml      # 打包配置：白名单 files、asar、NSIS / dmg / AppImage
+  build/                    # 占位图标（icon.ico / icon.png），由 scripts/make-icon.mjs 生成
 ```
 
 ## 端口
@@ -79,6 +81,20 @@ npm run e2e          # 构建 + 跑 Playwright 的 Electron e2e
 ```bash
 ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ node node_modules/electron/install.js
 ```
+
+## 打包
+
+```bash
+npm run dist:win     # → apps/desktop/release/Sheetdown-<version>-setup-x64.exe + ...-win.zip
+npm run pack         # → apps/desktop/release/win-unpacked/（不压缩）
+npm run e2e:packaged # 打包 → 解 zip → 用解出来的 exe 跑 packaged.test.mjs
+```
+
+打包进产物的只有 `out/`（主进程 / preload / 渲染层）与一个没有 dependencies 的 `package.json`：
+`@sheetdown/*` 与 exceljs / jszip 在 `electron.vite.config.ts` 里已经打进 `out/main/index.js`，
+所以运行时不需要任何 `node_modules`，asar 也不需要 `asarUnpack`。主进程所有路径从 `__dirname` 推，
+不依赖 `process.cwd()`（打包后它的值是用户启动的位置）。细节、未签名提示与手工验证步骤见
+[docs/build.md](../../docs/build.md)。
 
 ## 手动验证
 

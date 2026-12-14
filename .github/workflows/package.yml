@@ -1,0 +1,59 @@
+# 打包：三平台各产一个可安装产物，**只上传 artifact**。
+#
+# 三条边界，与 ci.yml 分开正是为了它们：
+# 1. 不发布：没有 GH_TOKEN、没有 publish 配置、没有 tag 触发；
+# 2. 不签名：Windows / macOS 的产物对用户来说都是"未签名"，见 docs/build.md；
+# 3. 不进 verify：代码对不对（ci.yml）与能不能装（这里）是两件事，失败要能分清。
+#
+# 「不要产出往哪放」的答案在这个文件的最后：upload-artifact，仅此而已。
+name: Package
+
+on:
+  # 需要包的时候手动点一下；不用每次 push 都烧三台 runner 的分钟数。
+  workflow_dispatch:
+  # main 上的每个提交都可以随时拿到一份可安装的包（不发布）。
+  push:
+    branches: [main]
+
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # `@sheetdown/*` 要先有 dist 才能进 out/main 的 bundle；electron-builder 只吃 out/
+      - name: Build
+        run: npm run build
+
+      # 当前平台的产物：windows = nsis + zip、macOS = dmg(arm64)、linux = AppImage
+      - name: Package
+        run: npm run dist
+
+      # 只上传产物本身：把 blockmap / builder-debug 这类中间文件挡在外面
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sheetdown-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.zip
+            apps/desktop/release/*.dmg
+            apps/desktop/release/*.AppImage
