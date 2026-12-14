@@ -7,7 +7,13 @@ import type { Row, SheetData } from '@sheetdown/model';
 import { isEmptyCell } from '@sheetdown/model';
 import { encodeCell } from './escape.js';
 
-function serializeRow(row: Row): string {
+/**
+ * 一行数据 → 文件里的一行**内容**（不含行终符）。
+ *
+ * 导出的唯一理由是 Document 的行级 patch：它只替换行内容，行终符由原文件继承。
+ * 不许在别处复制一份转义逻辑——那就是第二条序列化路径。
+ */
+export function serializeRow(row: Row): string {
   // 行末空单元格一律省略：解析会把短行补齐，省略不丢信息；不省则每次保存都会多一排制表符。
   let end = row.length;
   while (end > 0) {

@@ -42,6 +42,11 @@ export function memoryStorage(files: Record<string, string> = {}): Storage {
       return fileMap.get(file) ?? null;
     },
 
+    async readBytes(file: string): Promise<Uint8Array | null> {
+      const text = fileMap.get(file);
+      return text === undefined ? null : new TextEncoder().encode(text);
+    },
+
     async writeText(file: string, content: string): Promise<void> {
       fileMap.set(file, content);
       addParents(file);

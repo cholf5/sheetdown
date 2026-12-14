@@ -32,6 +32,16 @@ export function createFileSystemStorage(): Storage {
       }
     },
 
+    async readBytes(file: string): Promise<Uint8Array | null> {
+      try {
+        // 不用 `readFile(file, 'utf8')`：那会把非法 UTF-8 换成 U+FFFD，字节就没了。
+        return await readFile(file);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+      }
+    },
+
     async writeText(file: string, content: string): Promise<void> {
       await mkdir(path.dirname(file), { recursive: true });
       const temporary = temporaryFileFor(file);

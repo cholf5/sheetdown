@@ -20,6 +20,6 @@ export { canonicalizeIndex, loadIndex, saveIndex } from './index-sd.js';
 export { loadMeta, saveMeta } from './meta.js';
 export { parseTsv } from './parse.js';
 export { colIndex, colName, parseSelector, selectorKind } from './selector.js';
-export { serializeTsv } from './serialize.js';
+export { serializeRow, serializeTsv } from './serialize.js';
 export { parseStyleCss, serializeStyleCss } from './style.js';
 export { checkStyle } from './style-check.js';

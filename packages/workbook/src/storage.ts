@@ -14,6 +14,15 @@ export interface Storage {
   /** 读文本；文件不存在返回 `null`，不抛异常。 */
   readText(path: string): Promise<string | null>;
   /**
+   * 读原始字节；文件不存在返回 `null`，不抛异常。
+   *
+   * 可选：Document 的 baseline 是**字节**（设计 `docs/design/document.md` §2.1），
+   * 它必须能校验 `encode(text) === bytes`——`readText` 会把非法 UTF-8 换成 U+FFFD，
+   * 写回去就是静默数据损坏。缺这个方法时实现只能退化成"读文本 + 认为可逆"，
+   * 那条路不许用来 patch。
+   */
+  readBytes?(path: string): Promise<Uint8Array | null>;
+  /**
    * 覆盖写一个文本文件。父目录不存在要自己创建。
    *
    * **契约：要么完全成功，要么目标文件不变。** 实现必须用"同目录临时文件 → rename"这类原子替换，
