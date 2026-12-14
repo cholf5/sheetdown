@@ -52,7 +52,6 @@ Sheetdown 是"Excel 的 Markdown"：workbook 是目录，sheet 是子目录；�
 
 ```
 packages/
-  spec/          规范（语义冻结；变更走 RFC）
   model/         纯类型 + 不变量
   codec/         tsv / style / meta / formula
   workbook/      Document 引擎
@@ -65,6 +64,8 @@ apps/
   ui/            React + Univer 投影 + 命令注册表
   mcp/           Agent bridge（v0.2）
 ```
+
+规范文档在仓库顶层 `spec/`，语义冻结、变更走 RFC。
 
 依赖方向：
 
