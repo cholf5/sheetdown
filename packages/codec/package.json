@@ -19,6 +19,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit"
   },
   "dependencies": {
-    "@sheetdown/model": "*"
+    "@sheetdown/model": "*",
+    "smol-toml": "^1.9.1"
   }
 }
