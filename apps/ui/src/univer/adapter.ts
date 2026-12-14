@@ -19,7 +19,9 @@
 import {
   BooleanNumber,
   HorizontalAlign,
+  ICommandService,
   type IStyleData,
+  RANGE_TYPE,
   VerticalAlign,
   WrapStrategy,
 } from '@univerjs/core';
@@ -37,8 +39,13 @@ import '@univerjs/preset-sheets-core/lib/index.css';
 import type { ResolvedCellStyle, Transaction } from '@sheetdown/model';
 import { fromGrid, type GridEdit } from '../grid-edit';
 import type { Grid } from '../grid-projection';
+import type { StyleSelection } from '../grid-style';
 
 const SHEET_ID = 'sheetdown-sheet';
+/** 直接执行 Univer 的 mutation（不进 undo 栈）——样式同步只替代“投影”，不把样式塞进值撤销。 */
+const SET_RANGE_VALUES_MUTATION = 'sheet.mutation.set-range-values';
+const SET_ROW_DATA_MUTATION = 'sheet.mutation.set-row-data';
+const SET_COL_DATA_MUTATION = 'sheet.mutation.set-col-data';
 
 /** 一次动作折成事务之后交给上层的回调；返回 `false` = 主进程拒了，适配器负责把网格退回原值。 */
 export type EditHandler = (transaction: Transaction) => boolean | Promise<boolean>;
@@ -66,16 +73,27 @@ export interface SheetdownProbe {
   freeze(): { rows: number; columns: number };
   /** 把光标放到某个格子上（等价于点它一下）；**不写任何值** */
   select(a1: string): boolean;
+  /** 当前工作簿对象 id（e2e 用它断言“没有重建”） */
+  workbookId(): string | null;
+  /** 当前选区（读 Univer 的选择模型，含整行/整列/整表类型） */
+  selection(): SheetdownSelection | null;
   /** 到目前为止向主进程交过多少笔事务（e2e 靠它断言“一次动作 = 一笔”） */
   transactions(): number;
 }
 
+export interface SheetdownSelection extends StyleSelection {
+  /** Univer 的 A1 记法，如 `B2` / `B2:C3` */
+  readonly a1: string;
+}
+
 export interface GridAdapter {
   /**
-   * 把一份网格投影到界面上。同一张表、同一份形状就就地同步值（不重建工作簿，保住选区与正在编辑的
-   * 格子）；换表 / 换 workbook / 形状或列宽变了才重建。
+   * 把一份网格投影到界面上。同一张表、同一份形状就就地同步值与样式（不重建工作簿，保住选区与
+   * 正在编辑的格子）；换表 / 换 workbook / 形状变了才重建。
    */
   project(grid: Grid): void;
+  /** 当前选区；没有选区或还没挂表返回 `null` */
+  selection(): StyleSelection | null;
   /** 注册"一次动作 → 一笔事务"的回调；重复注册替换旧的 */
   onEdit(handler: EditHandler): void;
   /** 公式编辑这轮不做：用户敲进来的 `=…` 不进事务，只用这句话告诉他为什么 */
@@ -312,7 +330,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   });
 
   let shown: Grid | null = null;
-  /** 决定“重建还是就地同步”的那一半身份：换表、换形状、换列宽都不再是同一份投影。 */
+  /** 决定“重建还是就地同步”的那一半身份：只有换表 / 换形状 / 冻结变了才重建；样式与列宽都就地同步。 */
   let shownKey = '';
   /** 我们最后一次认可的文本矩阵（改前的样子）；每次动作结束后前进。 */
   let baseline: string[][] = [];
@@ -379,9 +397,126 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       range.activate();
       return true;
     },
+    workbookId: () => univerAPI.getActiveWorkbook()?.getId() ?? null,
+    selection: () => activeSelectionInfo(),
     transactions: () => transactionCount,
   };
   window.sheetdownProbe = probe;
+
+  /** 读当前选区：整行 / 整列 / 整表由 rangeType 判定，不靠尺寸猜。 */
+  function activeSelectionInfo(): SheetdownSelection | null {
+    const worksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (worksheet === undefined) return null;
+    const selected = worksheet.getSelection()?.getActiveRange() ?? worksheet.getActiveRange();
+    if (selected === null || selected === undefined) return null;
+    const range = selected.getRange();
+    const rangeType = range.rangeType ?? RANGE_TYPE.NORMAL;
+    const kind: StyleSelection['kind'] =
+      rangeType === RANGE_TYPE.ROW
+        ? 'rows'
+        : rangeType === RANGE_TYPE.COLUMN
+          ? 'columns'
+          : rangeType === RANGE_TYPE.ALL
+            ? 'all'
+            : 'cells';
+    return {
+      kind,
+      row: range.startRow,
+      col: range.startColumn,
+      rows: range.endRow - range.startRow + 1,
+      cols: range.endColumn - range.startColumn + 1,
+      a1: selected.getA1Notation(),
+    };
+  }
+
+  /** 直接执行 Univer mutation：走 onCommandExecuted（会重绘），但不进 undo 栈。 */
+  function executeMutation(id: string, params: Record<string, unknown>): void {
+    const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (fWorksheet === undefined) return;
+    const worksheet = fWorksheet.getSheet();
+    const commands = fWorksheet.getInject().get(ICommandService);
+    commands.syncExecuteCommand(id, {
+      unitId: worksheet.getUnitId(),
+      subUnitId: worksheet.getSheetId(),
+      ...params,
+    });
+  }
+
+  type RowMutation = { h?: number | undefined; hd?: BooleanNumber | undefined };
+  type ColumnMutation = { w?: number | undefined; hd?: BooleanNumber | undefined };
+
+  /** 把样式 / 行高隐藏 / 列宽隐藏的差异就地推给 Univer（不 dispose、不重建）。 */
+  function syncPresentation(previous: Grid, next: Grid): void {
+    const cellValue: Record<number, Record<number, { s: IStyleData | null }>> = {};
+    const keys = new Set([...Object.keys(previous.cellStyles), ...Object.keys(next.cellStyles)]);
+    for (const key of keys) {
+      const before = previous.cellStyles[key];
+      const after = next.cellStyles[key];
+      if (JSON.stringify(before ?? null) === JSON.stringify(after ?? null)) continue;
+      const [rowText = '-1', colText = '-1'] = key.split(':');
+      const row = Number(rowText);
+      const col = Number(colText);
+      if (row < 0 || col < 0) continue;
+      const mapped = after === undefined ? {} : toUniverStyle(after);
+      const style = Object.keys(mapped).length === 0 ? null : mapped;
+      const line = cellValue[row] ?? {};
+      line[col] = { s: style };
+      cellValue[row] = line;
+    }
+    if (Object.keys(cellValue).length > 0) {
+      executeMutation(SET_RANGE_VALUES_MUTATION, { cellValue, isOverrideStyle: true });
+    }
+
+    const rowData: Record<number, RowMutation | null> = {};
+    const rowCount = Math.max(
+      previous.rowHeights.length,
+      next.rowHeights.length,
+      previous.hiddenRows.length,
+      next.hiddenRows.length,
+    );
+    for (let row = 0; row < rowCount; row += 1) {
+      const oldHeight = previous.rowHeights[row] ?? null;
+      const newHeight = next.rowHeights[row] ?? null;
+      const oldHidden = previous.hiddenRows[row] ?? false;
+      const newHidden = next.hiddenRows[row] ?? false;
+      if (oldHeight === newHeight && oldHidden === newHidden) continue;
+      rowData[row] =
+        newHeight === null && !newHidden
+          ? null
+          : {
+              h: newHeight === null ? undefined : newHeight,
+              hd: newHidden ? BooleanNumber.TRUE : undefined,
+            };
+    }
+    if (Object.keys(rowData).length > 0) {
+      executeMutation(SET_ROW_DATA_MUTATION, { rowData });
+    }
+
+    const columnData: Record<number, ColumnMutation | null> = {};
+    const columnCount = Math.max(
+      previous.columnWidths.length,
+      next.columnWidths.length,
+      previous.hiddenColumns.length,
+      next.hiddenColumns.length,
+    );
+    for (let col = 0; col < columnCount; col += 1) {
+      const oldWidth = previous.columnWidths[col] ?? null;
+      const newWidth = next.columnWidths[col] ?? null;
+      const oldHidden = previous.hiddenColumns[col] ?? false;
+      const newHidden = next.hiddenColumns[col] ?? false;
+      if (oldWidth === newWidth && oldHidden === newHidden) continue;
+      columnData[col] =
+        newWidth === null && !newHidden
+          ? null
+          : {
+              w: newWidth === null ? undefined : newWidth,
+              hd: newHidden ? BooleanNumber.TRUE : undefined,
+            };
+    }
+    if (Object.keys(columnData).length > 0) {
+      executeMutation(SET_COL_DATA_MUTATION, { columnData });
+    }
+  }
 
   /** 把值写回网格（`muted` 期间不会反过来触发一次事务）。 */
   function writeValues(values: readonly (readonly string[])[]): void {
@@ -462,6 +597,17 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       }
       sync(grid);
     },
+    selection(): StyleSelection | null {
+      const info = activeSelectionInfo();
+      if (info === null) return null;
+      return {
+        kind: info.kind,
+        row: info.row,
+        col: info.col,
+        rows: info.rows,
+        cols: info.cols,
+      };
+    },
     onEdit(next: EditHandler): void {
       handler = next;
     },
@@ -479,6 +625,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   };
 
   function projectionKey(grid: Grid): string {
+    // 样式、行高、隐藏、列宽都不参与重建判定：它们走 sync 就地增量推给 Univer。
     return [
       grid.sheet,
       grid.title,
@@ -486,11 +633,6 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       grid.freeze.columns,
       grid.rowCount,
       grid.columnCount,
-      grid.columnWidths.join(','),
-      grid.rowHeights.join(','),
-      grid.hiddenColumns.map((hidden) => (hidden ? '1' : '0')).join(''),
-      grid.hiddenRows.map((hidden) => (hidden ? '1' : '0')).join(''),
-      JSON.stringify(grid.cellStyles),
     ].join('|');
   }
 
@@ -508,13 +650,22 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     listeners.push(() => subscription.dispose());
   }
 
-  /** 同一张表、同一形状：只把与 Univer 现值不同的格子写回去（吸收改动 / 保存后的归一）。 */
+  /** 同一张表、同一形状：只推变了的值与样式（含隐藏 / 宽高），不 dispose 工作表。 */
   function sync(grid: Grid): void {
+    const previous = shown;
     shown = grid;
     const next = sized(matrixOf(grid), Math.max(grid.rowCount, 1), Math.max(grid.columnCount, 1));
     const current = readValues();
     const changed = diffEdits(current, next).length > 0;
     baseline = next;
     if (changed) writeValues(next);
+    if (previous !== null) {
+      muted = true;
+      try {
+        syncPresentation(previous, grid);
+      } finally {
+        muted = false;
+      }
+    }
   }
 }
