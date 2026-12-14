@@ -50,3 +50,24 @@ jobs:
       # fmt 的目标形态与 sd check 的 layout/not-canonical 必须同源：夹具在临时副本里跑，不污染工作树
       - name: sd fmt --check
         run: npm run check:fmt
+
+  e2e:
+    name: e2e / Electron (ubuntu, xvfb)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      # 真的启动 Electron：Linux 上要虚拟显示器，也要放开容器里的 sandbox
+      - name: e2e
+        run: xvfb-run --auto-servernum npm run e2e

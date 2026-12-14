@@ -3,7 +3,8 @@
 **Sheetdown is Excel as Markdown** — 一个用纯文本存放的表格工作簿：workbook 是目录，sheet 是子目录，
 数据用 TSV，样式用受限 CSS，元信息用 TOML。
 
-> 状态：**骨架阶段，尚不可用。** 当前仓库只有包边界、规范与架构文档，没有可运行的编辑器或 CLI。
+> 状态：**只读预览可用。** CLI（`sd check/import/export/fmt/init`）、格式层与 Document 引擎已完成；
+> 桌面壳能打开 workbook、只读渲染网格、原样显示 `sd check` 的诊断。编辑与保存还没开始。
 
 ## 为什么
 
@@ -61,8 +62,8 @@ packages/
   conformance/   黄金用例 + runner
   cli/           sd
 apps/
-  desktop/       桌面壳（v0.1 主体，未开始）
-  ui/            React + Univer 渲染层（v0.1 主体，未开始）
+  desktop/       桌面壳：窗口 / 菜单 / 端口实现 / IPC（只读预览）
+  ui/            React + Univer 渲染层：网格投影 / 命令注册表 / 诊断面板
 spec/            公开格式规范
 docs/            架构与决策记录
 ```
@@ -77,7 +78,16 @@ npm install
 npm run typecheck
 npm run lint
 npm test
+npm run conformance
+
+# 桌面壳（Electron）
+npm run dev          # 构建 packages + 启动壳，Ctrl/Cmd+O 打开一个 workbook 目录
+npm run e2e          # 构建 + Playwright 的 Electron e2e（Linux CI 里用 xvfb-run）
 ```
+
+`npm run verify` 串起依赖自检 / typecheck / lint / 单测 / 黄金用例；e2e 单独一条，
+因为它要启动真正的 Electron。两个 app 的说明见 [apps/desktop/README.md](apps/desktop/README.md)
+与 [apps/ui/README.md](apps/ui/README.md)。
 
 需要 Node 24 及以上（当前 LTS 是 26，见 `.nvmrc`）。贡献流程与规矩见 [CONTRIBUTING.md](CONTRIBUTING.md)，
 设计取舍见 [docs/architecture.md](docs/architecture.md) 与 [docs/decisions.md](docs/decisions.md)；
