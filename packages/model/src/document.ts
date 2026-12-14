@@ -3,7 +3,8 @@
  *
  * 这里只有类型，没有实现：引擎在 `@sheetdown/workbook`。切片一、二覆盖单元格 / 样式 / formula /
  * meta 事务，以及 `data.tsv`（行级）/ `style.css`（规则级）/ `formula.tsv`（坐标级）/ `meta.toml`
- * （整文件）四种 SavePlan；sheet 结构操作与冲突调和还没做。
+ * （整文件）四种 SavePlan；切片三补上 sheet 的结构事务（新建 / 改名 / 删除）与 SavePlan 里的结构步骤。
+ * 冲突调和还没做。
  *
  * 三条要点（与设计稿一一对应）：
  * 1. `baseline` 是**字节**，不是语义；dirty 由"快照 vs baseline 解析结果"比较得出。
@@ -26,7 +27,15 @@ import type { Decl, SheetExtent, StyleKey, StyleRule } from './style.js';
  * 必须由 op 显式表达"这是清空"，不能靠"值是不是空"去猜。
  */
 export type DocumentOp =
-  CellsSetOp | CellsClearOp | StyleSetOp | StyleClearOp | MetaSetOp | FormulaSetOp;
+  | CellsSetOp
+  | CellsClearOp
+  | StyleSetOp
+  | StyleClearOp
+  | MetaSetOp
+  | FormulaSetOp
+  | SheetCreateOp
+  | SheetRenameOp
+  | SheetDeleteOp;
 
 export interface CellsSetOp {
   readonly op: 'cells.set';
@@ -102,6 +111,51 @@ export interface FormulaSetOp {
   readonly source: string | null;
 }
 
+export interface SheetMetaInput {
+  readonly name?: string | null;
+  readonly order?: number | null;
+  readonly freezeRows?: number | null;
+  readonly freezeCols?: number | null;
+}
+
+/**
+ * 新建一个 sheet：`sheet` 就是**目录名**（= sheet 身份，spec 01 §3）。
+ *
+ * `data.tsv` 写成**空文件**（= 0 行，spec 02 §3）：不凭空造一行，也不凭空写 `version = 2`。
+ * 名字不合法 / 目录名已被占用（快照或磁盘上）→ 整笔拒绝，一个字节不写。
+ */
+export interface SheetCreateOp {
+  readonly op: 'sheet.create';
+  /** 新 sheet 的目录名 */
+  readonly sheet: string;
+  /** 可选：同时写 `meta.toml` 的已知键（判据与 `meta.set` 相同） */
+  readonly meta?: SheetMetaInput;
+}
+
+/**
+ * 改**目录名**（不是只改显示名）：`sheet` = 旧目录名，`to` = 新目录名。
+ *
+ * 该 sheet 有 `meta.toml` 的 `name` 时一并改成新名——不留"目录叫 A、显示叫 B"的双真相。
+ * 跨表公式引用**不自动改**（spec 05 的改名护栏）：旧名仍被公式提到的数量在
+ * `ApplyResult.warnings` 里报出，由上层提示用户。
+ */
+export interface SheetRenameOp {
+  readonly op: 'sheet.rename';
+  readonly sheet: string;
+  readonly to: string;
+}
+
+/**
+ * 删除一个 sheet：**不 rm**，整目录移到 `<workbook>/.trash/<目录名>-<时间戳>/`（spec 01 §8）。
+ *
+ * 事务一提交它就从快照里消失；磁盘上的移动在保存时发生。移动失败 → 目录留在原地，
+ * 该 sheet 仍是 dirty（`save/trash-failed`），可重试。
+ */
+export interface SheetDeleteOp {
+  readonly op: 'sheet.delete';
+  readonly sheet: string;
+}
+
 export interface Transaction {
   readonly ops: readonly DocumentOp[];
 }
@@ -156,7 +210,13 @@ export interface MetaUnit {
   readonly key: string;
 }
 
-export type DocumentUnit = CellUnit | StyleUnit | FormulaUnit | MetaUnit;
+export type SheetUnit = {
+  readonly kind: 'sheet';
+  /** 目录名；存在 / 不存在都由快照与 baseline 的差集推出 */
+  readonly dir: string;
+};
+
+export type DocumentUnit = CellUnit | StyleUnit | FormulaUnit | MetaUnit | SheetUnit;
 
 /**
  * `apply` 拒绝一笔事务时给出的问题项。
@@ -174,7 +234,7 @@ export interface TransactionProblem {
 
 /** `apply` 是原子的：全部 op 通过才改快照；任何一条不过就整笔拒绝。 */
 export type ApplyResult =
-  | { readonly ok: true; readonly revision: number }
+  | { readonly ok: true; readonly revision: number; readonly warnings: readonly string[] }
   | { readonly ok: false; readonly problems: readonly TransactionProblem[] };
 
 /**
@@ -208,11 +268,47 @@ export type FileWrite =
   | { readonly kind: 'delete'; readonly file: string; readonly base: string };
 
 /** 保存计划。`blocked` 为 true 时 `writes` 必定为空——一个字节都不写。 */
+/**
+ * 一个**结构动作**：目录的新建 / 改名 / 移进 `.trash/`。
+ *
+ * 路径都是 workbook 相对路径（`/` 分隔）。`from` / `to` 经过 workbook 边界检查：
+ * 任何一段是 `..`、绝对路径或盘符的一律拒（`save/path-outside`）。
+ */
+export type StructureAction =
+  | { readonly kind: 'createDir'; readonly sheet: string; readonly path: string }
+  | {
+      readonly kind: 'renameDir';
+      readonly sheet: string;
+      readonly from: string;
+      readonly to: string;
+    }
+  | {
+      readonly kind: 'trashDir';
+      readonly sheet: string;
+      readonly from: string;
+      readonly to: string;
+    };
+
+/**
+ * SavePlan 的一步：结构动作或一次文件写。
+ *
+ * 顺序**由 `buildSavePlan` 定死**，调用方照着顺序执行、不要自己拼：
+ * `.trash/` 目录 → 删除（腾出名字）→ 新建（占名字）→ 改名 → 文件写。
+ * 删除的 sheet 不会出现在文件写里；新建的 sheet 先建目录、再写 `data.tsv`；
+ * 改名的 sheet 先改目录名、再按新路径写它需要保存的文件。
+ */
+export type SaveStep =
+  | { readonly kind: 'structure'; readonly action: StructureAction }
+  | { readonly kind: 'write'; readonly write: FileWrite };
+
+/** 保存计划。`blocked` 为 true 时 `writes` 与 `steps` 必定为空——一个字节都不写。 */
 export interface SavePlan {
   /** 算这份计划时的 revision（只用于报告） */
   readonly revision: number;
   /** 只含"文本会变 / 会新增 / 该删掉"的文件；`data.tsv` 没有 dirty 单元就不在里面 */
   readonly writes: readonly FileWrite[];
+  /** 按固定顺序排好的执行步骤（结构动作在前，文件写在后） */
+  readonly steps: readonly SaveStep[];
   readonly issues: readonly CheckIssue[];
   readonly blocked: boolean;
 }
@@ -223,9 +319,26 @@ export interface SaveResult {
   readonly blocked: boolean;
   /** 已经写成功的文件（workbook 相对路径，按写盘顺序） */
   readonly written: readonly string[];
+  /**
+   * 已经成功执行的**全部步骤**（与 `written` 同构、但含结构动作），按执行顺序。
+   *
+   * 结构动作的写法：`mkdir items`、`rename items -> rows`、
+   * `trash items -> .trash/items-20260101T120000Z`；文件写就是它的路径本身。
+   */
+  readonly applied: readonly string[];
   /** 写前重读发现磁盘不是计划时的 `base` */
   readonly conflict: { readonly file: string } | null;
-  readonly failed: { readonly file: string; readonly message: string } | null;
+  /**
+   * 第一个失败的步骤。`file` 是步骤标签（结构动作与 `applied` 同构）。
+   *
+   * 结构动作失败带 `code: 'save/trash-failed'`（改名与移进 `.trash` 通常是同一个原因：
+   * 目标位置被占、磁盘拒绝），文件写失败沿用原有的 `{ file, message }`。
+   */
+  readonly failed: {
+    readonly file: string;
+    readonly message: string;
+    readonly code?: string;
+  } | null;
   readonly issues: readonly CheckIssue[];
   /**
    * 保存时从磁盘"吸收"的外部改动：我们没碰、但磁盘上的值已经不是快照里那份的单位。
