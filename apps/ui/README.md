@@ -1,24 +1,30 @@
-# apps/ui — 渲染层（React + Univer，只读）
+# apps/ui — 渲染层（React + Univer）
 
-一个 workbook 的只读视图：左边 sheet 列表、中间 Univer 网格、底下诊断面板。
+一个 workbook 的视图：左边 sheet 列表、中间 Univer 网格、底下状态栏与诊断面板。
+这一轮起**可以编辑**：改动折成事务交给主进程，保存也由主进程做——渲染层仍然一个字节都不写盘。
 
 ```
 apps/ui/
   index.html
   src/main.tsx           # React 挂载
-  src/App.tsx            # 侧栏 / 网格 / 诊断三块，命令的接线
-  src/grid-projection.ts # toGrid：快照 → 网格（只做这一个方向）
+  src/App.tsx            # 侧栏 / 网格 / 状态栏 / 诊断，命令的接线
+  src/grid-projection.ts # toGrid：快照 → 网格
+  src/grid-edit.ts       # fromGrid：网格上的一次动作 → 一笔 Transaction
   src/commands.ts        # 命令注册表（run 的渲染层实现 + 快捷键匹配）
-  src/univer/adapter.ts  # 唯一 import @univerjs/* 的地方
-  test/                  # toGrid 与快捷键匹配的单测
+  src/univer/adapter.ts  # 唯一 import @univerjs/* 的地方（两个方向都在这里）
+  test/                  # toGrid / fromGrid / 快捷键匹配的单测
 ```
 
-## 三个硬边界
+## 三条硬边界
 
-1. **不碰 fs、不 import `node:*`**。所有文件操作走 `window.sheetdown`（preload 暴露的四个方法）。
+1. **不碰 fs、不 import `node:*`**。所有文件操作走 `window.sheetdown`（preload 暴露的六个方法）。
 2. **不解析格式**。不 import `@sheetdown/codec` 的任何 parse / serialize，不拼 `data.tsv`，
    不读 `style.css`。进来的只有快照类型（`@sheetdown/model` 的 `SheetSnapshot`）与主进程算好的列宽数字。
-3. **没有写路径**。这条更彻底：没有任何命令会回写快照，Univer 拿到的是值的副本。
+3. **不写文件**。编辑只产生 `Transaction`（`@sheetdown/model` 的纯值类型），`apply` / `save` 都在主进程。
+
+单元格的**类型判据只有一处**：`@sheetdown/model` 的 `isNumberLiteral`（就是 `spec/02` 的数字模式
+`NUMBER_LITERAL_PATTERN`）。渲染层不重写这条正则、也不"看起来像数字就猜"——`data.tsv` 里 `1` 与 `"1"`
+字节不同，第二条判据等于静默改数据。
 
 ## toGrid 的形状
 
@@ -39,38 +45,63 @@ type GridCell = readonly ['text' | 'number', string];
 ```
 
 单元格带判别式：`['number', '001']` 与 `['text', '123']` 是两种东西，哪怕显示出来一个是 `001`、
-一个是 `123`。类型这轮**不参与渲染**（一律按字面量文本显示，`001` 不会变成 `1`），但必须跟着走过投影——
-否则下一轮的 `fromGrid` 只能靠"看起来像不像数字"去猜，那就是第二条序列化路径。
+一个是 `123`。类型不参与渲染（一律按字面量文本显示，`001` 不会变成 `1`），但必须跟着走过投影——
+`fromGrid` 靠它，而不是靠"看起来像不像数字"。
 
-只有 `toGrid`，没有 `fromGrid`：编辑回路落地时再加反方向，并且那时才开始对拍。
+## fromGrid：一次动作 = 一笔事务
+
+`fromGrid(sheet, edits)` → `Transaction`。`edits` 是"改前 / 改后"的差值块（`row` / `col` 0 起算 +
+现在的字面量文本），由适配器从 Univer 上现算：
+
+- 连续的非空格子拼成一个 `cells.set`（整块矩形一起，粘贴 2×3 就是**一条** op）；
+- 连续的空格子拼成一个 `cells.clear`——清空**不能**用"写入空文本"代替：两者的 `data.tsv` 字节一样，
+  但只有 `cells.clear` 会连带删 `formula.tsv` 的条目；
+- 一块区域里既有空又有非空，就按段拆成几条 op，但仍然在**同一笔事务**里。
+
+动作边界取在"命令栈退完"这一刻：Univer 的值变事件（`SheetValueChanged`）只负责把动作标成"有事发生"，
+真正的 diff 排到一个 0ms 宏任务里统一算一次，于是撤销回灌、批量粘贴都不会变成几十笔。
+主进程拒了这笔（`apply` 返回 `rejected`），适配器把网格退回原值——界面不显示一个不存在的事实。
+
+样式与公式**这一轮不产生事务**：样式本来就不渲染；用户敲进来的 `=…` 会被拦下并提示"公式编辑下一轮再做"，
+绝不把公式写成文本存盘。
 
 ## 命令注册表
 
 `id / title / shortcut / enabled` 只有一份，在 `apps/desktop/src/shared/commands.ts`
-（主进程建菜单也用它）。`run` 按端注册：主进程跑原生动作，渲染层跑状态切换。
-本轮四个命令：
+（主进程建菜单也用它）。`run` 按端注册：主进程跑原生动作，渲染层跑状态切换。本轮五个命令：
 
 | id | 标题 | 快捷键 | 渲染层做什么 |
 | --- | --- | --- | --- |
 | `workbook.open` | 打开 workbook… | CmdOrCtrl+O | `window.sheetdown.open()` |
 | `workbook.reload` | 重新加载 | CmdOrCtrl+R | `window.sheetdown.reload()` |
+| `workbook.save` | 保存 | CmdOrCtrl+S | `window.sheetdown.save()` |
 | `sheet.select` | 切换 sheet | — | 接收 sheet 目录名，切当前表 |
 | `sheet.next` | 下一张 sheet | CmdOrCtrl+PageDown | 循环切下一张 |
 
-## 只读是怎么保证的
+快捷键监听挂在 **window 的捕获阶段**并 `stopImmediatePropagation()`：网格引擎自己也有一批同名键位
+（`Ctrl+R` 在表格里是"向右填充"），落在冒泡阶段就已经被它先吃掉了。应用级命令优先。
 
-Univer 侧四道闸：不渲染编辑界面（无工具栏 / 无表头菜单 / 无右键菜单 / 无公式栏）、
-`workbook.setEditable(false)`、每次只挂一张 sheet（切表就换一份工作簿）、数据源是副本。
-e2e 会在网格上真的敲字，然后断言值没变。
+## 可编辑是怎么放开的
+
+Univer 侧只拆了两道闸：`workbook.setEditable(true)`，以及不渲染工具栏 / 表头菜单 / 右键菜单 / 公式栏
+（那是**这次不做**的编辑面，不是"只读"的保证）。仍然成立的约束：每次只挂一张 sheet（切表就换一份
+工作簿）、数据源是快照的副本、以及**没有写文件的路径**。
+
+## 脏状态与状态栏
+
+未保存标记只有一个来源：`dirtyUnits().length`（随快照下发）。它同时决定大写意处的三件事——
+侧栏的 `未保存 N 处`、窗口标题的 `•`、以及"保存"命令是否可用。保存之后主进程推新快照，标记自动消失。
+
+状态栏说人话：写了哪些文件、`absorbedExternal` 非空时"已吸收外部改动 N 处"、`save()` 的错误是一句
+人话加一个 code（冲突阶段不做三选 UI，只说"文件被外部修改，请重新打开或稍后处理"）。
 
 ## 诊断面板
 
 `checkWorkbook` 的输出**原样**展示（级别 / code / 文件与位置 / 消息 / 统计），UI 不新增、
-不合并、不重新判断任何一条。样式渲染下一轮。
+不合并、不重新判断任何一条。它读的是**磁盘**，所以有未保存改动时它描述的是盘上那份——
+`dirty` 就是在提醒这件事。样式渲染下一轮。
 
-## 编辑回路的粒度约定（下一轮照着做）
-
-这一轮没有写路径，但这三条先定下来，免得下一轮各写一套：
+## 编辑回路的粒度约定
 
 1. **一次用户动作 = 一个 Transaction**。粘贴一块、撤销一步、批量填充，都折成一笔事务交出去，
    不是每格一笔。Document 的 `apply` 是原子的：要么全通过、要么整笔拒。

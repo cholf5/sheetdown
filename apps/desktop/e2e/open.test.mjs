@@ -9,7 +9,7 @@
  * 3. 诊断区**原样**显示 `checkWorkbook` 的结果（这里有 fixture 故意种的 `formula/not-verified`）；
  * 4. 冻结行列真的落到了 Univer（读 `getFreeze()`，不是读我们的意图）。
  *
- * 外加一条只读断言：在网格上敲字不会改掉任何值。
+ * 外加一条“什么都没发生”的断言：刚打开时没有未保存标记（编辑与保存的链路在 `edit-save.test.mjs`）。
  */
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -23,7 +23,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, '..');
 const require = createRequire(import.meta.url);
 
-test('打开 workbook：侧栏 / 单元格 / 诊断 / 只读', async (t) => {
+test('打开 workbook：侧栏 / 单元格 / 诊断 / 冻结', async (t) => {
   const fixture = await createFixtureWorkbook();
   t.after(async () => {
     await fixture.cleanup();
@@ -112,12 +112,9 @@ test('打开 workbook：侧栏 / 单元格 / 诊断 / 只读', async (t) => {
   await page.waitForTimeout(500);
   assert.equal(app.windows().length, 1, '同目录重复打开不应该新开窗口');
 
-  // 只读：点一下网格再敲字，值不变
-  await page.getByTestId('grid').click({ position: { x: 90, y: 40 } });
-  await page.keyboard.type('XYZ');
-  await page.keyboard.press('Enter');
-  await page.waitForTimeout(300);
-  assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('B2')), '史莱姆');
+  // 刚打开是干净的：没有未保存标记，状态栏说“已保存”
+  assert.equal(await page.getByTestId('dirty-badge').count(), 0);
+  assert.equal(await page.getByTestId('status').innerText(), '已保存');
 
   assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
 

@@ -3,8 +3,9 @@
 **Sheetdown is Excel as Markdown** — 一个用纯文本存放的表格工作簿：workbook 是目录，sheet 是子目录，
 数据用 TSV，样式用受限 CSS，元信息用 TOML。
 
-> 状态：**只读预览可用。** CLI（`sd check/import/export/fmt/init`）、格式层与 Document 引擎已完成；
-> 桌面壳能打开 workbook、只读渲染网格、原样显示 `sd check` 的诊断。编辑与保存还没开始。
+> 状态：**编辑回路打通。** CLI（`sd check/import/export/fmt/init`）、格式层与 Document 引擎已完成；
+> 桌面壳能打开 workbook、在网格上改单元格、`Ctrl/Cmd+S` 保存，并且原样显示 `sd check` 的诊断。
+> 保存只改该改的字节（行级 patch，CRLF / BOM / 未触碰的行逐字节保留）。样式渲染与公式编辑还没开始。
 
 ## 为什么
 
@@ -62,8 +63,8 @@ packages/
   conformance/   黄金用例 + runner
   cli/           sd
 apps/
-  desktop/       桌面壳：窗口 / 菜单 / 端口实现 / IPC（只读预览）
-  ui/            React + Univer 渲染层：网格投影 / 命令注册表 / 诊断面板
+  desktop/       桌面壳：窗口 / 菜单 / 端口实现 / IPC / 事务与保存的落点
+  ui/            React + Univer 渲染层：网格投影与反投影 / 命令注册表 / 诊断面板
 spec/            公开格式规范
 docs/            架构与决策记录
 ```

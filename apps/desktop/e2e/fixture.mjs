@@ -9,7 +9,7 @@
  *   B2 = 史莱姆；D 列专门放"看起来一样、类型不一样"的三个格：
  *   `001`（数字）、`1.50`（数字）、`"123"`（文本）。
  */
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { numberCell, textCell } from '@sheetdown/model';
@@ -37,7 +37,7 @@ function meta({ order, freezeRows, freezeCols } = {}) {
   };
 }
 
-export async function createFixtureWorkbook() {
+export async function createFixtureWorkbook(options = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-e2e-'));
   const dir = path.join(root, 'fixture-book');
 
@@ -69,8 +69,20 @@ export async function createFixtureWorkbook() {
     ],
   });
 
+  if (options.eol !== undefined || options.bom === true) {
+    const file = path.join(dir, 'items', 'data.tsv');
+    const text = await readFile(file, 'utf8');
+    const lines = text.replace(/\r\n/g, '\n').split('\n');
+    const body = lines.join(options.eol ?? '\n');
+    await writeFile(file, `${options.bom === true ? '\uFEFF' : ''}${body}`, 'utf8');
+  }
+
   return {
     dir,
+    /** `items/data.tsv` 的当前字节（e2e 拿它做字节级比对） */
+    async data() {
+      return readFile(path.join(dir, 'items', 'data.tsv'));
+    },
     async cleanup() {
       await rm(root, { recursive: true, force: true });
     },
