@@ -187,3 +187,15 @@ describe('layout/not-canonical', () => {
     }
   });
 });
+
+describe('公式：error 只拦写回，不吞读入', () => {
+  it('重复坐标：报 error，且该文件不再发 layout/not-canonical', async () => {
+    await write('index.sd', 'version = 2\n');
+    await write('a/data.tsv', 'x\n');
+    await write('a/formula.tsv', 'A1\t=1\nA1\t=2\n');
+
+    const report = await check();
+    expect(codes(report)).toEqual(['formula/duplicate-coord', 'formula/not-verified']);
+    expect(report.summary.errors).toBe(1);
+  });
+});

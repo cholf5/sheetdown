@@ -282,3 +282,15 @@ describe('样式与公式', () => {
     expect(sheets[1]?.style?.rules).toHaveLength(1);
   });
 });
+
+describe('公式的 error 不影响读入', () => {
+  it('重复坐标：两条都留在 formulas 里', async () => {
+    await write('index.sd', 'version = 2\n');
+    await write('a/data.tsv', 'x\n');
+    await write('a/formula.tsv', 'A1\t=1\nA1\t=2\n');
+
+    const { sheets, issues } = await open();
+    expect(codes(issues)).toEqual(['formula/duplicate-coord', 'formula/not-verified']);
+    expect(sheets[0]?.formulas).toHaveLength(2);
+  });
+});

@@ -6,13 +6,12 @@
  */
 
 import {
+  canonicalizeFormula,
   canonicalizeIndex,
   canonicalizeTsv,
   loadMeta,
-  parseFormulaTsv,
   parseStyleCss,
   saveMeta,
-  serializeFormulaTsv,
   serializeStyleCss,
 } from '@sheetdown/codec';
 import type { CheckIssue, CheckReport, IssueLevel, WorkbookIssue } from '@sheetdown/model';
@@ -42,11 +41,7 @@ const canonicalStyle: Canonicalize = (source) => {
   return serializeStyleCss(parsed.rules);
 };
 
-const canonicalFormula: Canonicalize = (source) => {
-  const parsed = parseFormulaTsv(source);
-  if (parsed.issues.some((issue) => issue.level === 'error')) return null;
-  return serializeFormulaTsv(parsed.formulas);
-};
+const canonicalFormula: Canonicalize = (source) => canonicalizeFormula(source);
 
 const canonicalMeta: Canonicalize = (source) => {
   const parsed = loadMeta(source);
