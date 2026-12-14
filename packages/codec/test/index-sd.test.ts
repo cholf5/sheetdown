@@ -60,7 +60,7 @@ describe('loadIndex', () => {
 
   it('未知顶层键：逐键 warn，保存时保留', () => {
     const source = 'version = 2\nowner = "me"\ncolor = "red"\n';
-    const { index, issues } = loadIndex(source);
+    const { issues } = loadIndex(source);
     expect(codes(issues)).toEqual(['workbook/unknown-key', 'workbook/unknown-key']);
     expect(saveIndex(loaded(source))).toContain('owner = "me"');
     expect(saveIndex(loaded(source))).toContain('color = "red"');
