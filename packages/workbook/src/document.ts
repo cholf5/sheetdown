@@ -23,7 +23,12 @@
  * `.trash/` 目录 → 删除 → 新建 → 改名 → 文件写。删除的 sheet 不会出现在文件写里；
  * 新建的先建目录、再写 `data.tsv`；改名的先改目录名、再按新路径写它需要保存的文件。
  *
- * 不做：冲突检测与 3-way merge、watch、草稿、undo。
+ * 外部改动（切片四）：`checkExternal()` 把 base / ours / theirs 逐单元比一遍（纯函数在
+ * `external-diff.ts`）；`save()` 先过这道闸门，**冲突时一个字节都不写**；三种出口是
+ * `resolveReload()` / `resolveKeepMine()` / `resolveMerge()`（纯函数在 `reconcile.ts`）。
+ * 冲突与吸收的单位都是**整行 / 整条规则 / 单个坐标 / 单个 meta 键 / 整张表（目录名）**。
+ *
+ * 不做：watch、草稿、undo、逐 hunk 的合并 UI。
  */
 import {
   checkStyle,
@@ -50,10 +55,14 @@ import type {
   Document,
   DocumentOp,
   DocumentSnapshot,
+  ExternalChange,
+  ExternalReport,
   FileWrite,
   FormulaCell,
   FormulaSetOp,
   IssueLevel,
+  MergeChoices,
+  MergeResult,
   MetaSetOp,
   MetaTable,
   OpenedWorkbook,
@@ -77,11 +86,13 @@ import type {
 import { EMPTY_CELL, isNumberLiteral, MAX_COLUMNS, MAX_ROWS } from '@sheetdown/model';
 import { checkWorkbook } from './check-workbook.js';
 import { cellsEqual, dirtyRows, planDataPatch, rowsEqual, trimRow } from './data-patch.js';
+import { conflictsOf, diffSnapshots } from './external-diff.js';
 import {
   coordKey,
   coordName,
   dirtyCoordinates,
   formulaFileShouldBeDeleted,
+  mergeFormulas,
   planFormulaPatch,
 } from './formula-patch.js';
 import {
@@ -94,6 +105,7 @@ import {
 import { openWorkbook } from './open.js';
 import { type StructureOverlay, withFiles } from './overlay.js';
 import { applySplices } from './patch.js';
+import { reconcile } from './reconcile.js';
 import {
   compareCodeUnits,
   DATA_FILE,
@@ -118,6 +130,7 @@ import {
   declOf,
   declsEqual,
   dirtySelectors,
+  mergeRules,
   planStylePatch,
   rulesWithClear,
   rulesWithSet,
@@ -1500,10 +1513,83 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
     return [];
   };
 
-  const save = async (): Promise<SaveResult> => {
+  let phase: 'ready' | 'conflict' = 'ready';
+
+  /** 重读磁盘的完整状态：baseline 与快照都要与它按单元比。 */
+  const readDisk = (): Promise<Baseline> => readBaseline(storage, dir);
+
+  /** 三份快照比一遍，生成报告（纯检测：不改状态、不写盘）。 */
+  const reportOf = (disk: Baseline): ExternalReport => {
+    const changes = diffSnapshots({ base: baselineSheets, ours: sheets, theirs: disk.sheets });
+    const byteChanged: string[] = [];
+    for (const [file, known] of baselineFiles) {
+      const now = disk.files.get(file);
+      if (now !== undefined && !sameBytes(now.bytes, known.bytes)) byteChanged.push(file);
+    }
+    for (const file of disk.files.keys()) {
+      if (!baselineFiles.has(file)) byteChanged.push(file);
+    }
+    return {
+      changes,
+      conflicts: conflictsOf(changes),
+      byteChanged: [...new Set(byteChanged)].sort(compareCodeUnits),
+    };
+  };
+
+  const checkExternal = async (): Promise<ExternalReport> => reportOf(await readDisk());
+
+  /**
+   * 结构单元的吸收：外部新建 / 删除了**整张表**时，baseline 与快照一起跟着走。
+   *
+   * 文件级的吸收还是 `adopt()`（保存写了哪个文件，就吸收那个文件里我们没碰的单元）；
+   * 这里只补 `adopt` 覆盖不到的那一层——整张表的进出没有对应的文件写，不吸收就会留下
+   * "快照里有、磁盘上没有"的幽灵表，下一次保存把它按新表重建出来（那是真正的复活）。
+   */
+  const absorbStructure = (disk: Baseline, report: ExternalReport): string[] => {
+    const taken: string[] = [];
+    for (const change of report.changes) {
+      if (change.category !== 'untouched' || change.unit.kind !== 'dir') continue;
+      const name = change.unit.dir;
+      const arriving = disk.sheets.get(name);
+      if (arriving !== undefined) {
+        baselineSheets.set(name, arriving);
+        for (const file of MANAGED_FILES) {
+          const entry = disk.files.get(`${name}/${file}`);
+          if (entry !== undefined) baselineFiles.set(`${name}/${file}`, entry);
+        }
+        if (!sheets.has(name)) sheets.set(name, arriving);
+      } else {
+        baselineSheets.delete(name);
+        for (const file of MANAGED_FILES) baselineFiles.delete(`${name}/${file}`);
+        sheets.delete(name);
+      }
+      taken.push(name);
+    }
+    return taken;
+  };
+
+  const runSave = async (options: { readonly force: boolean }): Promise<SaveResult> => {
     const written: string[] = [];
     const applied: string[] = [];
     const absorbed: string[] = [];
+
+    // **外部改动闸门先于计划与写盘**：冲突时磁盘一个字节不动，返回完整清单（含 base/ours/theirs）。
+    const disk = await readDisk();
+    const report = reportOf(disk);
+    if (!options.force && report.conflicts.length > 0) {
+      phase = 'conflict';
+      const files = [...new Set(report.conflicts.map(conflictFile))].sort(compareCodeUnits);
+      return {
+        ok: false,
+        blocked: false,
+        written,
+        applied,
+        conflict: { file: files[0] ?? '', files, conflicts: report.conflicts },
+        failed: null,
+        issues: [],
+        absorbedExternal: absorbed,
+      };
+    }
 
     const plan = await buildSavePlan();
     if (plan.blocked) {
@@ -1517,6 +1603,13 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
         issues: plan.issues,
         absorbedExternal: absorbed,
       };
+    }
+
+    // 结构单元的吸收排在文件写之前：它只动"没有脏单元、也不在计划里"的表，不会与步骤打架。
+    const absorbedDirs = absorbStructure(disk, report);
+    if (absorbedDirs.length > 0) {
+      absorbed.push(...absorbedDirs);
+      revision += 1;
     }
 
     const empty: SheetDirty = {
@@ -1588,12 +1681,14 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
         // 写前重读：check 看不到的那一层（TOCTOU）靠这一条兜住。
         const now = await readDiskText(storage, dir, write.file);
         if (now !== write.base) {
+          // 闸门之后、写盘之前又变了：这一层（TOCTOU）给不出 base/ours/theirs 三元，只报文件。
+          phase = 'conflict';
           return {
             ok: false,
             blocked: false,
             written,
             applied,
-            conflict: { file: write.file },
+            conflict: { file: write.file, files: [write.file], conflicts: [] },
             failed: null,
             issues: plan.issues,
             absorbedExternal: absorbed,
@@ -1624,6 +1719,7 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
       }
     }
 
+    phase = 'ready';
     return {
       ok: true,
       blocked: false,
@@ -1633,6 +1729,56 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
       failed: null,
       issues: plan.issues,
       absorbedExternal: absorbed,
+    };
+  };
+
+  const save = (): Promise<SaveResult> => runSave({ force: false });
+
+  /** 本地覆盖磁盘：同一条保存路径，只跳过冲突闸门（仍然只覆盖我们脏的区间）。 */
+  const resolveKeepMine = (): Promise<SaveResult> => runSave({ force: true });
+
+  /** 丢弃本地，整份重读磁盘 → `Ready(clean)`。 */
+  const resolveReload = async (): Promise<{ revision: number }> => {
+    const disk = await readDisk();
+    replaceMap(baselineFiles, disk.files);
+    replaceMap(baselineSheets, disk.sheets);
+    replaceMap(sheets, disk.sheets);
+    originOf.clear();
+    revision += 1;
+    phase = 'ready';
+    return { revision };
+  };
+
+  /**
+   * 按单元调和：磁盘成新 baseline，快照取 merge 结果。
+   *
+   * 选了 `ours` 的单元于是变成 dirty，等 `save()` 写出去；选了 `theirs` 的直接变 clean。
+   * 漏选一个结果不等的单元就抛（`ReconcileChoiceError`）——**在动任何状态之前**，一个字节都不写。
+   */
+  const resolveMerge = async (choices: MergeChoices): Promise<MergeResult> => {
+    const disk = await readDisk();
+    const result = reconcile({ base: baselineSheets, ours: sheets, theirs: disk.sheets }, choices);
+
+    // 改名意图能留就留：新名字在 merge 结果里、旧目录还在磁盘上 → 保存时走 renameDir 而不是
+    // "新建 + 扔进 .trash"。留不住就不留（不要凭空造一次改名）。
+    const kept = new Map<string, string>();
+    for (const [name, diskDir] of originOf) {
+      if (name === diskDir || !result.merged.has(name) || !disk.sheets.has(diskDir)) continue;
+      kept.set(name, diskDir);
+    }
+
+    replaceMap(baselineFiles, disk.files);
+    replaceMap(baselineSheets, disk.sheets);
+    replaceMap(sheets, result.merged);
+    originOf.clear();
+    for (const [name, diskDir] of kept) originOf.set(name, diskDir);
+    revision += 1;
+    phase = 'ready';
+    return {
+      revision,
+      conflicts: result.conflicts,
+      absorbed: result.absorbed,
+      dirty: dirtyUnits(),
     };
   };
 
@@ -1707,6 +1853,9 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
     get dirty() {
       return dirtyUnits().length > 0;
     },
+    get phase() {
+      return phase;
+    },
     snapshot(): DocumentSnapshot {
       return { revision, sheets };
     },
@@ -1715,52 +1864,30 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
     revert,
     buildSavePlan,
     save,
+    checkExternal,
+    resolveReload,
+    resolveKeepMine,
+    resolveMerge,
   };
 }
 
-/**
- * 写出后快照怎么接：写出的规则是磁盘现状，快照里与之不同的（保存期间的新编辑）留在快照里。
- *
- * 与 `data.tsv` 的行合并同一个口径：被吸收的是"我们没碰"的那些，不是"我们正在改"的那些。
- */
-function mergeRules(
-  written: readonly StyleRule[],
-  current: readonly StyleRule[],
-  dirty: ReadonlySet<string>,
-): StyleRule[] {
-  const next = written.map((rule) => ({ selector: rule.selector, decl: rule.decl }));
-  const seen = new Set<string>();
-  for (const rule of current) {
-    if (!dirty.has(rule.selector)) continue;
-    if (seen.has(rule.selector)) continue;
-    seen.add(rule.selector);
-    if (declsEqual(declOf(written, rule.selector), rule.decl)) continue;
-    let index = -1;
-    for (let cursor = next.length - 1; cursor >= 0; cursor -= 1) {
-      if ((next[cursor] as StyleRule).selector === rule.selector) {
-        index = cursor;
-        break;
-      }
-    }
-    if (index === -1) next.push({ selector: rule.selector, decl: rule.decl });
-    else next[index] = { selector: rule.selector, decl: rule.decl };
-  }
-  return next;
+/** 单元 → 它所在的受管文件；冲突清单与报告都用它把单元翻成人看得懂的路径。 */
+const FILE_OF_KIND: Readonly<Record<'row' | 'style' | 'formula' | 'meta', string>> = {
+  row: DATA_FILE,
+  style: STYLE_FILE,
+  formula: FORMULA_FILE,
+  meta: META_FILE,
+};
+
+/** 一个改动属于哪个文件（目录单元就是目录名本身）。 */
+function conflictFile(change: ExternalChange): string {
+  const unit = change.unit;
+  if (unit.kind === 'dir') return unit.dir;
+  return `${unit.sheet}/${FILE_OF_KIND[unit.kind]}`;
 }
 
-function mergeFormulas(
-  written: readonly FormulaCell[],
-  current: readonly FormulaCell[],
-  dirty: ReadonlySet<string>,
-): FormulaCell[] {
-  const byKey = new Map(written.map((formula) => [coordKey(formula.coordinate), formula] as const));
-  for (const formula of current) {
-    const key = coordKey(formula.coordinate);
-    if (!dirty.has(key)) continue;
-    if (byKey.get(key)?.source === formula.source) continue;
-    byKey.set(key, formula);
-  }
-  return [...byKey.values()].sort(byFormula);
+/** 就地换掉一张表的内容：`const` 映射也能整体前进（baseline 前进时不换引用）。 */
+function replaceMap<K, V>(target: Map<K, V>, source: ReadonlyMap<K, V>): void {
+  target.clear();
+  for (const [key, value] of source) target.set(key, value);
 }
-
-/** 未使用的选择器类别导出，留给上层做属性归类用。 */

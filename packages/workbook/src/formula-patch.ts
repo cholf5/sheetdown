@@ -214,3 +214,31 @@ export function verifyFormulaPatch(
 export function formulaText(target: readonly FormulaCell[]): string {
   return serializeFormulaTsv(target);
 }
+
+/**
+ * 合并两份公式表：起点是 `written`（磁盘现状），`overrides` 里的坐标取 `current` 的那条。
+ *
+ * 与 `mergeRules` 同一个口径（包括那条：遍历 `overrides` 而不是 `current`）：
+ * 我们可能把某个坐标的条目删掉了，那在 `current` 里没有对应条目——只遍历 `current`
+ * 会让"我们删掉的公式"在合并结果里复活。没被覆盖的坐标一律以磁盘为准。
+ */
+export function mergeFormulas(
+  written: readonly FormulaCell[],
+  current: readonly FormulaCell[],
+  overrides: ReadonlySet<string>,
+): FormulaCell[] {
+  const byKey = new Map(written.map((formula) => [coordKey(formula.coordinate), formula] as const));
+  const currentByKey = new Map(
+    current.map((formula) => [coordKey(formula.coordinate), formula] as const),
+  );
+  for (const key of overrides) {
+    const want = currentByKey.get(key);
+    if (want === undefined) {
+      byKey.delete(key);
+      continue;
+    }
+    if (byKey.get(key)?.source === want.source) continue;
+    byKey.set(key, want);
+  }
+  return [...byKey.values()].sort(byCoord);
+}

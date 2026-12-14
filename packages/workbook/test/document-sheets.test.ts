@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { textCell } from '@sheetdown/model';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   checkWorkbook,
@@ -202,7 +203,12 @@ describe('sheet.delete：只移进 .trash/，永不 rm', () => {
 
     document.apply({ ops: [{ op: 'sheet.create', sheet: 'items' }] });
     expect((await document.save()).ok).toBe(true);
-    await writeFile(fileOf(dir, 'items/data.tsv'), 'second\n', 'utf8');
+    // 第二份内容也得**穿过 Document** 写进去：外部往里写一行，再删除这张表就是冲突了
+    // （`save/external-edited`，切片四的口径）。
+    document.apply({
+      ops: [{ op: 'cells.set', sheet: 'items', row: 0, col: 0, rows: [[textCell('second')]] }],
+    });
+    expect((await document.save()).ok).toBe(true);
 
     document.apply({ ops: [{ op: 'sheet.delete', sheet: 'items' }] });
     expect((await document.save()).ok).toBe(true);
@@ -212,7 +218,7 @@ describe('sheet.delete：只移进 .trash/，永不 rm', () => {
     const bodies = await Promise.all(
       entries.map((entry) => textOf(dir, `.trash/${entry}/data.tsv`)),
     );
-    expect(bodies.sort()).toEqual(['first\n', 'second\n']);
+    expect(bodies.sort()).toEqual(['first\n', 'second']);
     expect(await diskExists(dir, 'items')).toBe(false);
   });
 

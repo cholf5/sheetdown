@@ -1,12 +1,20 @@
 /**
  * @sheetdown/workbook — workbook 层的读写切片：打开、校验、从 xlsx 新建、规范化（`sd fmt`）、
- * 以及 Document 引擎（单元格 / 样式 / formula / meta 事务、sheet 的新建 / 改名 / 删除、SavePlan）。
+ * 以及 Document 引擎（单元格 / 样式 / formula / meta 事务、sheet 的新建 / 改名 / 删除、SavePlan、
+ * 外部改动检测与三方调和）。
  *
- * 还没实现：冲突调和、watch、草稿。
+ * 还没实现：watch、草稿。
  */
 
 export { checkWorkbook } from './check-workbook.js';
 export { DocumentOpenError, DocumentSelfCheckError, openDocument } from './document.js';
+export {
+  compareUnits,
+  diffSnapshots,
+  unitChanges,
+  unitKey,
+  type Verdict,
+} from './external-diff.js';
 export { createFileSystemStorage } from './filesystem.js';
 export {
   applyFormat,
@@ -17,6 +25,7 @@ export {
   planFormat,
 } from './format.js';
 export { openWorkbook } from './open.js';
+export { ReconcileChoiceError, reconcile } from './reconcile.js';
 export { type CellRange, selectorForCells } from './selector-for.js';
 export {
   compareCodeUnits,

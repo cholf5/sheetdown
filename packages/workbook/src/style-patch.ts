@@ -364,3 +364,41 @@ export function verifyStylePatch(
 function parseStyleRules(text: string): readonly ParsedStyleRule[] {
   return parseStyleCss(text).rules;
 }
+
+/**
+ * 合并两份规则表：起点是 `written`（磁盘现状），`overrides` 里的选择器取 `current` 的那条。
+ *
+ * 两处用到同一口径：保存后接快照（`Document` 的 `adopt`）、`reconcile` 的合并。
+ * 没被覆盖的选择器一律取 `written`——"我们没碰"的就是"以磁盘为准"。
+ *
+ * **遍历的是 `overrides` 而不是 `current`**：我们可能把某条规则整个删掉（`style.clear` 摘空），
+ * 那在 `current` 里根本没有对应规则可遍历；只遍历 `current` 会让"我们删掉的规则"在合并结果里复活。
+ */
+export function mergeRules(
+  written: readonly StyleRule[],
+  current: readonly StyleRule[],
+  overrides: ReadonlySet<string>,
+): StyleRule[] {
+  const next = written.map((rule) => ({ selector: rule.selector, decl: rule.decl }));
+  for (const selector of overrides) {
+    const want = lastRuleOf(current, selector);
+    if (want === undefined) {
+      // 目标里没有这条规则了：从合并结果里摘掉（手写文件里同 selector 的多条一起摘）。
+      for (let index = next.length - 1; index >= 0; index -= 1) {
+        if ((next[index] as StyleRule).selector === selector) next.splice(index, 1);
+      }
+      continue;
+    }
+    if (declsEqual(declOf(written, selector), want.decl)) continue;
+    let index = -1;
+    for (let cursor = next.length - 1; cursor >= 0; cursor -= 1) {
+      if ((next[cursor] as StyleRule).selector === selector) {
+        index = cursor;
+        break;
+      }
+    }
+    if (index === -1) next.push({ selector, decl: want.decl });
+    else next[index] = { selector, decl: want.decl };
+  }
+  return next;
+}

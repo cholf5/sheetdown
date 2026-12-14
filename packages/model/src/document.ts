@@ -3,21 +3,21 @@
  *
  * 这里只有类型，没有实现：引擎在 `@sheetdown/workbook`。切片一、二覆盖单元格 / 样式 / formula /
  * meta 事务，以及 `data.tsv`（行级）/ `style.css`（规则级）/ `formula.tsv`（坐标级）/ `meta.toml`
- * （整文件）四种 SavePlan；切片三补上 sheet 的结构事务（新建 / 改名 / 删除）与 SavePlan 里的结构步骤。
- * 冲突调和还没做。
+ * （整文件）四种 SavePlan；切片三补上 sheet 的结构事务（新建 / 改名 / 删除）与 SavePlan 里的结构步骤；
+ * 切片四补上外部改动检测（`ExternalChange`）、`Conflict` 状态与三种解决方式（重载 / 覆盖 / 按单元调和）。
  *
  * 三条要点（与设计稿一一对应）：
  * 1. `baseline` 是**字节**，不是语义；dirty 由"快照 vs baseline 解析结果"比较得出。
  * 2. 保存是**在最新磁盘字节上做区间替换**（splice），未触碰的字节逐字节保留。
  * 3. 行内容与行终符分开：patch 只写行内容，`\r\n` / 末尾无换行原样继承。
- * 4. 冲突单位 = 会被整块重写的区间：`data.tsv` 是行、`style.css` 是规则、`formula.tsv` 是坐标、
- *    `meta.toml` 是整份文件。
+ * 4. 冲突单位 = 会被整块重写的区间：`data.tsv` 是**行**（不是单元格）、`style.css` 是规则、
+ *    `formula.tsv` 是坐标、`meta.toml` 是**键**（文件整份重写，但语义单位是键）、目录是**目录名**。
  */
 
 import type { Cell, SheetData } from './cell.js';
 import type { CheckIssue } from './check.js';
 import type { FormulaCell } from './formula.js';
-import type { MetaTable, SheetMeta } from './meta.js';
+import type { MetaTable, MetaValue, SheetMeta } from './meta.js';
 import type { Decl, SheetExtent, StyleKey, StyleRule } from './style.js';
 
 /**
@@ -218,6 +218,160 @@ export type SheetUnit = {
 
 export type DocumentUnit = CellUnit | StyleUnit | FormulaUnit | MetaUnit | SheetUnit;
 
+/* ------------------------------------------------------------------ 外部改动 */
+
+/**
+ * 冲突单位是**整行**：`data.tsv` 的写回就是整行替换，所以两个人改同一行的不同列也算冲突。
+ *
+ * 注意它和 `CellUnit` 不同：dirty 的粒度是单元格，冲突与吸收的粒度是行。
+ */
+export interface RowUnit {
+  readonly kind: 'row';
+  readonly sheet: string;
+  /** 0 起算 */
+  readonly row: number;
+}
+
+/**
+ * 目录单位：**身份就是目录名**（spec 01 §3）。
+ *
+ * 不看 inode、不看时间戳：这份格式活在 git 里（改名记成 delete + add）、跨平台没有可靠 inode、
+ * 而 inode 也解不了"两张表同名互换"。结构冲突的判据只有一个——基线里那些目录现在还在不在、
+ * 名字对不对。
+ */
+export interface DirUnit {
+  readonly kind: 'dir';
+  readonly dir: string;
+}
+
+export type ExternalUnit = RowUnit | StyleUnit | FormulaUnit | MetaUnit | DirUnit;
+
+/**
+ * 冲突码（应用层，见 `spec/codes.md`；`sd check` 不会输出它们）。
+ *
+ * - `save/conflict`：同一单元双方都改且结果不等；
+ * - `save/dir-missing`：我方要删 / 改名走的目录，磁盘上已经不在了；
+ * - `save/dir-taken`：我方要新建 / 改名到的目录名，磁盘上被占；
+ * - `save/external-deleted`：对方删了这张表，而我方还有未保存的改动；
+ * - `save/external-edited`：我方才删 / 改名走这张表，对方却在里面改了东西。
+ */
+export type ConflictCode =
+  | 'save/conflict'
+  | 'save/dir-missing'
+  | 'save/dir-taken'
+  | 'save/external-deleted'
+  | 'save/external-edited';
+
+/**
+ * 一个外部改动 / 冲突，带**单元级**粒度与 base / ours / theirs 三元。
+ *
+ * 顶层 `kind` 与 `unit.kind` 恒等，写两遍是故意的：TypeScript 只按**顶层**判别式收窄联合类型，
+ * 靠 `change.unit.kind` 判断的话 `change.base` 永远是五个值的并集，调用方每次都得断言。
+ *
+ * 值的形状随 `kind` 定：行是裁掉行末空单元格的整行，样式是那条规则的 decl 原文，
+ * 公式是 `source`（没有条目为 `null`），meta 是键值（键不存在为 `undefined`），目录是"存在与否"。
+ * 比较一律是**语义**的：只是字节变了（`sd fmt`）不会产生任何一项。
+ */
+interface ChangeBase {
+  /** `untouched` = 我方没碰、只有磁盘变了；`conflicting` = 双方都碰了且结果不等 */
+  readonly category: 'untouched' | 'conflicting';
+  /** `conflicting` 时是冲突码；`untouched` 时是 `null` */
+  readonly code: ConflictCode | null;
+}
+
+export interface RowChange extends ChangeBase {
+  readonly kind: 'row';
+  readonly unit: RowUnit;
+  readonly base: readonly Cell[];
+  readonly ours: readonly Cell[];
+  readonly theirs: readonly Cell[];
+}
+
+export interface RuleChange extends ChangeBase {
+  readonly kind: 'style';
+  readonly unit: StyleUnit;
+  /** 那条规则最后一条的 decl 原文（没有这条规则是 `''`） */
+  readonly base: string;
+  readonly ours: string;
+  readonly theirs: string;
+}
+
+export interface FormulaChange extends ChangeBase {
+  readonly kind: 'formula';
+  readonly unit: FormulaUnit;
+  /** 公式原文；没有这个坐标的条目是 `null` */
+  readonly base: string | null;
+  readonly ours: string | null;
+  readonly theirs: string | null;
+}
+
+export interface MetaChange extends ChangeBase {
+  readonly kind: 'meta';
+  readonly unit: MetaUnit;
+  /** 键值；键不存在是 `undefined` */
+  readonly base: MetaValue | undefined;
+  readonly ours: MetaValue | undefined;
+  readonly theirs: MetaValue | undefined;
+}
+
+export interface DirChange extends ChangeBase {
+  readonly kind: 'dir';
+  readonly unit: DirUnit;
+  /** 目录存在与否（身份就是目录名，没有 inode） */
+  readonly base: boolean;
+  readonly ours: boolean;
+  readonly theirs: boolean;
+}
+
+export type ExternalChange = RowChange | RuleChange | FormulaChange | MetaChange | DirChange;
+
+/** `checkExternal()` 的返回值。 */
+export interface ExternalReport {
+  /** 语义不等的单元（含冲突），按 `unitKey()` 稳定排序 */
+  readonly changes: readonly ExternalChange[];
+  /** `changes` 里的冲突子集（`category === 'conflicting'`） */
+  readonly conflicts: readonly ExternalChange[];
+  /**
+   * 字节变了、语义没变的文件（外部跑过 `sd fmt`、换过行尾、被 `git checkout` 过）。
+   *
+   * 它们**不是冲突，也不是吸收**：保存会以重读的字节为新底稿重算 patch，谁的数据都不会丢。
+   */
+  readonly byteChanged: readonly string[];
+}
+
+/* ------------------------------------------------------------------ reconcile */
+
+/** `reconcile()` 的三个输入：baseline / 快照 / 磁盘，全是"sheet 目录名 → 快照"。 */
+export interface ReconcileInput {
+  readonly base: ReadonlyMap<string, SheetSnapshot>;
+  readonly ours: ReadonlyMap<string, SheetSnapshot>;
+  readonly theirs: ReadonlyMap<string, SheetSnapshot>;
+}
+
+/** 一个单元取哪一边。 */
+export type MergeSide = 'ours' | 'theirs';
+
+/** key 是 `unitKey()`（`row:items:2` / `style:items:B2` / `meta:items:name` / `dir:items`）。 */
+export type MergeChoices = ReadonlyMap<string, MergeSide> | Readonly<Record<string, MergeSide>>;
+
+export interface ReconcileResult {
+  /** 合成后的一份完整快照（sheet 目录名 → 快照）。纯函数，不碰盘 */
+  readonly merged: ReadonlyMap<string, SheetSnapshot>;
+  /** 这次需要裁决的冲突单元，每项带 base / ours / theirs；已按 choices 解决 */
+  readonly conflicts: readonly ExternalChange[];
+  /** 只对方改、按 theirs 吸收的单元 */
+  readonly absorbed: readonly ExternalChange[];
+}
+
+/** `resolveMerge()` 的返回值：磁盘已成新 baseline，选了 `ours` 的单元变成 dirty 等 `save()`。 */
+export interface MergeResult {
+  readonly revision: number;
+  readonly conflicts: readonly ExternalChange[];
+  readonly absorbed: readonly ExternalChange[];
+  /** 还需要 `save()` 写出去的脏单元 */
+  readonly dirty: readonly string[];
+}
+
 /**
  * `apply` 拒绝一笔事务时给出的问题项。
  *
@@ -326,8 +480,21 @@ export interface SaveResult {
    * `trash items -> .trash/items-20260101T120000Z`；文件写就是它的路径本身。
    */
   readonly applied: readonly string[];
-  /** 写前重读发现磁盘不是计划时的 `base` */
-  readonly conflict: { readonly file: string } | null;
+  /**
+   * 冲突：**一个字节都没写**（冲突在计划与写盘之前就挡下）。
+   *
+   * `file` 是第一个冲突文件（旧字段，兼容只关心"哪个文件"的调用方）；
+   * `files` 是全部有冲突的文件；`conflicts` 是单元级完整清单，每项带 base / ours / theirs 三元。
+   *
+   * 只有一个例外：`files` 也可能是"写前重读发现文件刚被改过"的那一个（TOCTOU，最后一层兜底），
+   * 那时 `conflicts` 为空——字节在比较的瞬间就变了，给不出单元级的三元。这种情况要用
+   * `checkExternal()` 再探一次才能拿到清单。
+   */
+  readonly conflict: {
+    readonly file: string;
+    readonly files: readonly string[];
+    readonly conflicts: readonly ExternalChange[];
+  } | null;
   /**
    * 第一个失败的步骤。`file` 是步骤标签（结构动作与 `applied` 同构）。
    *
@@ -370,5 +537,34 @@ export interface Document {
   /** 丢掉内存里的改动，回到 baseline（重新解析 baseline 字节），revision +1 */
   revert(): void;
   buildSavePlan(): Promise<SavePlan>;
+  /**
+   * 保存。**冲突时一个字节都不写**：先做 `checkExternal()`，有 `conflicting` 就返回完整清单。
+   * 只对方改的单元沿用 `absorbedExternal`（`data.tsv` 的行、`style.css` 的规则、`formula.tsv`
+   * 的坐标、`meta.toml` 的键，以及"整张表"＝目录名）。
+   */
   save(): Promise<SaveResult>;
+  /**
+   * 状态机里的 `Conflict`（设计 §1.2）。`save()` 撞上冲突后为 `'conflict'`，
+   * 三种解决方式之一成功之后回到 `'ready'`。它只是**报告**，不是闸门：读快照、`apply` 都照旧可用。
+   */
+  readonly phase: 'ready' | 'conflict';
+  /**
+   * 检测外部改动：重读磁盘，与 baseline（base）和快照（ours）逐单元比。
+   *
+   * **不改状态、不写盘**。只对方改的单元 → `untouched`；双方都改且结果不等 → `conflicting`；
+   * 语义相等只是字节不同（外部跑过 `sd fmt`）→ 既不是冲突也不是吸收，只出现在 `byteChanged` 里。
+   */
+  checkExternal(): Promise<ExternalReport>;
+  /** 丢弃本地改动，整份重读磁盘 → `Ready(clean)`。唯一的"什么都不保留"的出口。 */
+  resolveReload(): Promise<{ readonly revision: number }>;
+  /** 本地覆盖磁盘：走正常保存路径（只覆盖我们脏的区间），但**跳过冲突闸门**。 */
+  resolveKeepMine(): Promise<SaveResult>;
+  /**
+   * 按单元调和：`reconcile()` 的落地版。
+   *
+   * 磁盘成为新 baseline，快照取 merge 结果；选了 `ours` 的单元于是变成 dirty，等 `save()` 写出去。
+   * **漏选任何一个结果不等的单元就抛 `ReconcileChoiceError`，且一个字节都不写**——
+   * 静默取默认值正是这条要防的事。
+   */
+  resolveMerge(choices: MergeChoices): Promise<MergeResult>;
 }

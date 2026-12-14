@@ -396,8 +396,9 @@ describe('外部改动', () => {
       async readBytes(file) {
         if (file.replaceAll('\\', '/').endsWith('/data.tsv')) {
           reads += 1;
-          // 1 = 打开 baseline，2 = 计划时的 base，3 = 写前重读：第三次读之前改盘
-          if (reads === 3) await writeFile(file, 'id\tname\n1\tgoblin\n2\tslime\n', 'utf8');
+          // 1 = 打开 baseline，2 = 保存前的外部改动检测，3 = 计划时的 base，
+          // 4 = 写前重读：在第四次读之前改盘（这就是 check 看不到的那一层）
+          if (reads === 4) await writeFile(file, 'id\tname\n1\tgoblin\n2\tslime\n', 'utf8');
         }
         return baseReadBytes === undefined ? null : baseReadBytes(file);
       },
@@ -410,7 +411,11 @@ describe('外部改动', () => {
 
     const result = await document.save();
     expect(result.ok).toBe(false);
-    expect(result.conflict).toEqual({ file: 'items/data.tsv' });
+    expect(result.conflict).toEqual({
+      file: 'items/data.tsv',
+      files: ['items/data.tsv'],
+      conflicts: [],
+    });
     expect(result.written).toEqual([]);
     expect(await textOf(dir, 'items/data.tsv')).toBe('id\tname\n1\tgoblin\n2\tslime\n');
   });
