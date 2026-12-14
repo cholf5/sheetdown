@@ -23,6 +23,10 @@
   },
   "dependencies": {
     "@sheetdown/model": "*",
-    "@sheetdown/workbook": "*"
+    "@sheetdown/workbook": "*",
+    "@sheetdown/xlsx": "*"
+  },
+  "devDependencies": {
+    "exceljs": "^4.4.0"
   }
 }

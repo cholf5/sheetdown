@@ -14,6 +14,9 @@
     },
     {
       "path": "../workbook/tsconfig.build.json"
+    },
+    {
+      "path": "../xlsx/tsconfig.build.json"
     }
   ]
 }

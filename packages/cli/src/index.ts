@@ -9,7 +9,10 @@ export {
   EXIT_OK,
   EXIT_USAGE,
   formatHuman,
+  formatImportHuman,
+  formatImportJson,
   formatJson,
+  IMPORT_JSON_VERSION,
   type RunIo,
   run,
 } from './main.js';

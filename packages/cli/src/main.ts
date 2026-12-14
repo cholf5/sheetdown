@@ -1,12 +1,13 @@
 /**
  * `sd` 的命令行入口逻辑。
  *
- * 这一层只做：解析参数 → 拿 fs 适配器 → 调 `checkWorkbook` → 打印 → 给退出码。
- * 任何校验规则都不允许写在这里。
+ * 这一层只做：解析参数 → 拿现成的适配器 → 调 check / import → 打印 → 给退出码。
+ * 任何校验或写入规则都不允许写在这里。
  */
 import { statSync } from 'node:fs';
-import type { CheckReport } from '@sheetdown/model';
-import { checkWorkbook, createFileSystemStorage } from '@sheetdown/workbook';
+import type { CheckReport, ImportResult } from '@sheetdown/model';
+import { checkWorkbook, createFileSystemStorage, writeWorkbook } from '@sheetdown/workbook';
+import { importXlsxFile } from '@sheetdown/xlsx';
 
 export const EXIT_OK = 0;
 export const EXIT_ERRORS = 1;
@@ -18,20 +19,47 @@ export interface RunIo {
 }
 
 const USAGE = `用法：
-  sd check <目录>          人读输出
-  sd check <目录> --json   输出 sd check --json 契约（version 1）
+  sd check <目录>                人读输出
+  sd check <目录> --json         输出 sd check --json 契约（version 1）
+  sd import <xlsx> <目标目录> [--json]
+                                 把 xlsx 写成新的 workbook 目录（目标必须为空）
 
-退出码：0 = 无 error（有 warn 也是 0），1 = 有 error，2 = 用法错。
+退出码：0 = 成功（有 warn 也算 0），1 = 有 error / 写入失败，2 = 用法错。
 `;
 
-function statKind(path: string): 'file' | 'directory' | null {
+function statKind(target: string): 'file' | 'directory' | null {
   try {
-    const stats = statSync(path);
-    return stats.isDirectory() ? 'directory' : 'file';
+    return statSync(target).isDirectory() ? 'directory' : 'file';
   } catch {
     return null;
   }
 }
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+interface ParsedArgs {
+  readonly positional: readonly string[];
+  readonly json: boolean;
+  readonly problem: string | null;
+}
+
+function parseArgs(args: readonly string[]): ParsedArgs {
+  const positional: string[] = [];
+  let json = false;
+  for (const arg of args) {
+    if (arg === '--json') {
+      json = true;
+      continue;
+    }
+    if (arg.startsWith('-')) return { positional, json, problem: `未知参数：${arg}` };
+    positional.push(arg);
+  }
+  return { positional, json, problem: null };
+}
+
+const columnsOf = (rows: readonly (readonly unknown[])[]): number => rows[0]?.length ?? 0;
 
 /** 人读输出：位置信息只在这里出现（不进 JSON）。 */
 export function formatHuman(report: CheckReport): string {
@@ -55,33 +83,52 @@ export function formatJson(report: CheckReport): string {
   return `${JSON.stringify(report)}\n`;
 }
 
-export async function run(argv: readonly string[], io: RunIo): Promise<number> {
-  const [command, ...rest] = argv;
-  if (command !== 'check') {
+export const IMPORT_JSON_VERSION = 1;
+
+export function formatImportHuman(target: string, result: ImportResult): string {
+  const lines = [`已写入 ${target}：`];
+  for (const sheet of result.sheets) {
+    lines.push(`  ${sheet.name}  ${sheet.rows.length} 行 × ${columnsOf(sheet.rows)} 列`);
+  }
+
+  if (result.discards.length === 0) {
+    lines.push('丢弃报告：无。');
+  } else {
+    lines.push(`丢弃报告（共 ${result.discards.length} 条）：`);
+    for (const discard of result.discards) {
+      lines.push(`  ${discard.sheet}  ${discard.feature}  ${discard.detail}`);
+    }
+  }
+
+  return `${lines.join('\n')}\n`;
+}
+
+export function formatImportJson(result: ImportResult, written: readonly string[]): string {
+  const payload = {
+    version: IMPORT_JSON_VERSION,
+    sheets: result.sheets.map((sheet) => ({
+      name: sheet.name,
+      rows: sheet.rows.length,
+      cols: columnsOf(sheet.rows),
+    })),
+    written,
+    discards: result.discards,
+  };
+  return `${JSON.stringify(payload)}\n`;
+}
+
+async function runCheck(args: readonly string[], io: RunIo): Promise<number> {
+  const parsed = parseArgs(args);
+  if (parsed.problem !== null) {
+    io.stderr(`${parsed.problem}\n${USAGE}`);
+    return EXIT_USAGE;
+  }
+  if (parsed.positional.length !== 1) {
     io.stderr(USAGE);
     return EXIT_USAGE;
   }
 
-  let json = false;
-  const positional: string[] = [];
-  for (const arg of rest) {
-    if (arg === '--json') {
-      json = true;
-      continue;
-    }
-    if (arg.startsWith('-')) {
-      io.stderr(`未知参数：${arg}\n${USAGE}`);
-      return EXIT_USAGE;
-    }
-    positional.push(arg);
-  }
-
-  if (positional.length !== 1) {
-    io.stderr(USAGE);
-    return EXIT_USAGE;
-  }
-
-  const target = positional[0] as string;
+  const target = parsed.positional[0] as string;
   const kind = statKind(target);
   if (kind === null) {
     io.stderr(`路径不存在：${target}\n`);
@@ -93,6 +140,51 @@ export async function run(argv: readonly string[], io: RunIo): Promise<number> {
   }
 
   const report = await checkWorkbook(createFileSystemStorage(), target);
-  io.stdout(json ? formatJson(report) : formatHuman(report));
+  io.stdout(parsed.json ? formatJson(report) : formatHuman(report));
   return report.summary.errors > 0 ? EXIT_ERRORS : EXIT_OK;
+}
+
+async function runImport(args: readonly string[], io: RunIo): Promise<number> {
+  const parsed = parseArgs(args);
+  if (parsed.problem !== null) {
+    io.stderr(`${parsed.problem}\n${USAGE}`);
+    return EXIT_USAGE;
+  }
+  if (parsed.positional.length !== 2) {
+    io.stderr(USAGE);
+    return EXIT_USAGE;
+  }
+
+  const [source, target] = parsed.positional as [string, string];
+  if (statKind(source) !== 'file') {
+    io.stderr(`不是文件或不存在：${source}\n`);
+    return EXIT_USAGE;
+  }
+  if (statKind(target) === 'file') {
+    io.stderr(`目标不是目录：${target}\n`);
+    return EXIT_USAGE;
+  }
+
+  try {
+    const imported = await importXlsxFile(source);
+    const { written } = await writeWorkbook(createFileSystemStorage(), target, {
+      sheets: imported.sheets.map((sheet) => ({ name: sheet.name, rows: sheet.rows })),
+    });
+    io.stdout(
+      parsed.json ? formatImportJson(imported, written) : formatImportHuman(target, imported),
+    );
+    return EXIT_OK;
+  } catch (error) {
+    io.stderr(`${errorMessage(error)}\n`);
+    return EXIT_ERRORS;
+  }
+}
+
+export async function run(argv: readonly string[], io: RunIo): Promise<number> {
+  const [command, ...rest] = argv;
+  if (command === 'check') return runCheck(rest, io);
+  if (command === 'import') return runImport(rest, io);
+
+  io.stderr(USAGE);
+  return EXIT_USAGE;
 }
