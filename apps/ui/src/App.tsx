@@ -1,3 +1,4 @@
+import { MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT } from '@sheetdown/model';
 import { type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { COMMAND_ID, type CommandContext } from '../../desktop/src/shared/commands';
 import type {
@@ -8,7 +9,16 @@ import type {
 } from '../../desktop/src/shared/ipc';
 import { CommandRegistry } from './commands';
 import { sheetTitle, toGrid } from './grid-projection';
+import { type StyleCommand, styleTransactionForCommand } from './grid-style';
 import { createGridAdapter, type GridAdapter } from './univer/adapter';
+
+/** Univer 自带的样式快捷键：不在我们的命令表里也要吞掉，否则会改 Univer 模型而不产生事务。 */
+function isUniverStyleShortcut(event: KeyboardEvent): boolean {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return false;
+  if (!event.shiftKey) return false;
+  const key = event.key.toLowerCase();
+  return key === '.' || key === '>' || key === ',' || key === '<';
+}
 
 /**
  * 一个 workbook 的视图：左边 sheet 列表、中间网格、底下诊断与状态栏。
@@ -31,6 +41,9 @@ export function App(): JSX.Element {
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const adapterRef = useRef<GridAdapter | null>(null);
+  const sizeInputRef = useRef<HTMLInputElement | null>(null);
+  const colorInputRef = useRef<HTMLInputElement | null>(null);
+  const bgInputRef = useRef<HTMLInputElement | null>(null);
 
   const applySnapshot = useCallback((next: WorkbookSnapshot | null) => {
     setSnapshot(next);
@@ -103,6 +116,35 @@ export function App(): JSX.Element {
     [applySnapshot],
   );
 
+  const runStyle = useCallback(
+    async (command: StyleCommand, argument?: string): Promise<void> => {
+      const current = stateRef.current;
+      const adapter = adapterRef.current;
+      const snapshot = current.snapshot;
+      const sheet = current.activeSheet;
+      if (snapshot === null || sheet === null || adapter === null) return;
+      const selection = adapter.selection();
+      const resolvedStyle =
+        selection !== null && selection.kind === 'cells'
+          ? (snapshot.styles[sheet]?.cells[`${selection.row}:${selection.col}`] ?? {})
+          : {};
+      const result = styleTransactionForCommand({
+        sheet,
+        selection,
+        current: resolvedStyle,
+        command,
+        ...(argument === undefined ? {} : { argument }),
+      });
+      if (!result.ok) {
+        setStatus(result.message);
+        return;
+      }
+      const outcome = await window.sheetdown.apply(result.transaction);
+      if (reportApply(outcome)) setStatus(`已更新 ${result.selector} 的样式`);
+    },
+    [reportApply],
+  );
+
   useEffect(() => {
     registry.register(COMMAND_ID.open, async () => {
       reportOutcome(await window.sheetdown.open());
@@ -126,7 +168,17 @@ export function App(): JSX.Element {
       const next = sheets[(index + 1) % sheets.length];
       if (next !== undefined) setActiveSheet(next.dir);
     });
-  }, [registry, reportOutcome, applySnapshot, saveStatus]);
+    registry.register(COMMAND_ID.styleBold, () => runStyle('bold'));
+    registry.register(COMMAND_ID.styleItalic, () => runStyle('italic'));
+    registry.register(COMMAND_ID.styleUnderline, () => runStyle('underline'));
+    registry.register(COMMAND_ID.styleStrike, () => runStyle('strike'));
+    registry.register(COMMAND_ID.styleWrap, () => runStyle('wrap'));
+    registry.register(COMMAND_ID.styleSize, (arg) => runStyle('size', arg ?? ''));
+    registry.register(COMMAND_ID.styleColor, (arg) => runStyle('color', arg ?? ''));
+    registry.register(COMMAND_ID.styleBg, (arg) => runStyle('bg', arg ?? ''));
+    registry.register(COMMAND_ID.styleAlign, (arg) => runStyle('align', arg ?? ''));
+    registry.register(COMMAND_ID.styleValign, (arg) => runStyle('valign', arg ?? ''));
+  }, [registry, reportOutcome, applySnapshot, saveStatus, runStyle]);
 
   // 挂载时拉一次 + 订阅推送：推送与拉取谁先到都不会把界面留空。
   useEffect(() => {
@@ -154,10 +206,17 @@ export function App(): JSX.Element {
     // 命中就 stopPropagation，让网格看不到这个按键。
     const onKeyDown = (event: KeyboardEvent): void => {
       const id = registry.matchShortcut(event);
-      if (id === null) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      void registry.run(id);
+      if (id !== null) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        void registry.run(id);
+        return;
+      }
+      // 没登记但被 Univer 绑成样式键的组合（如 Ctrl+Shift+. / ,）：一律不给它。
+      if (isUniverStyleShortcut(event)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
     };
     window.addEventListener('keydown', onKeyDown, { capture: true });
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
@@ -229,6 +288,160 @@ export function App(): JSX.Element {
         {message !== null && (
           <div className="error" data-testid="error" role="alert">
             {message}
+          </div>
+        )}
+        {snapshot !== null && (
+          <div className="stylebar" data-testid="style-toolbar" role="toolbar" aria-label="样式">
+            <button
+              type="button"
+              className="style-btn"
+              data-testid="style-bold"
+              title="加粗（Ctrl/Cmd+B）"
+              aria-label="加粗"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => void registry.run(COMMAND_ID.styleBold)}
+            >
+              B
+            </button>
+            <button
+              type="button"
+              className="style-btn style-italic"
+              data-testid="style-italic"
+              title="斜体（Ctrl/Cmd+I）"
+              aria-label="斜体"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => void registry.run(COMMAND_ID.styleItalic)}
+            >
+              I
+            </button>
+            <button
+              type="button"
+              className="style-btn style-underline"
+              data-testid="style-underline"
+              title="下划线（Ctrl/Cmd+U）"
+              aria-label="下划线"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => void registry.run(COMMAND_ID.styleUnderline)}
+            >
+              U
+            </button>
+            <button
+              type="button"
+              className="style-btn style-strike"
+              data-testid="style-strike"
+              title="删除线（Ctrl/Cmd+Shift+X）"
+              aria-label="删除线"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => void registry.run(COMMAND_ID.styleStrike)}
+            >
+              S
+            </button>
+            <button
+              type="button"
+              className="style-btn"
+              data-testid="style-wrap"
+              title="自动换行"
+              aria-label="自动换行"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => void registry.run(COMMAND_ID.styleWrap)}
+            >
+              换行
+            </button>
+            <span className="style-sep" />
+            <label className="style-field">
+              <span>字号</span>
+              <input
+                ref={sizeInputRef}
+                type="number"
+                min={MIN_FONT_SIZE_PT}
+                max={MAX_FONT_SIZE_PT}
+                step={1}
+                defaultValue={12}
+                data-testid="style-size-input"
+                aria-label="字号"
+              />
+            </label>
+            <button
+              type="button"
+              className="style-btn"
+              data-testid="style-size-apply"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() =>
+                void registry.run(COMMAND_ID.styleSize, sizeInputRef.current?.value ?? '')
+              }
+            >
+              应用字号
+            </button>
+            <span className="style-sep" />
+            <label className="style-field">
+              <span>字体色</span>
+              <input
+                ref={colorInputRef}
+                type="color"
+                defaultValue="#112233"
+                data-testid="style-color-input"
+                aria-label="字体色"
+              />
+            </label>
+            <button
+              type="button"
+              className="style-btn"
+              data-testid="style-color-apply"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() =>
+                void registry.run(COMMAND_ID.styleColor, colorInputRef.current?.value ?? '')
+              }
+            >
+              应用字体色
+            </button>
+            <label className="style-field">
+              <span>背景色</span>
+              <input
+                ref={bgInputRef}
+                type="color"
+                defaultValue="#ffffff"
+                data-testid="style-bg-input"
+                aria-label="背景色"
+              />
+            </label>
+            <button
+              type="button"
+              className="style-btn"
+              data-testid="style-bg-apply"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => void registry.run(COMMAND_ID.styleBg, bgInputRef.current?.value ?? '')}
+            >
+              应用背景色
+            </button>
+            <span className="style-sep" />
+            {(['left', 'center', 'right'] as const).map((align) => (
+              <button
+                key={align}
+                type="button"
+                className="style-btn"
+                data-testid={`style-align-${align}`}
+                title={`水平对齐：${align}`}
+                aria-label={`水平对齐 ${align}`}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => void registry.run(COMMAND_ID.styleAlign, align)}
+              >
+                {align === 'left' ? '左' : align === 'center' ? '中' : '右'}
+              </button>
+            ))}
+            {(['top', 'middle', 'bottom'] as const).map((valign) => (
+              <button
+                key={valign}
+                type="button"
+                className="style-btn"
+                data-testid={`style-valign-${valign}`}
+                title={`垂直对齐：${valign}`}
+                aria-label={`垂直对齐 ${valign}`}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => void registry.run(COMMAND_ID.styleValign, valign)}
+              >
+                {valign === 'top' ? '上' : valign === 'middle' ? '中' : '下'}
+              </button>
+            ))}
           </div>
         )}
         <div className="grid-wrap">

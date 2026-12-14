@@ -6,7 +6,9 @@
  * `run` 的**实现**按端分开（主进程跑原生动作，渲染层跑状态切换）——同一个 id 在一个进程里
  * 只注册一次，所以不存在"两套菜单各写一遍标题"的机会。
  *
- * 登记五个：打开、重新加载、保存、切换 sheet（选一张）、下一张 sheet。
+ * 登记十五个：打开、重新加载、保存、切换 sheet（选一张）、下一张 sheet，
+ * 以及十个只走我们自己的样式命令（加粗 / 斜体 / 下划线 / 删除线 / 换行 / 字号 /
+ * 字体色 / 背景色 / 水平对齐 / 垂直对齐）。
  * "保存"只在有 workbook 且有未保存改动时可用——没有 diff 的保存是纯粹的噪音。
  */
 
@@ -16,6 +18,16 @@ export const COMMAND_ID = {
   save: 'workbook.save',
   selectSheet: 'sheet.select',
   nextSheet: 'sheet.next',
+  styleBold: 'style.bold',
+  styleItalic: 'style.italic',
+  styleUnderline: 'style.underline',
+  styleStrike: 'style.strike',
+  styleWrap: 'style.wrap',
+  styleSize: 'style.size',
+  styleColor: 'style.color',
+  styleBg: 'style.bg',
+  styleAlign: 'style.align',
+  styleValign: 'style.valign',
 } as const;
 
 export type CommandId = (typeof COMMAND_ID)[keyof typeof COMMAND_ID];
@@ -67,6 +79,66 @@ export const COMMANDS: readonly CommandMeta[] = [
     title: '下一张 sheet',
     shortcut: 'CmdOrCtrl+PageDown',
     isEnabled: (context) => context.sheetCount > 1,
+  },
+  {
+    id: COMMAND_ID.styleBold,
+    title: '加粗',
+    shortcut: 'CmdOrCtrl+B',
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  {
+    id: COMMAND_ID.styleItalic,
+    title: '斜体',
+    shortcut: 'CmdOrCtrl+I',
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  {
+    id: COMMAND_ID.styleUnderline,
+    title: '下划线',
+    shortcut: 'CmdOrCtrl+U',
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  {
+    id: COMMAND_ID.styleStrike,
+    title: '删除线',
+    shortcut: 'CmdOrCtrl+Shift+X',
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  {
+    id: COMMAND_ID.styleWrap,
+    title: '自动换行',
+    shortcut: null,
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  {
+    id: COMMAND_ID.styleSize,
+    title: '字号',
+    shortcut: null,
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  {
+    id: COMMAND_ID.styleColor,
+    title: '字体色',
+    shortcut: null,
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  {
+    id: COMMAND_ID.styleBg,
+    title: '背景色',
+    shortcut: null,
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  {
+    id: COMMAND_ID.styleAlign,
+    title: '水平对齐',
+    shortcut: null,
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  {
+    id: COMMAND_ID.styleValign,
+    title: '垂直对齐',
+    shortcut: null,
+    isEnabled: (context) => context.hasWorkbook,
   },
 ];
 

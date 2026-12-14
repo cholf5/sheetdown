@@ -134,3 +134,38 @@ export async function createStyleFixtureWorkbook() {
     },
   };
 }
+
+/**
+ * 样式编辑 e2e 的 fixture：一张 `styled` 表 + 一条评论 + 两条干净规则，方便逐字节对比。
+ * `B2` 初始没有任何规则提及（只有矩形给的颜色），所以第一次点加粗会新增一条 `B2` 规则。
+ */
+const STYLE_EDIT_FIXTURE_CSS = `/* 样式编辑夹具 */
+A1:C3 { color: #112233 }
+B { width: 120 }
+`;
+
+export async function createStyleEditFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-style-edit-e2e-'));
+  const dir = path.join(root, 'edit-book');
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'styled',
+        rows: [row('a', 'b', 'c'), row('1', '2', '3'), row('5', '6', '7')],
+      },
+    ],
+  });
+  await writeFile(path.join(dir, 'styled', 'style.css'), STYLE_EDIT_FIXTURE_CSS, 'utf8');
+
+  return {
+    dir,
+    stylePath: path.join(dir, 'styled', 'style.css'),
+    async style() {
+      return readFile(path.join(dir, 'styled', 'style.css'), 'utf8');
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}

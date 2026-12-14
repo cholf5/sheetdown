@@ -15,16 +15,28 @@ function key(
 }
 
 describe('命令注册表', () => {
-  it('本轮五个命令，id 唯一；保存的快捷键是 CmdOrCtrl+S', () => {
+  it('五个外壳命令 + 十个样式命令，id 唯一；保存的快捷键是 CmdOrCtrl+S', () => {
     expect(COMMANDS.map((command) => command.id)).toEqual([
       COMMAND_ID.open,
       COMMAND_ID.reload,
       COMMAND_ID.save,
       COMMAND_ID.selectSheet,
       COMMAND_ID.nextSheet,
+      COMMAND_ID.styleBold,
+      COMMAND_ID.styleItalic,
+      COMMAND_ID.styleUnderline,
+      COMMAND_ID.styleStrike,
+      COMMAND_ID.styleWrap,
+      COMMAND_ID.styleSize,
+      COMMAND_ID.styleColor,
+      COMMAND_ID.styleBg,
+      COMMAND_ID.styleAlign,
+      COMMAND_ID.styleValign,
     ]);
     expect(new Set(COMMANDS.map((command) => command.id)).size).toBe(COMMANDS.length);
     expect(commandById(COMMAND_ID.save).shortcut).toBe('CmdOrCtrl+S');
+    expect(commandById(COMMAND_ID.styleBold).shortcut).toBe('CmdOrCtrl+B');
+    expect(commandById(COMMAND_ID.styleStrike).shortcut).toBe('CmdOrCtrl+Shift+X');
   });
 
   it('打开永远可用；重载要有 workbook；保存只在脏的时候可用；切表要有表', () => {
