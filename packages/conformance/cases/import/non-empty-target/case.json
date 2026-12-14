@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "import/non-empty-target",
+  "command": "import",
+  "workbook": "input/src",
+  "target": "target",
+  "why": "import 目标非空必须拒：不覆盖、不半写；退出码 1，目标目录逐字节不变。输入 xlsx 由导出在运行时造，仓库里不放二进制。",
+  "spec": ["04 §1", "04 §6"],
+  "expect": {
+    "exitCode": 1,
+    "issues": []
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "fmt-check/dirty",
+  "command": "fmt-check",
+  "why": "弄乱的目录上 fmt --check 必须退出 1（只有 warn 级的 layout/not-canonical，sd check 本身是 0——两者的退出码不是一回事），且仍然一个字节也不写。",
+  "spec": ["02 §9", "01 §5"],
+  "expect": {
+    "exitCode": 1,
+    "issues": [
+      { "level": "warn", "code": "layout/not-canonical", "file": "index.sd" }
+    ]
+  }
+}

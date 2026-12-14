@@ -11,9 +11,19 @@
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-export type ConformanceCommand = 'fmt' | 'check' | 'roundtrip';
+/**
+ * 用例命令。`fmt-check` 是 `fmt --check`（只检查不写），`import` 是 `import <xlsx> <目录>`。
+ * 用例名里的命令和 CLI 子命令一一对应，方便第二实现照着写 runner。
+ */
+export type ConformanceCommand = 'fmt' | 'fmt-check' | 'check' | 'import' | 'roundtrip';
 
-const COMMANDS: readonly ConformanceCommand[] = ['fmt', 'check', 'roundtrip'];
+const COMMANDS: readonly ConformanceCommand[] = [
+  'fmt',
+  'fmt-check',
+  'check',
+  'import',
+  'roundtrip',
+];
 
 /** 期望的一条诊断。只比这五个键，不比 `message`（文案可以改，code 不能改）。 */
 export interface ExpectedIssue {
@@ -25,13 +35,27 @@ export interface ExpectedIssue {
   readonly col?: number;
 }
 
+/**
+ * 一条期望的丢弃报告（导入侧 `{sheet, feature, count, location}`）。
+ *
+ * `detail` 是给人看的句子（"共 N 处，首个在 …"），不进契约；`count` 与 `location` 进。
+ */
+export interface ExpectedDiscard {
+  readonly sheet: string;
+  readonly feature: string;
+  readonly count: number;
+  readonly location: string;
+}
+
 export interface CaseExpect {
-  /** 用例命令（`check` / `fmt` / `roundtrip` / 导出）的退出码。 */
+  /** 用例命令（`check` / `fmt` / `fmt-check` / `import` / `roundtrip`）的退出码。 */
   readonly exitCode: number;
   /** `sd check --json` 在 `input/` 上的诊断，按多重集比较。 */
   readonly issues: readonly ExpectedIssue[];
   /** 期望发现的 sheet 目录名，按显示顺序。不给就不比。 */
   readonly sheets?: readonly string[];
+  /** 期望的丢弃报告，按顺序比（roundtrip / import 用）。不给就不比。 */
+  readonly discards?: readonly ExpectedDiscard[];
 }
 
 export interface ConformanceCase {
@@ -40,6 +64,8 @@ export interface ConformanceCase {
   readonly command: ConformanceCommand;
   /** workbook 相对用例根的路径，默认 `input`。 */
   readonly workbook?: string;
+  /** `import` 用例的目标目录（相对用例根，必须已存在且非空）。 */
+  readonly target?: string;
   /** 这条用例守的是哪条规范、为什么值得一条。 */
   readonly why: string;
   /** 对应 `spec/` 的章节号，如 `02 §4`。 */
@@ -117,12 +143,42 @@ function readExpect(value: unknown, where: string): CaseExpect {
   const issues = record.issues.map((issue, index) => readIssue(issue, `${where} expect`, index));
 
   const sheets = record.sheets;
-  if (sheets === undefined) return { exitCode, issues };
-  if (!Array.isArray(sheets)) fail(`${where} expect.sheets`, '必须是字符串数组');
-  const names = sheets.map((sheet, index) =>
-    readString(sheet, `${where} expect.sheets[${index}]`, 'sheet 目录名'),
-  );
-  return { exitCode, issues, sheets: names };
+  let names: readonly string[] | undefined;
+  if (sheets !== undefined) {
+    if (!Array.isArray(sheets)) fail(`${where} expect.sheets`, '必须是字符串数组');
+    names = sheets.map((sheet, index) =>
+      readString(sheet, `${where} expect.sheets[${index}]`, 'sheet 目录名'),
+    );
+  }
+
+  const discards = record.discards;
+  let expectedDiscards: readonly ExpectedDiscard[] | undefined;
+  if (discards !== undefined) {
+    if (!Array.isArray(discards)) fail(`${where} expect.discards`, '必须是数组');
+    expectedDiscards = discards.map((discard, index) => {
+      const at = `${where} expect.discards[${index}]`;
+      if (typeof discard !== 'object' || discard === null || Array.isArray(discard)) {
+        fail(at, '必须是一个对象');
+      }
+      const item = discard as Record<string, unknown>;
+      if (typeof item.count !== 'number' || !Number.isInteger(item.count) || item.count < 0) {
+        fail(at, 'count 必须是非负整数');
+      }
+      return {
+        sheet: readString(item.sheet, at, 'sheet'),
+        feature: readString(item.feature, at, 'feature'),
+        count: item.count,
+        location: readString(item.location, at, 'location'),
+      };
+    });
+  }
+
+  return {
+    exitCode,
+    issues,
+    ...(names === undefined ? {} : { sheets: names }),
+    ...(expectedDiscards === undefined ? {} : { discards: expectedDiscards }),
+  };
 }
 
 /** 解析一份 `case.json`；形状不对就抛。 */

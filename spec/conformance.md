@@ -55,13 +55,15 @@ packages/conformance/
 | --- | --- | --- |
 | `version` | 是 | 用例格式版本，当前恒为 `1`。只升版，不猜旧格式。 |
 | `name` | 是 | 用例名，必须等于目录相对路径。 |
-| `command` | 是 | `fmt` / `check` / `roundtrip`，见第 3 节。 |
+| `command` | 是 | `fmt` / `fmt-check` / `check` / `import` / `roundtrip`，见第 3 节。 |
 | `workbook` | 否 | workbook 相对用例根的路径，默认 `input`。`input` 里放 workbook 的同级文件（比如 v1 的 `X.sd`）时用它指定。 |
+| `target` | `import` 必填 | `import` 的目标目录，相对用例根、必须已存在；runner 会把它拷到临时副本里再跑，断言目标逐字节不变。 |
 | `why` | 是 | 一句话说清这条用例守哪条规范、为什么值得一条。失败时原样打出来。 |
 | `spec` | 是 | 对应 `spec/` 的章节号（如 `02 §4`），方便回头查。 |
 | `expect.exitCode` | 是 | 用例命令的期望退出码。 |
 | `expect.issues` | 是 | `sd check --json` 在 `input` 上的期望诊断，**多重集**（见 4.2）。 |
 | `expect.sheets` | 否 | 期望发现的 sheet 目录名，按显示顺序；不给就不比。 |
+| `expect.discards` | 否 | 期望的导入丢弃报告，按顺序比：`{sheet, feature, count, location}`。`detail`（"共 N 处，首个在 …"）是文案，不进契约。 |
 
 `expect.issues` 对**每条用例**都生效（包括 `fmt` / `roundtrip`）：它钉住输入本身的诊断，
 所以“输入应该是干净的”这种事不用靠注释表达。
@@ -128,6 +130,12 @@ xlsx 是 zip，压缩器、时间戳、库版本都会让同样的数据产出�
 - 每个格子的值，且**文本与数字分开**：文本是 JSON 字符串，数字是 `{ "number": "字面量" }`
   （`1` 与 `001` 在数字模式里是不同字面量，必须能表达）；
 - 公式集合：`{ "cell": "C3", "source": "=SUM(C1:C2)" }`，按坐标排序（导入顺序不是语义）。
+
+丢弃报告也进快照（`expect.discards`），按 `{sheet, feature, count, location}` 比：
+
+- 导出侧给"看起来像数字的文本"写 `numFmt = "@"` 只是为了把值钉成文本，**不算用户设的样式**
+  （04 §3）：自己写出去的东西不能在导回来时反咬自己一口。百分比、日期、货币等 numFmt 照旧算样式。
+- 只写了 numFmt 的格子会被解析库物化出默认字体（Calibri 11、主题色 1）；默认字体颜色不是"用户设了颜色"。
 
 快照放在 `expected/sheets.json`：
 
@@ -215,7 +223,10 @@ xlsx 是 zip，压缩器、时间戳、库版本都会让同样的数据产出�
 | `index/unknown-key` | fmt | 01 §5：未知顶层键保留；不是 error |
 | `workbook/discovery` | check | 01 §2 §9：点开头 / 无 `data.tsv` 的目录不是 sheet；同级残留 `X.sd` 是 warn |
 | `workbook/v1-layout` | check | 01 §9：没有 index.sd 但同级有 `X.sd` → 只报一条 error 就返回 |
-| `xlsx/roundtrip` | roundtrip | 04 §2 §6、01 §7：导出再导入后表名/值/公式一致；数字字面量按 `String(n)` 归一 |
+| `xlsx/roundtrip` | roundtrip | 04 §2 §3 §6：导出再导入后表名/值/公式一致、**丢弃条目为 0**；数字字面量按 `String(n)` 归一 |
+| `import/non-empty-target` | import | 04 §1 §6：目标非空必须拒，退出码 1，目标目录逐字节不变 |
+| `fmt-check/clean` | fmt-check | 02 §9：已规范 → 0，且一个字节不写 |
+| `fmt-check/dirty` | fmt-check | 02 §9：需要格式化 → 1（`check` 此时是 0），且一个字节不写 |
 
 ## 9. 第二实现怎么接入
 

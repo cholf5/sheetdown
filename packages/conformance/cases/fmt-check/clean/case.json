@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "fmt-check/clean",
+  "command": "fmt-check",
+  "why": "已规范的目录上 fmt --check 必须退出 0，并且一个字节也不写（只检查不写）。",
+  "spec": ["02 §9"],
+  "expect": {
+    "exitCode": 0,
+    "issues": []
+  }
+}

@@ -6,6 +6,8 @@
  * 命令语义直接复用现成 API（不起子进程），但**退出码按 CLI 契约模拟**：
  * - `check`：有 error → 1，否则 0；
  * - `fmt`：有 error 或语义自检拦住 → 1（一个字节也不写），否则 0；
+ * - `fmt-check`：有 error / 需要格式化 → 1，已规范 → 0（永远不写）；
+ * - `import`：写不进去（目标非空等）→ 1，且目标目录一个字节不变；
  * - `roundtrip`：源有 error → 1（与 `sd export` 一样不导），否则导出→导入，0。
  *
  * 这里没有 `--update`，也不会自动写回 `expected/`：拿实现覆盖期望值，等于把 bug 洗成规范。
@@ -14,7 +16,13 @@
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { Cell, ExportSheetInput, FormulaCell, ImportedSheet } from '@sheetdown/model';
+import type {
+  Cell,
+  DiscardItem,
+  ExportSheetInput,
+  FormulaCell,
+  ImportedSheet,
+} from '@sheetdown/model';
 import { colName } from '@sheetdown/model';
 import {
   applyFormat,
@@ -22,6 +30,8 @@ import {
   createFileSystemStorage,
   openWorkbook,
   planFormat,
+  WriteWorkbookError,
+  writeWorkbook,
 } from '@sheetdown/workbook';
 import { exportXlsx, importXlsx } from '@sheetdown/xlsx';
 import { type ConformanceCommand, type LoadedCase, loadCases } from './case.js';
@@ -60,6 +70,16 @@ function snapshotFormulas(
       cell: `${colName(formula.coordinate.col)}${formula.coordinate.row}`,
       source: formula.source,
     }));
+}
+
+function discardSnapshot(discards: readonly DiscardItem[]): unknown[] {
+  // `detail` 是给人看的句子，不进契约；`count` 与 `location` 是数据。
+  return discards.map((item) => ({
+    sheet: item.sheet,
+    feature: item.feature,
+    count: item.count,
+    location: item.location,
+  }));
 }
 
 function snapshotOf(sheets: readonly ImportedSheet[]): Snapshot {
@@ -126,6 +146,46 @@ export async function runCase(loaded: LoadedCase): Promise<CaseResult> {
         exitCode = report.summary.errors > 0 ? 1 : 0;
         break;
       }
+      case 'fmt-check': {
+        // 与 `sd fmt --check` 同序：先看有没有 error，再看需不需要格式化；两种都写盘。
+        if (report.summary.errors > 0) {
+          exitCode = 1;
+        } else {
+          const plan = await planFormat(storage, workbook);
+          exitCode = plan.blocked.length > 0 || plan.changes.length > 0 ? 1 : 0;
+        }
+        problems.push(
+          ...compareTrees(await readTree(path.join(dir, 'input')), await readTree(copiedInput)),
+        );
+        break;
+      }
+      case 'import': {
+        // 输入 xlsx 由导出造出来（仓库里不放二进制）；目标目录用夹具的非空目录，
+        // 断言拒写 + 目标逐字节不变。与 `sd import` 一样：任何写入失败都折成退出码 1。
+        const targetFixture = path.join(dir, ...(testCase.target ?? '').split('/'));
+        const target = path.join(workspace, 'target');
+        await cp(targetFixture, target, { recursive: true });
+
+        const bytes = await exportXlsx({ sheets: exportInput(opened.sheets) });
+        const imported = await importXlsx(bytes);
+        try {
+          await writeWorkbook(storage, target, {
+            sheets: imported.sheets.map((sheet) => ({
+              name: sheet.name,
+              rows: sheet.rows,
+              formulas: sheet.formulas,
+            })),
+          });
+        } catch (error) {
+          exitCode = 1;
+          if (!(error instanceof WriteWorkbookError)) {
+            const message = error instanceof Error ? error.message : String(error);
+            problems.push(`import 失败的不是 WriteWorkbookError（${message}），退出码对但原因不对`);
+          }
+        }
+        problems.push(...compareTrees(await readTree(targetFixture), await readTree(target)));
+        break;
+      }
       case 'fmt': {
         // 与 `sd fmt` 完全同序：有 error 先拒；语义自检拦住也拒；没有要改的就不写。
         if (report.summary.errors > 0) {
@@ -164,6 +224,12 @@ export async function runCase(loaded: LoadedCase): Promise<CaseResult> {
           throw error;
         }
         problems.push(...diffValues('sheets.json', expectedSnapshot, snapshotOf(imported.sheets)));
+        const expectedDiscards = testCase.expect.discards;
+        if (expectedDiscards !== undefined) {
+          problems.push(
+            ...diffValues('discards', expectedDiscards, discardSnapshot(imported.discards)),
+          );
+        }
         break;
       }
     }
