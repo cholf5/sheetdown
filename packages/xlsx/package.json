@@ -19,6 +19,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@sheetdown/model": "*"
+    "@sheetdown/model": "*",
+    "exceljs": "^4.4.0"
   }
 }

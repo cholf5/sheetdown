@@ -1,0 +1,272 @@
+/**
+ * xlsx 导入：分页 + 单元格值 + 丢弃报告。
+ *
+ * 不写盘、不碰 fs（路径入口在 filesystem.ts），样式 / 主题色 / 公式旁路 / 导出都不在这一轮。
+ *
+ * 值映射（分界线是"值的类型会不会变"）：
+ * - 数字 → 原值（百分比、科学计数法都取底层数值；numFmt 属样式，不导）
+ * - 文本 → 文本（前导零保住）
+ * - 布尔 → 文本 TRUE / FALSE，记一条丢弃
+ * - 日期 → 按 UTC 格式化成本地无时区的文本，记一条丢弃
+ * - 错误值 → 显示文本（如 #DIV/0!），记一条丢弃
+ * - 富文本 / 超链接 → 显示文本
+ * - 公式 → 只取缓存值，记一条丢弃（公式旁路下一轮）
+ *
+ * exceljs 的类型不泄出包外：对外只有 model 里的类型。
+ */
+import type {
+  Cell,
+  DiscardFeature,
+  DiscardItem,
+  ImportedSheet,
+  ImportResult,
+  SheetData,
+} from '@sheetdown/model';
+import { colName, isNumberLiteral, numberCell, textCell } from '@sheetdown/model';
+import ExcelJS from 'exceljs';
+
+/** 报告里的固定顺序，保证同内容出同序。 */
+const FEATURE_ORDER: readonly DiscardFeature[] = [
+  '合并单元格',
+  '条件格式',
+  '数据验证',
+  '批注',
+  '图片',
+  '图表',
+  '隐藏 sheet',
+  '日期/时间',
+  '布尔值',
+  '错误值',
+  '公式',
+];
+
+/**
+ * exceljs 4.x 的 .d.ts 没写全：conditionalFormattings / dataValidations 运行时有、
+ * 类型里没有。只在这一个地方做结构转换，别让 cast 散出去。
+ */
+interface WorksheetInternals {
+  readonly model: { merges?: string[] };
+  readonly conditionalFormattings?: readonly { ref?: string }[];
+  readonly dataValidations?: { model?: Record<string, unknown> };
+}
+
+interface Tally {
+  count: number;
+  first: string;
+}
+
+type SheetTally = Map<DiscardFeature, Tally>;
+
+function tallyCase(tally: SheetTally, feature: DiscardFeature, location: string): void {
+  const existing = tally.get(feature);
+  if (existing === undefined) tally.set(feature, { count: 1, first: location });
+  else existing.count += 1;
+}
+
+/** 日期：按 UTC 拆，不依赖本机时区与 locale。 */
+function formatDate(value: Date): string {
+  const iso = value.toISOString();
+  const date = iso.slice(0, 10);
+  const time = iso.slice(11, 19);
+  const millis = iso.slice(20, 23);
+  if (time === '00:00:00' && millis === '000') return date;
+  return millis === '000' ? `${date} ${time}` : `${date} ${time}.${millis}`;
+}
+
+function numberCellOrText(value: number): Cell {
+  const literal = String(value);
+  return isNumberLiteral(literal) ? numberCell(literal) : textCell(literal);
+}
+
+function address(sheet: string, row: number, col: number): string {
+  return `${sheet}!${colName(col)}${row}`;
+}
+
+/** 把一个 exceljs 单元格降级成我们的 Cell，顺手记丢弃。 */
+function toCell(
+  cell: ExcelJS.Cell,
+  sheet: string,
+  row: number,
+  col: number,
+  tally: SheetTally,
+): Cell {
+  const where = address(sheet, row, col);
+  const value = cell.value;
+
+  if (value === null || value === undefined) return textCell('');
+
+  switch (cell.type) {
+    case ExcelJS.ValueType.Number:
+      return numberCellOrText(cell.value as number);
+    case ExcelJS.ValueType.String:
+      return textCell(value as string);
+    case ExcelJS.ValueType.Date:
+      tallyCase(tally, '日期/时间', where);
+      return textCell(formatDate(value as Date));
+    case ExcelJS.ValueType.Boolean:
+      tallyCase(tally, '布尔值', where);
+      return textCell(value === true ? 'TRUE' : 'FALSE');
+    case ExcelJS.ValueType.Error:
+      tallyCase(tally, '错误值', where);
+      return textCell(cell.text);
+    case ExcelJS.ValueType.RichText:
+      return textCell(cell.text);
+    case ExcelJS.ValueType.Hyperlink:
+      return textCell(String((value as { text?: unknown }).text ?? cell.text));
+    case ExcelJS.ValueType.Formula: {
+      tallyCase(tally, '公式', where);
+      const result = (value as { result?: unknown }).result;
+      if (result === undefined || result === null) return textCell('');
+      if (result instanceof Date) {
+        tallyCase(tally, '日期/时间', where);
+        return textCell(formatDate(result));
+      }
+      if (typeof result === 'number') return numberCellOrText(result);
+      if (typeof result === 'boolean') {
+        tallyCase(tally, '布尔值', where);
+        return textCell(result ? 'TRUE' : 'FALSE');
+      }
+      if (typeof result === 'object' && result !== null && 'error' in result) {
+        tallyCase(tally, '错误值', where);
+        return textCell(String((result as { error: unknown }).error));
+      }
+      return textCell(String(result));
+    }
+    default:
+      return textCell(cell.text ?? '');
+  }
+}
+
+function imageLocation(sheet: string, range: unknown): string {
+  if (typeof range === 'string') return `${sheet}!${range.split(':')[0]}`;
+  if (range !== null && typeof range === 'object' && 'tl' in range) {
+    const tl = (range as { tl: { row?: number; col?: number } }).tl;
+    return address(sheet, (tl.row ?? 0) + 1, (tl.col ?? 0) + 1);
+  }
+  return sheet;
+}
+
+/** 工作表级的特性：合并、条件格式、数据验证、批注、图片、图表。 */
+function tallySheetFeatures(
+  worksheet: ExcelJS.Worksheet,
+  name: string,
+  tally: SheetTally,
+  noteCount: number,
+  notesFirst: string | null,
+): void {
+  const internals = worksheet as unknown as WorksheetInternals;
+  const merges = internals.model.merges ?? [];
+  if (merges.length > 0) {
+    tally.set('合并单元格', { count: merges.length, first: `${name}!${merges[0]?.split(':')[0]}` });
+  }
+
+  const formats = internals.conditionalFormattings ?? [];
+  if (formats.length > 0) {
+    tally.set('条件格式', {
+      count: formats.length,
+      first: `${name}!${(formats[0]?.ref ?? '').split(' ')[0]}`,
+    });
+  }
+
+  const validations = internals.dataValidations?.model ?? {};
+  const validationCells = Object.keys(validations);
+  if (validationCells.length > 0) {
+    const first = validationCells[0] as string;
+    tally.set('数据验证', { count: validationCells.length, first: `${name}!${first}` });
+  }
+
+  if (noteCount > 0) {
+    tally.set('批注', { count: noteCount, first: notesFirst ?? name });
+  }
+
+  const images = worksheet.getImages();
+  if (images.length > 0) {
+    tally.set('图片', { count: images.length, first: imageLocation(name, images[0]?.range) });
+  }
+
+  // 图表：exceljs 不解析图表，拿不到也不谎报；见 spec/04。
+}
+
+function trimRows(rows: Cell[][]): SheetData {
+  // 尾部空行（全空）不产生数据
+  let last = rows.length;
+  while (last > 0) {
+    const row = rows[last - 1] as Cell[];
+    if (row.some((cell) => cell.kind !== 'text' || cell.value !== '')) break;
+    last -= 1;
+  }
+  const kept = rows.slice(0, last);
+
+  // 尾部空列同理：宽度取所有行里最后一个非空格的列
+  let width = 0;
+  kept.forEach((row) => {
+    row.forEach((cell, index) => {
+      const empty = cell.kind === 'text' && cell.value === '';
+      if (!empty) width = Math.max(width, index + 1);
+    });
+  });
+
+  return kept.map((row) => row.slice(0, width));
+}
+
+export async function importXlsx(data: Uint8Array): Promise<ImportResult> {
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(Buffer.from(data) as unknown as ExcelJS.Buffer);
+
+  const sheets: ImportedSheet[] = [];
+  const discards: DiscardItem[] = [];
+
+  for (const worksheet of workbook.worksheets) {
+    const name = worksheet.name;
+    const tally: SheetTally = new Map();
+
+    if (worksheet.state !== undefined && worksheet.state !== 'visible') {
+      discards.push({
+        sheet: name,
+        feature: '隐藏 sheet',
+        location: name,
+        detail: '共 1 处，首个在 ' + name,
+        count: 1,
+      });
+      continue;
+    }
+
+    const rowCount = worksheet.rowCount;
+    const colCount = worksheet.columnCount;
+    const grid: Cell[][] = [];
+    let noteCount = 0;
+    let notesFirst: string | null = null;
+
+    for (let row = 1; row <= rowCount; row += 1) {
+      const excelRow = worksheet.getRow(row);
+      const cells: Cell[] = [];
+      for (let col = 1; col <= colCount; col += 1) {
+        const cell = excelRow.getCell(col);
+        if (cell.note !== undefined) {
+          noteCount += 1;
+          if (notesFirst === null) notesFirst = address(name, row, col);
+        }
+        cells.push(toCell(cell, name, row, col, tally));
+      }
+      grid.push(cells);
+    }
+
+    tallySheetFeatures(worksheet, name, tally, noteCount, notesFirst);
+
+    for (const feature of FEATURE_ORDER) {
+      const item = tally.get(feature);
+      if (item === undefined) continue;
+      discards.push({
+        sheet: name,
+        feature,
+        location: item.first,
+        detail: `共 ${item.count} 处，首个在 ${item.first}`,
+        count: item.count,
+      });
+    }
+
+    sheets.push({ name, rows: trimRows(grid) });
+  }
+
+  return { sheets, discards };
+}

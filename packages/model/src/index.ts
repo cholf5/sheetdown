@@ -60,3 +60,9 @@ export type {
   WorkbookProject,
   WorkbookSheet,
 } from './workbook.js';
+export type {
+  DiscardFeature,
+  DiscardItem,
+  ImportedSheet,
+  ImportResult,
+} from './xlsx.js';

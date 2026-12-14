@@ -1,6 +1,9 @@
 /**
- * @sheetdown/xlsx — xlsx 导入导出与丢弃报告。
+ * @sheetdown/xlsx — xlsx 导入。
  *
- * 骨架阶段：只有包边界，没有实现。
+ * 这一轮只有：分页 + 单元格值 + 丢弃报告。没有样式、没有主题色、没有导出。
+ * exceljs 的类型不出这个包：`importXlsx` 对外只收 `Uint8Array`、只给 model 的类型。
  */
-export {};
+
+export { importXlsxFile } from './filesystem.js';
+export { importXlsx } from './import.js';
