@@ -80,7 +80,8 @@ npm test
 ```
 
 需要 Node 24 及以上（当前 LTS 是 26，见 `.nvmrc`）。贡献流程与规矩见 [CONTRIBUTING.md](CONTRIBUTING.md)，
-设计取舍见 [docs/architecture.md](docs/architecture.md) 与 [docs/decisions.md](docs/decisions.md)。
+设计取舍见 [docs/architecture.md](docs/architecture.md) 与 [docs/decisions.md](docs/decisions.md)；
+依赖风险与入口防护见 [docs/security.md](docs/security.md)。
 
 ## 许可证
 
