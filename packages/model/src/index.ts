@@ -69,6 +69,7 @@ export type { InvalidEscape } from './invalid-escape.js';
 export { type DataIssue, hasError, type IssueLevel } from './issue.js';
 export type { MetaTable, MetaValue, ParsedSheetMeta, SheetMeta } from './meta.js';
 export type { CanonicalTsv, ParsedTsv } from './parsed-tsv.js';
+export { type CellRange, selectorForCells } from './selector-for.js';
 export {
   type AlignStyleKey,
   type AlignValue,

@@ -15,7 +15,8 @@
  * 输入不合法（负数、非整数、超出 Excel 上限、跨度 < 1）抛 `RangeError`：这是调用方构造错了值，
  * 不是格式问题——与仓库里其他"写不出来的值直接抛"的口径一致。
  */
-import { colName, MAX_COLUMNS, MAX_ROWS } from '@sheetdown/model';
+import { colName } from './columns.js';
+import { MAX_COLUMNS, MAX_ROWS } from './style.js';
 
 export interface CellRange {
   /** 0 起算的行号 */

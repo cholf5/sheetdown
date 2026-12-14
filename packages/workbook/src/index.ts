@@ -6,6 +6,7 @@
  * 还没实现：watch、草稿。
  */
 
+export { type CellRange, selectorForCells } from '@sheetdown/model';
 export { checkWorkbook } from './check-workbook.js';
 export {
   DocumentInvariantError,
@@ -31,7 +32,6 @@ export {
 } from './format.js';
 export { openWorkbook } from './open.js';
 export { ReconcileChoiceError, reconcile } from './reconcile.js';
-export { type CellRange, selectorForCells } from './selector-for.js';
 export {
   compareCodeUnits,
   compareSheetRefs,
