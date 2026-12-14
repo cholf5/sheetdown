@@ -46,10 +46,10 @@ describe('loadIndex', () => {
     expect(issues[0]?.level).toBe('warn');
   });
 
-  it('出现 sheets：v1 形状，error', () => {
+  it('出现 sheets：不是 v2 语法，error', () => {
     const { index, issues } = loadIndex('version = 2\nsheets = ["a"]\n');
     expect(index).toBeNull();
-    expect(codes(issues)).toEqual(['workbook/v1-layout']);
+    expect(codes(issues)).toEqual(['workbook/invalid-index']);
   });
 
   it('出现 file：v2 没有路径语义，error', () => {

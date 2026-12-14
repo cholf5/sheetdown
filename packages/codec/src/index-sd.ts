@@ -9,7 +9,10 @@ import { CURRENT_FORMAT_VERSION } from '@sheetdown/model';
 import { parse, stringify } from 'smol-toml';
 import { assertSerializable, errorLocation } from './toml.js';
 
-/** v1 的 `.sd` 形状保留在这里，读取时是 error；写回时必须丢掉，不能自己再造一个。 */
+/**
+ * 这两个键不是 v2 的语法：读到时都是 workbook/invalid-index（error），
+ * 写回时必须丢掉，不能自己再造一个出来。
+ */
 const FORBIDDEN_KEYS = ['sheets', 'file'] as const;
 
 function isInteger(value: unknown): value is number {
@@ -55,8 +58,8 @@ export function loadIndex(source: string | null): ParsedIndexFile {
     issues.push(
       issue(
         'error',
-        'workbook/v1-layout',
-        'index.sd 里出现 sheets：这是 v1 的 .sd 形状。v0.1 不做迁移，请按 v2 目录布局重建。',
+        'workbook/invalid-index',
+        'index.sd 里出现 sheets：v2 的 index.sd 不列 sheet，sheet 就是目录。',
       ),
     );
   }

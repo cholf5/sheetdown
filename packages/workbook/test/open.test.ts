@@ -86,10 +86,10 @@ describe('index.sd 的问题', () => {
     expect(sheets.map((sheet) => sheet.dir)).toEqual(['a']);
   });
 
-  it('v1 形状（sheets 数组）', async () => {
+  it('sheets 数组：不是 v2 语法，进 invalid-index（不是 v1-layout）', async () => {
     await write('index.sd', 'sheets = ["a"]\n');
     await write('a/data.tsv', 'x\n');
-    expect(codes((await open()).issues)).toEqual(['workbook/v1-layout']);
+    expect(codes((await open()).issues)).toEqual(['workbook/invalid-index']);
   });
 
   it('file 字段（v2 没有路径语义）', async () => {
