@@ -19,6 +19,33 @@ export type { InvalidEscape } from './invalid-escape.js';
 export { type DataIssue, hasError, type IssueLevel } from './issue.js';
 export type { MetaTable, MetaValue, ParsedSheetMeta, SheetMeta } from './meta.js';
 export type { CanonicalTsv, ParsedTsv } from './parsed-tsv.js';
+export {
+  type AlignStyleKey,
+  type AlignValue,
+  type BooleanStyleKey,
+  type CellPosition,
+  type ColorStyleKey,
+  type ColumnRange,
+  type Decl,
+  MAX_COLUMNS,
+  MAX_FONT_SIZE_PT,
+  MAX_ROWS,
+  MIN_COLUMN_WIDTH_PX,
+  MIN_FONT_SIZE_PT,
+  type NumericStyleKey,
+  type ParsedDecl,
+  type ParsedSelector,
+  type ParsedStyle,
+  type RectRange,
+  type RowRange,
+  type Selector,
+  type SelectorKind,
+  type SheetExtent,
+  type StyleKey,
+  type StyleRule,
+  type ValignStyleKey,
+  type ValignValue,
+} from './style.js';
 export type {
   OpenedWorkbook,
   WorkbookIssue,

@@ -1,0 +1,167 @@
+/**
+ * `style.css` 的解析与序列化。
+ *
+ * 只借 CSS 的壳：`selector { decl; decl; }`，一对大括号一条规则。
+ * 没有 @ 规则、嵌套、逗号多选择器、变量、继承、伪类。
+ *
+ * 两条不做的事：
+ * - 不合并规则、不删除"设置后又取消"的冗余、不重排选择器：文本是真相源，
+ *   压缩是显式动作（将来的 `sd fmt`），不能发生在保存路径上；
+ * - 不把样式应用到单元格（那是 grid / xlsx 的事）。
+ */
+import type { DataIssue, Decl, ParsedStyle, StyleRule } from '@sheetdown/model';
+import { declToString, parseDecl } from './decl.js';
+
+const BLOCK_COMMENT_OPEN = '/*';
+const BLOCK_COMMENT_CLOSE = '*/';
+
+function lineOf(source: string, offset: number): number {
+  let line = 1;
+  for (let i = 0; i < offset && i < source.length; i += 1) {
+    if (source[i] === '\n') line += 1;
+  }
+  return line;
+}
+
+function invalidCss(message: string, row?: number): DataIssue {
+  return {
+    level: 'error',
+    code: 'style/invalid-css',
+    message,
+    ...(row === undefined ? {} : { row }),
+  };
+}
+
+/** 剥离块注释：内容换成空格，保留换行，让后面的行号仍然准。 */
+function stripComments(source: string): { text: string; issues: DataIssue[] } {
+  const issues: DataIssue[] = [];
+  let text = '';
+  let i = 0;
+  while (i < source.length) {
+    if (source.startsWith(BLOCK_COMMENT_OPEN, i)) {
+      const close = source.indexOf(BLOCK_COMMENT_CLOSE, i + BLOCK_COMMENT_OPEN.length);
+      const stop = close === -1 ? source.length : close + BLOCK_COMMENT_CLOSE.length;
+      if (close === -1) {
+        issues.push(invalidCss('块注释没有闭合（缺少 */）。', lineOf(source, i)));
+      }
+      for (let k = i; k < stop; k += 1) text += source[k] === '\n' ? '\n' : ' ';
+      i = stop;
+      continue;
+    }
+    text += source[i];
+    i += 1;
+  }
+  return { text, issues };
+}
+
+function isSpace(char: string): boolean {
+  return char === ' ' || char === '\t' || char === '\n' || char === '\r';
+}
+
+/** 逐条解析 decl，返回每段原文与诊断。 */
+function parseDeclList(
+  body: string,
+  bodyOffset: number,
+  source: string,
+): {
+  decls: Decl[];
+  issues: DataIssue[];
+} {
+  const decls: Decl[] = [];
+  const issues: DataIssue[] = [];
+  let cursor = 0;
+
+  while (cursor <= body.length) {
+    const semi = body.indexOf(';', cursor);
+    const end = semi === -1 ? body.length : semi;
+    const raw = body.slice(cursor, end);
+    const token = raw.trim();
+
+    if (token !== '') {
+      const parsed = parseDecl(token);
+      if (parsed.decl === null) {
+        const offset = bodyOffset + cursor + raw.indexOf(token);
+        issues.push({ ...parsed.issue, row: lineOf(source, offset) } as DataIssue);
+      } else {
+        decls.push(parsed.decl);
+      }
+    }
+
+    if (semi === -1) break;
+    cursor = semi + 1;
+  }
+
+  return { decls, issues };
+}
+
+export function parseStyleCss(source: string): ParsedStyle {
+  const { text, issues } = stripComments(source);
+  const rules: StyleRule[] = [];
+  let i = 0;
+
+  while (i < text.length) {
+    while (i < text.length && isSpace(text[i] as string)) i += 1;
+    if (i >= text.length) break;
+
+    if (text[i] === '}') {
+      issues.push(invalidCss('多余的 }：规则之外没有别的内容。', lineOf(text, i)));
+      break;
+    }
+
+    const open = text.indexOf('{', i);
+    if (open === -1) {
+      issues.push(invalidCss('缺少 {：规则的写法是 selector { decl }。', lineOf(text, i)));
+      break;
+    }
+
+    const selector = text.slice(i, open).trim();
+    if (selector === '') {
+      issues.push(invalidCss('空选择器。', lineOf(text, open)));
+      break;
+    }
+
+    const close = text.indexOf('}', open + 1);
+    if (close === -1) {
+      issues.push(invalidCss(`未闭合的 {（选择器 ${selector}）。`, lineOf(text, open)));
+      break;
+    }
+
+    const body = text.slice(open + 1, close);
+    if (body.includes('{')) {
+      issues.push(invalidCss(`不支持嵌套的 {（选择器 ${selector}）。`, lineOf(text, open)));
+      break;
+    }
+
+    rules.push({ selector, decl: body.trim() });
+    issues.push(...parseDeclList(body, open + 1, text).issues);
+    i = close + 1;
+  }
+
+  return { rules, issues };
+}
+
+/** 把一条 decl 原文规范成规范形态；有非法片段时原样保留，不丢内容。 */
+function normalizeDeclText(raw: string): string {
+  const tokens = raw
+    .split(';')
+    .map((token) => token.trim())
+    .filter((token) => token.length > 0);
+  if (tokens.length === 0) return '';
+
+  const decls: Decl[] = [];
+  for (const token of tokens) {
+    const parsed = parseDecl(token);
+    if (parsed.decl === null) return raw.trim();
+    decls.push(parsed.decl);
+  }
+  return decls.map(declToString).join('; ');
+}
+
+export function serializeStyleCss(rules: readonly StyleRule[]): string {
+  let out = '';
+  for (const rule of rules) {
+    const body = normalizeDeclText(rule.decl);
+    out += body === '' ? `${rule.selector} {}\n` : `${rule.selector} { ${body} }\n`;
+  }
+  return out;
+}
