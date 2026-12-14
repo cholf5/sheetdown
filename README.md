@@ -3,10 +3,11 @@
 **Sheetdown is Excel as Markdown** — 一个用纯文本存放的表格工作簿：workbook 是目录，sheet 是子目录，
 数据用 TSV，样式用受限 CSS，元信息用 TOML。
 
-> 状态：**编辑回路与样式编辑打通。** CLI（`sd check/import/export/fmt/init`）、格式层与 Document 引擎已完成；
-> 桌面壳能打开 workbook、在网格上改单元格、`Ctrl/Cmd+S` 保存，按 `style.css` 渲染格式并通过工具栏
-> 改样式，并且原样显示 `sd check` 的诊断。保存只改该改的字节（行级 patch，CRLF / BOM / 未触碰的行逐字节保留）。
-> 样式改动目前不可撤销（撤销栈只覆盖单元格值）；公式编辑还没开始。
+> 状态：**编辑 / 保存 / 样式 / xlsx 导入导出打通。** CLI（`sd check/import/export/fmt/init`）、格式层与
+> Document 引擎已完成；桌面壳能打开 workbook、在网格上改单元格、`Ctrl/Cmd+S` 保存，按 `style.css` 渲染
+> 格式并通过工具栏改样式，导入 xlsx 会**新开窗口**并给出丢弃报告的摘要与明细，导出走**当前快照**
+> （有未保存改动先存、有 error 不导、目标已存在默认拒绝覆盖）。保存只改该改的字节（行级 patch，
+> CRLF / BOM / 未触碰的行逐字节保留）。样式改动目前不可撤销（撤销栈只覆盖单元格值）；公式编辑还没开始。
 
 ## 为什么
 

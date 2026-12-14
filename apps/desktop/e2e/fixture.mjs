@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { numberCell, textCell } from '@sheetdown/model';
 import { createFileSystemStorage, writeWorkbook } from '@sheetdown/workbook';
+import ExcelJS from 'exceljs';
 
 function row(...values) {
   return values.map((value) =>
@@ -164,6 +165,44 @@ export async function createStyleEditFixtureWorkbook() {
     async style() {
       return readFile(path.join(dir, 'styled', 'style.css'), 'utf8');
     },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
+ * 导入 / 导出 e2e 的 xlsx 夹具：**现造**，不在仓库里放二进制。
+ *
+ * 形状：`orders` 两张行 + 一处合并单元格（`A1:B1`）+ 两格公式；`people` 一张普通表。
+ * 合并单元格故意留着——它是"丢弃报告"里最容易被漏报的一类。
+ */
+export async function createXlsxFixture(name = 'fixture-orders') {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-xlsx-e2e-'));
+  const file = path.join(root, `${name}.xlsx`);
+
+  const workbook = new ExcelJS.Workbook();
+  const orders = workbook.addWorksheet('orders');
+  orders.getCell('A1').value = 'id';
+  orders.mergeCells('A1:B1');
+  orders.getCell('A2').value = 1;
+  orders.getCell('B2').value = 10;
+  orders.getCell('C2').value = { formula: 'A2*10', result: 10 };
+  orders.getCell('A3').value = 2;
+  orders.getCell('B3').value = 20;
+  orders.getCell('C3').value = { formula: 'A3*10', result: 20 };
+
+  const people = workbook.addWorksheet('people');
+  people.getCell('A1').value = 'name';
+  people.getCell('B1').value = 'role';
+  people.getCell('A2').value = 'Ann';
+  people.getCell('B2').value = 'CEO';
+
+  await writeFile(file, Buffer.from(await workbook.xlsx.writeBuffer()));
+  return {
+    root,
+    file,
+    name,
     async cleanup() {
       await rm(root, { recursive: true, force: true });
     },

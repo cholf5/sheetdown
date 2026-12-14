@@ -1,15 +1,17 @@
 # apps/desktop — 桌面壳
 
-Electron 主进程 + preload。打开 / 重载 / 提交事务 / 保存 / 退出。唯一写盘的地方就在这里：
-渲染层交上来的 `Transaction` 进 `Document.apply`，`save()` 也只在主进程调用。
-没有导入导出、没有多标签、没有冲突三选 UI。
+Electron 主进程 + preload。打开 / 重载 / 导入 / 导出 / 提交事务 / 保存 / 退出。唯一写盘的地方就在这里：
+渲染层交上来的 `Transaction` 进 `Document.apply`，`save()`、`writeWorkbook`（导入）与目标 xlsx
+（导出）也只在主进程调用。没有多标签、没有冲突三选 UI。
 
 ```
 apps/desktop/
   electron.vite.config.ts   # main / preload / renderer 三个入口；renderer 的源码在 ../ui
   src/main/index.ts         # 窗口、菜单、IPC、会话
-  src/main/dialogs.ts       # Dialogs 端口（选目录 / 有未保存改动时确认）
+  src/main/dialogs.ts       # Dialogs 端口（选目录 / 选 xlsx / 三个确认框）
   src/main/session.ts       # 磁盘 → 快照 + check + 列宽；事务 / 保存后的载荷刷新
+  src/main/import-xlsx.ts   # 导入的非 UI 部分：目录名校验、丢弃摘要聚合、写新目录（不 import electron）
+  src/main/export-xlsx.ts   # 导出的非 UI 部分：目标路径建议、check 闸门、快照 → xlsx 字节
   src/preload/index.ts      # contextBridge 暴露的全部能力
   src/shared/ipc.ts         # IPC 频道与纯 JSON 快照类型（渲染层也 import 这一份）
   src/shared/commands.ts    # 命令注册表的元数据（id / title / shortcut / enabled）
@@ -20,13 +22,13 @@ apps/desktop/
 
 - **Storage**：直接复用 `@sheetdown/workbook` 的 `createFileSystemStorage()`，不另写一套 fs 实现。
   它是唯一碰盘的地方（原子替换已在包内实现）。
-- **Dialogs**：两个方法。`pickWorkbookDir(parent)` 走 `dialog.showOpenDialog({ properties: ['openDirectory'] })`；
-  `confirmDiscard(parent, message)` 走**同步**的 `dialog.showMessageBoxSync`（关窗必须在同一个 tick 里决定拦不拦）。
-  e2e 在主进程里把它们换掉，业务代码没有为测试长分支。
+- **Dialogs**：七个方法。选目录 / 选 xlsx / 选导入的父目录 / 选导出目标，以及三个确认框
+  （丢弃改动、先保存再导出、覆盖已存在文件）。确认框走**同步**的 `dialog.showMessageBoxSync`
+  （关窗必须在同一个 tick 里决定拦不拦）。e2e 在主进程里把它们换掉，业务代码没有为测试长分支。
 
 ## IPC 面
 
-preload 只暴露这七个方法（`window.sheetdown`），没有 `ipcRenderer` 本体、没有 fs：
+preload 只暴露这九个方法（`window.sheetdown`）与三个订阅，没有 `ipcRenderer` 本体、没有 fs：
 
 | 方法 | 方向 | 说明 |
 | --- | --- | --- |
@@ -35,19 +37,28 @@ preload 只暴露这七个方法（`window.sheetdown`），没有 `ipcRenderer` 
 | `reload()` | invoke | 重读同一个目录，整份换掉快照；有未保存改动先问一句 |
 | `apply(transaction)` | invoke | 一笔事务（一次用户动作）→ `ok` / `rejected` / `error` |
 | `save()` | invoke | `Document.save()`，返回写了哪些文件、吸收了几处外部改动、失败时一句话 + 一个 code |
+| `importXlsx()` | invoke | 只选不写：挑 xlsx + 目标父目录，返回 `{ sourceFile, parentDir, name }` 计划 |
+| `importConfirm(request)` | invoke | 写一棵新目录并在**新窗口**打开；返回丢弃摘要，或 `code` + 一句人话 |
+| `getImportReport()` | invoke | 这个窗口是导入出来的就给一次丢弃报告（取完即删），否则 `null` |
+| `exportXlsx()` | invoke | 脏先存 → 跑 check → 选目标 → 从**快照**导；已存在默认拒绝 |
 | `onSnapshotChanged(cb)` | 推送 | 菜单 / 快捷键 / 事务 / 保存之后主进程推快照 |
-| `onNotice(cb)` | 推送 | 菜单触发的保存结果的**一句话**（渲染层没接返回值时靠它） |
+| `onNotice(cb)` | 推送 | 菜单触发的保存 / 导出 / 导入结果的**一句话**（渲染层没接返回值时靠它） |
+| `onImportPlan(cb)` | 推送 | 菜单发起的导入：主进程选好文件与父目录，让渲染层弹"改目录名" |
 
 频道名见 `src/shared/ipc.ts`（`sheetdown:get-snapshot` / `:open` / `:reload` / `:apply` / `:save` /
-`:snapshot-changed` / `:notice`）。
+`:import-xlsx` / `:import-confirm` / `:import-report` / `:export-xlsx` / `:snapshot-changed` /
+`:notice` / `:import-plan`）。
 
 ## 窗口
 
 - **一个窗口一个 workbook**。同名（同绝对路径）重复打开 = 聚焦已有窗口，不新开、不做标签页。
 - 窗口标题是 `<workbook 目录名> — Sheetdown`；有未保存改动时多一个 ` •`（唯一来源是 `dirtyUnits()`）。
-- 菜单四项：打开 workbook…（CmdOrCtrl+O）、保存（CmdOrCtrl+S）、重新加载（CmdOrCtrl+R）、退出。
-  标题与快捷键来自 `src/shared/commands.ts`，与渲染层的快捷键是同一份元数据；
-  "重新加载"在没打开 workbook 时是灰的，"保存"还要求有未保存改动。
+- 菜单六项：打开 workbook…（CmdOrCtrl+O）、导入 xlsx…、导出 xlsx…、保存（CmdOrCtrl+S）、
+  重新加载（CmdOrCtrl+R）、退出。标题与快捷键来自 `src/shared/commands.ts`，与渲染层的快捷键是同一份元数据；
+  "重新加载"在没打开 workbook 时是灰的，"保存"还要求有未保存改动，"导出"只要求有 workbook。
+- **导入永远开新窗口**：当前窗口的 workbook 不 bind、不 reload、不动快照。新窗口走同一条
+  `loadSession` / `bind` / `publish`，所以标题、侧栏、诊断与普通打开完全一致。
+- 标题只由会话快照决定：`page-title-updated` 被拦掉，渲染层的 `<title>` 不会把窗口标题盖回 "Sheetdown"。
 - **有未保存改动就拦一下**：关窗与重新加载都先问"确定丢掉吗"，选取消就什么都不做。
 
 ## 开发
@@ -81,6 +92,10 @@ ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ node node_modules/electr
    只有那一行的字节变了（行尾、BOM、其他行原样）。
 7. 再改一格后菜单「重新加载」或 `Ctrl/Cmd+R` → 弹确认框，取消则磁盘不变。
 8. 重复打开同一个目录应聚焦已有窗口。
+9. 侧栏「导入 xlsx…」选一只 xlsx → 选父目录 → 改/确认目录名 → 导入写进一棵新目录并**新开窗口**；
+   被丢弃的东西在诊断区有一行摘要（如"合并单元格 1 处"），点「查看详情」才展开完整列表。
+10. 在导入出来的表里改一格、不保存就点「导出 xlsx…」→ 先问「保存并导出」；取消则不生成任何文件。
+11. 确认保存后 → 选目标文件（默认同级 `目录名.xlsx`）；目标已存在会先问，选取消则原文件字节不变。
 
 ## 已知边界
 
@@ -92,4 +107,8 @@ ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ node node_modules/electr
 - 渲染层不碰 fs、不 import `node:*`，也不解析 `data.tsv` / `style.css`（见 `apps/ui/README.md`）。
 - **公式不产生事务**（下一轮）：用户敲 `=…` 会被拦下并提示，不会写成文本。
 - **冲突不做三选 UI**：`save()` 撞上冲突只提示"文件被外部修改，请重新打开或稍后处理"。
+- **导出只认快照**：`exportBytesFromSnapshot(session.document.snapshot())`，不重读盘。脏的时候先存，
+  存不下去就中止导出——绝不退回"导盘上那份旧内容"。
+- **导入不覆盖、不留半成品**：目标已存在且非空就拒（提示换名）；容量守卫 / 非法 sheet 名整份拒绝，
+  失败时连临时目录一起清掉。
 - 没有 watcher：磁盘变了不会提示，要手动「重新加载」。
