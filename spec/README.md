@@ -14,7 +14,7 @@
 | 01 | 项目布局 | 已写：[01-project-layout.md](01-project-layout.md) |
 | 02 | 数据文件 `data.tsv` | 已写：[02-data-tsv.md](02-data-tsv.md) |
 | 03 | 样式 `style.css` | 已写：[03-style.md](03-style.md) |
-| 04 | 导入导出 | 待补 |
+| 04 | 导入导出 | 导入已写：[04-import-export.md](04-import-export.md)（导出待补） |
 | 05 | 公式 `formula.tsv` | 已写：[05-formula.md](05-formula.md) |
 
 章节号是稳定编号，不重排；先写的章节不会为后写的让位。未写的章节只占编号，不占内容。
