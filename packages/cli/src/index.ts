@@ -1,6 +1,15 @@
 /**
- * @sheetdown/cli — sd 命令行入口。
+ * @sheetdown/cli — `sd` 命令。
  *
- * 骨架阶段：只有包边界，没有实现。
+ * 这一轮只有 `sd check`；校验逻辑全在 `@sheetdown/check`，这里只负责参数、输出与退出码。
  */
-export {};
+
+export {
+  EXIT_ERRORS,
+  EXIT_OK,
+  EXIT_USAGE,
+  formatHuman,
+  formatJson,
+  type RunIo,
+  run,
+} from './main.js';
