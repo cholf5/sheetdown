@@ -1,0 +1,24 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "composite": true,
+    "paths": {}
+  },
+  "include": ["src"],
+  "references": [
+    {
+      "path": "../check/tsconfig.build.json"
+    },
+    {
+      "path": "../codec/tsconfig.build.json"
+    },
+    {
+      "path": "../model/tsconfig.build.json"
+    },
+    {
+      "path": "../xlsx/tsconfig.build.json"
+    }
+  ]
+}

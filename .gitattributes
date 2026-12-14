@@ -15,3 +15,6 @@
 *.ico  binary
 *.woff binary
 *.woff2 binary
+
+# 测试夹具按字节保存：CRLF、BOM 本身就是用例内容，不能被 eol 规则改写。
+packages/codec/test/fixtures/** -text

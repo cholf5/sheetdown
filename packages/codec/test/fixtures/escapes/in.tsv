@@ -1,0 +1,9 @@
+key	value
+space	\sa\s
+quotes	\"boss\"
+multi	第一行\n第二行
+tab	a\tb
+backslash	\\
+inner	他说"你好"
+plain	a b
+empty	

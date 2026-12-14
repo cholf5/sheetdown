@@ -5,23 +5,28 @@
     "lib": ["ES2023"],
     "module": "nodenext",
     "moduleResolution": "nodenext",
-
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
     "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true,
-
     "verbatimModuleSyntax": true,
     "isolatedModules": true,
-
     "declaration": true,
     "declarationMap": true,
     "sourceMap": true,
     "noEmitOnError": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-
-    "types": []
+    "types": [],
+    "paths": {
+      "@sheetdown/model": ["./packages/model/src/index.ts"],
+      "@sheetdown/codec": ["./packages/codec/src/index.ts"],
+      "@sheetdown/workbook": ["./packages/workbook/src/index.ts"],
+      "@sheetdown/xlsx": ["./packages/xlsx/src/index.ts"],
+      "@sheetdown/check": ["./packages/check/src/index.ts"],
+      "@sheetdown/conformance": ["./packages/conformance/src/index.ts"],
+      "@sheetdown/cli": ["./packages/cli/src/index.ts"]
+    }
   }
 }
