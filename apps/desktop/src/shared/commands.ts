@@ -6,9 +6,9 @@
  * `run` 的**实现**按端分开（主进程跑原生动作，渲染层跑状态切换）——同一个 id 在一个进程里
  * 只注册一次，所以不存在"两套菜单各写一遍标题"的机会。
  *
- * 登记十七个：打开、重新加载、保存、导入 xlsx、导出 xlsx、切换 sheet（选一张）、下一张 sheet，
- * 以及十个只走我们自己的样式命令（加粗 / 斜体 / 下划线 / 删除线 / 换行 / 字号 /
- * 字体色 / 背景色 / 水平对齐 / 垂直对齐）。
+ * 登记二十一个：打开、重新加载、保存、导入 xlsx、导出 xlsx、切换 sheet（选一张）、下一张 sheet，
+ * 十个只走我们自己的样式命令（加粗 / 斜体 / 下划线 / 删除线 / 换行 / 字号 /
+ * 字体色 / 背景色 / 水平对齐 / 垂直对齐），以及四个隐藏 / 取消隐藏行列。
  * “保存”只在有 workbook 且有未保存改动时可用——没有 diff 的保存是纯粹的噪音。“导出”只跟 workbook 走。
  */
 
@@ -30,6 +30,10 @@ export const COMMAND_ID = {
   styleBg: 'style.bg',
   styleAlign: 'style.align',
   styleValign: 'style.valign',
+  hideRows: 'view.hide-rows',
+  hideColumns: 'view.hide-columns',
+  showRows: 'view.show-rows',
+  showColumns: 'view.show-columns',
 } as const;
 
 export type CommandId = (typeof COMMAND_ID)[keyof typeof COMMAND_ID];
@@ -153,6 +157,32 @@ export const COMMANDS: readonly CommandMeta[] = [
     id: COMMAND_ID.styleValign,
     title: '垂直对齐',
     shortcut: null,
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  // 隐藏 / 取消隐藏：快捷键沿用 Excel 的那一套（Ctrl+9 / Ctrl+Shift+9 / Ctrl+0 / Ctrl+Shift+0）。
+  // 只作用于整行 / 整列选区，走的是同一个 `style.set`——不是 Univer 自己的隐藏命令。
+  {
+    id: COMMAND_ID.hideRows,
+    title: '隐藏行',
+    shortcut: 'CmdOrCtrl+9',
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  {
+    id: COMMAND_ID.hideColumns,
+    title: '隐藏列',
+    shortcut: 'CmdOrCtrl+0',
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  {
+    id: COMMAND_ID.showRows,
+    title: '取消隐藏行',
+    shortcut: 'CmdOrCtrl+Shift+9',
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  {
+    id: COMMAND_ID.showColumns,
+    title: '取消隐藏列',
+    shortcut: 'CmdOrCtrl+Shift+0',
     isEnabled: (context) => context.hasWorkbook,
   },
 ];

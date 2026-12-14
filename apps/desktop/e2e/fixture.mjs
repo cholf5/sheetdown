@@ -172,6 +172,47 @@ export async function createStyleEditFixtureWorkbook() {
 }
 
 /**
+ * 隐藏 / 显示行列 e2e 的夹具：一张 `grid` 表 + 两条干净规则。
+ *
+ * `B { width: 120 }` 故意用宽容读的单字母写法：隐藏列写出去的是 `B:B { hidden }`，
+ * 两条规则各自保留、互不改写——取消隐藏之后仍然是 `B:B { hidden: false }`，而不是整条规则消失。
+ */
+const VISIBILITY_FIXTURE_CSS = `/* 隐藏行列夹具 */
+A1:C4 { color: #112233 }
+B { width: 120 }
+`;
+
+export async function createVisibilityFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-visibility-e2e-'));
+  const dir = path.join(root, 'visibility-book');
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'grid',
+        rows: [row('a', 'b', 'c'), row('1', '2', '3'), row('4', '5', '6'), row('7', '8', '9')],
+      },
+    ],
+  });
+  await writeFile(path.join(dir, 'grid', 'style.css'), VISIBILITY_FIXTURE_CSS, 'utf8');
+
+  return {
+    dir,
+    /** `grid/style.css` 的当前字节（e2e 拿它做字节级比对） */
+    async style() {
+      return readFile(path.join(dir, 'grid', 'style.css'), 'utf8');
+    },
+    /** `grid/data.tsv` 的当前字节 */
+    async data() {
+      return readFile(path.join(dir, 'grid', 'data.tsv'), 'utf8');
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
  * 导入 / 导出 e2e 的 xlsx 夹具：**现造**，不在仓库里放二进制。
  *
  * 形状：`orders` 两张行 + 一处合并单元格（`A1:B1`）+ 两格公式；`people` 一张普通表。

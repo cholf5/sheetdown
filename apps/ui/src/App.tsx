@@ -1,6 +1,11 @@
-import { MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT } from '@sheetdown/model';
+import { colName, MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT } from '@sheetdown/model';
 import { type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { COMMAND_ID, type CommandContext } from '../../desktop/src/shared/commands';
+import {
+  COMMAND_ID,
+  type CommandContext,
+  type CommandId,
+  commandById,
+} from '../../desktop/src/shared/commands';
 import type {
   ApplyOutcome,
   ImportRequest,
@@ -10,8 +15,14 @@ import type {
   WorkbookSnapshot,
 } from '../../desktop/src/shared/ipc';
 import { CommandRegistry } from './commands';
-import { sheetTitle, toGrid } from './grid-projection';
-import { type StyleCommand, styleTransactionForCommand } from './grid-style';
+import { type Grid, sheetTitle, toGrid } from './grid-projection';
+import { type SelectionKind, type StyleCommand, styleTransactionForCommand } from './grid-style';
+import {
+  type HiddenSpan,
+  hiddenSpans,
+  type VisibilityCommand,
+  visibilityTransactionForCommand,
+} from './grid-visibility';
 import { createGridAdapter, type GridAdapter } from './univer/adapter';
 
 /** 失败结论的人读形态：有 code 就把 code 摆前面，让人能搜。 */
@@ -35,6 +46,32 @@ function isUniverStyleShortcut(event: KeyboardEvent): boolean {
   return key === '.' || key === '>' || key === ',' || key === '<';
 }
 
+/** “已隐藏”提示条上的一个区间：标签给人看（`列 B:C` / `行 5`）。 */
+interface HiddenLabel extends HiddenSpan {
+  readonly label: string;
+}
+
+function labeled(spans: readonly HiddenSpan[]): HiddenLabel[] {
+  return spans.map((span) => {
+    if (span.axis === 'columns') {
+      const from = colName(span.from + 1);
+      const to = colName(span.from + span.count);
+      return { ...span, label: span.count === 1 ? `列 ${from}` : `列 ${from}:${to}` };
+    }
+    const from = span.from + 1;
+    const to = span.from + span.count;
+    return { ...span, label: span.count === 1 ? `行 ${from}` : `行 ${from}–${to}` };
+  });
+}
+
+/** 右键菜单里的四项：两个轴 × 隐藏 / 取消隐藏。 */
+const VISIBILITY_ITEMS: readonly { command: VisibilityCommand; id: CommandId }[] = [
+  { command: 'hide-rows', id: COMMAND_ID.hideRows },
+  { command: 'show-rows', id: COMMAND_ID.showRows },
+  { command: 'hide-columns', id: COMMAND_ID.hideColumns },
+  { command: 'show-columns', id: COMMAND_ID.showColumns },
+];
+
 /**
  * 一个 workbook 的视图：左边 sheet 列表、中间网格、底下诊断与状态栏。
  *
@@ -53,6 +90,12 @@ export function App(): JSX.Element {
   /** 这个窗口是不是导入出来的：是就多一份丢弃报告（完整列表默认收起） */
   const [importReport, setImportReport] = useState<ImportSummary | null>(null);
   const [showDiscards, setShowDiscards] = useState(false);
+  /** 网格上的右键菜单（我们自己的，Univer 的 contextMenu 关掉了）：坐标 + 打开时的选区类别 */
+  const [gridMenu, setGridMenu] = useState<{
+    readonly x: number;
+    readonly y: number;
+    readonly kind: SelectionKind | null;
+  } | null>(null);
 
   // 命令的 `enabled` 与快捷键匹配要读"现在"的状态，所以状态同时留在 ref 里。
   const stateRef = useRef<{ snapshot: WorkbookSnapshot | null; activeSheet: string | null }>({
@@ -63,6 +106,8 @@ export function App(): JSX.Element {
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const adapterRef = useRef<GridAdapter | null>(null);
+  /** 当前投影的网格（隐藏 / 取消隐藏要读它里面的 `hiddenRows` / `hiddenColumns`） */
+  const gridRef = useRef<Grid | null>(null);
   const sizeInputRef = useRef<HTMLInputElement | null>(null);
   const colorInputRef = useRef<HTMLInputElement | null>(null);
   const bgInputRef = useRef<HTMLInputElement | null>(null);
@@ -213,6 +258,63 @@ export function App(): JSX.Element {
     [reportApply],
   );
 
+  /**
+   * 隐藏 / 取消隐藏：只看**当前选区覆盖的行 / 列**，写一笔 `style.set`（`B:C { hidden }`）。
+   * 目标状态已经成立就不发事务（幂等），并且把结果说人话放在状态栏里。
+   */
+  const runVisibility = useCallback(
+    async (command: VisibilityCommand): Promise<void> => {
+      const current = stateRef.current;
+      const adapter = adapterRef.current;
+      const grid = gridRef.current;
+      const sheet = current.activeSheet;
+      if (sheet === null || adapter === null || grid === null) return;
+      const result = visibilityTransactionForCommand({
+        sheet,
+        selection: adapter.selection(),
+        command,
+        hiddenRows: grid.hiddenRows,
+        hiddenColumns: grid.hiddenColumns,
+      });
+      if (!result.ok || !result.changed) {
+        setStatus(result.message);
+        return;
+      }
+      const outcome = await window.sheetdown.apply(result.transaction);
+      if (reportApply(outcome)) setStatus(result.message);
+    },
+    [reportApply],
+  );
+
+  /**
+   * “已隐藏”提示条上的一个区间：**先选中它，再跑取消隐藏**。
+   *
+   * 被隐藏的列宽为 0，鼠标点不到它；不先选中，隐藏之后就再也点不到了。
+   */
+  const revealHidden = useCallback(
+    async (span: HiddenSpan): Promise<void> => {
+      const adapter = adapterRef.current;
+      if (adapter === null) return;
+      const selected =
+        span.axis === 'columns'
+          ? adapter.selectColumns(span.from, span.count)
+          : adapter.selectRows(span.from, span.count);
+      if (!selected) {
+        setStatus('选不中这个范围，没能取消隐藏。');
+        return;
+      }
+      await runVisibility(span.axis === 'columns' ? 'show-columns' : 'show-rows');
+    },
+    [runVisibility],
+  );
+
+  /** 右键菜单：Univer 的 contextMenu 是关着的，这里开自己的（不拦就什么都弹不出来）。 */
+  const openGridMenu = useCallback((event: MouseEvent): void => {
+    event.preventDefault();
+    const kind = adapterRef.current?.selection()?.kind ?? null;
+    setGridMenu({ x: event.clientX, y: event.clientY, kind });
+  }, []);
+
   useEffect(() => {
     registry.register(COMMAND_ID.open, async () => {
       reportOutcome(await window.sheetdown.open());
@@ -248,7 +350,20 @@ export function App(): JSX.Element {
     registry.register(COMMAND_ID.styleBg, (arg) => runStyle('bg', arg ?? ''));
     registry.register(COMMAND_ID.styleAlign, (arg) => runStyle('align', arg ?? ''));
     registry.register(COMMAND_ID.styleValign, (arg) => runStyle('valign', arg ?? ''));
-  }, [registry, reportOutcome, applySnapshot, saveStatus, runStyle, beginImport, runExport]);
+    registry.register(COMMAND_ID.hideRows, () => runVisibility('hide-rows'));
+    registry.register(COMMAND_ID.hideColumns, () => runVisibility('hide-columns'));
+    registry.register(COMMAND_ID.showRows, () => runVisibility('show-rows'));
+    registry.register(COMMAND_ID.showColumns, () => runVisibility('show-columns'));
+  }, [
+    registry,
+    reportOutcome,
+    applySnapshot,
+    saveStatus,
+    runStyle,
+    beginImport,
+    runExport,
+    runVisibility,
+  ]);
 
   // 挂载时拉一次 + 订阅推送：推送与拉取谁先到都不会把界面留空。
   useEffect(() => {
@@ -307,6 +422,22 @@ export function App(): JSX.Element {
   // Univer 只在"真的有事要画"的时候初始化：空状态不该先付一遍网格引擎的启动成本，
   // 也不该让它的骨架屏盖在欢迎面板上抢点击。
   const hasWorkbook = snapshot !== null;
+
+  // 右键菜单挂在 **window 的捕获阶段**：网格引擎也会听 contextmenu（即便菜单被关了），
+  // 落在冒泡阶段就可能已经被它挡下。命中网格区域才开菜单，别的地方不管。
+  useEffect(() => {
+    if (!hasWorkbook) return;
+    const onContextMenu = (event: MouseEvent): void => {
+      const container = containerRef.current;
+      if (container === null) return;
+      const target = event.target;
+      if (!(target instanceof Node) || !container.contains(target)) return;
+      openGridMenu(event);
+    };
+    window.addEventListener('contextmenu', onContextMenu, { capture: true });
+    return () => window.removeEventListener('contextmenu', onContextMenu, { capture: true });
+  }, [hasWorkbook, openGridMenu]);
+
   useEffect(() => {
     if (!hasWorkbook) return;
     const container = containerRef.current;
@@ -322,16 +453,46 @@ export function App(): JSX.Element {
     };
   }, [hasWorkbook, reportApply]);
 
+  const grid = useMemo(
+    () => (snapshot !== null && activeSheet !== null ? toGrid(snapshot, activeSheet) : null),
+    [snapshot, activeSheet],
+  );
+  gridRef.current = grid;
+
   useEffect(() => {
     const adapter = adapterRef.current;
-    if (adapter === null || snapshot === null || activeSheet === null) return;
-    adapter.project(toGrid(snapshot, activeSheet));
-  }, [snapshot, activeSheet]);
+    if (adapter === null || grid === null) return;
+    adapter.project(grid);
+  }, [grid]);
+
+  // 菜单开着的时候，点别处 / 按 Esc / 窗口变化都关掉它。
+  useEffect(() => {
+    if (gridMenu === null) return;
+    const close = (): void => setGridMenu(null);
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') close();
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('resize', close);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [gridMenu]);
 
   const sheets = snapshot?.sheets ?? [];
   const issues = snapshot?.check.issues ?? [];
   const summary = snapshot?.check.summary ?? { errors: 0, warnings: 0 };
   const dirtyCount = snapshot?.dirty.length ?? 0;
+  const hiddenLabels =
+    grid === null
+      ? []
+      : labeled([
+          ...hiddenSpans(grid.hiddenRows, 'rows'),
+          ...hiddenSpans(grid.hiddenColumns, 'columns'),
+        ]);
 
   return (
     <div className="app">
@@ -547,7 +708,25 @@ export function App(): JSX.Element {
             ))}
           </div>
         )}
-        <div className="grid-wrap">
+        {hiddenLabels.length > 0 && (
+          <div className="hidden-bar" data-testid="hidden-indicator">
+            <span className="hidden-bar-title">已隐藏</span>
+            {hiddenLabels.map((span) => (
+              <button
+                key={`${span.axis}-${span.from}`}
+                type="button"
+                className="hidden-chip"
+                data-testid={`hidden-${span.axis}-${span.from}`}
+                title="选中这个范围，再取消隐藏"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => void revealHidden(span)}
+              >
+                {span.label} · 显示
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="grid-wrap" data-testid="grid-wrap">
           <div className="grid" ref={containerRef} data-testid="grid" />
           {snapshot === null && (
             <div className="welcome" data-testid="welcome">
@@ -629,6 +808,51 @@ export function App(): JSX.Element {
           </ul>
         </section>
       </main>
+
+      {gridMenu !== null && (
+        <div
+          className="grid-menu"
+          data-testid="grid-context-menu"
+          role="menu"
+          aria-label="行 / 列"
+          style={{ left: gridMenu.x, top: gridMenu.y }}
+          onContextMenu={(event) => event.preventDefault()}
+        >
+          {VISIBILITY_ITEMS.map(({ command, id }) => {
+            const meta = commandById(id);
+            const axis = command.endsWith('columns') ? 'columns' : 'rows';
+            const enabled = gridMenu.kind === axis;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="menuitem"
+                className="grid-menu-item"
+                data-testid={`menu-${id}`}
+                disabled={!enabled}
+                onMouseDown={(event) => {
+                  // 菜单自己监听 window 的 mousedown 会先关掉它，所以动作就挂在 mousedown 上。
+                  event.preventDefault();
+                  setGridMenu(null);
+                  void registry.run(id);
+                }}
+              >
+                <span>{meta.title}</span>
+                {meta.shortcut !== null && (
+                  <span className="grid-menu-key">
+                    {meta.shortcut.replace('CmdOrCtrl', 'Ctrl')}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+          <p className="grid-menu-hint" data-testid="grid-menu-hint">
+            {gridMenu.kind === 'rows' || gridMenu.kind === 'columns'
+              ? '作用于当前选中的整行 / 整列'
+              : '先点列标或行号，选中要处理的整行 / 整列'}
+          </p>
+        </div>
+      )}
 
       {importRequest !== null && (
         <div

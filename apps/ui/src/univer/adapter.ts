@@ -37,6 +37,7 @@ import {
 } from '@univerjs/presets';
 import '@univerjs/preset-sheets-core/lib/index.css';
 import type { ResolvedCellStyle, Transaction } from '@sheetdown/model';
+import { selectorForColumns, selectorForRows } from '@sheetdown/model';
 import { fromGrid, type GridEdit } from '../grid-edit';
 import type { Grid } from '../grid-projection';
 import type { StyleSelection } from '../grid-style';
@@ -46,6 +47,24 @@ const SHEET_ID = 'sheetdown-sheet';
 const SET_RANGE_VALUES_MUTATION = 'sheet.mutation.set-range-values';
 const SET_ROW_DATA_MUTATION = 'sheet.mutation.set-row-data';
 const SET_COL_DATA_MUTATION = 'sheet.mutation.set-col-data';
+
+/**
+ * Univer 自带的隐藏 / 显示行列命令：**一律关掉**。
+ *
+ * 它们改的是 Univer 自己的模型，不产生我们的 `Transaction`，保存时会被静默丢掉（同上一轮样式快捷键的口径）。
+ * 隐藏 / 取消隐藏只走命令注册表 → `style.set`。快捷键在 window 捕获阶段就被我们吃掉了，这里再拆掉命令本身，
+ * 于是“列标上的取消隐藏小箭头”这类 UI 入口也不会漏出一条第二通道。
+ */
+const NATIVE_VISIBILITY_COMMANDS = [
+  'sheet.command.set-rows-hidden',
+  'sheet.command.set-col-hidden',
+  'sheet.command.set-specific-rows-visible',
+  'sheet.command.set-col-visible-on-cols',
+  'sheet.command.set-selected-rows-visible',
+  'sheet.command.set-selected-cols-visible',
+  'sheet.command.hide-row-confirm',
+  'sheet.command.hide-col-confirm',
+] as const;
 
 /** 一次动作折成事务之后交给上层的回调；返回 `false` = 主进程拒了，适配器负责把网格退回原值。 */
 export type EditHandler = (transaction: Transaction) => boolean | Promise<boolean>;
@@ -73,10 +92,22 @@ export interface SheetdownProbe {
   freeze(): { rows: number; columns: number };
   /** 把光标放到某个格子上（等价于点它一下）；**不写任何值** */
   select(a1: string): boolean;
+  /**
+   * 选中整列 / 整行（0 起算），选中行 / 列类型的选区，不是矩形。
+   *
+   * 存在的原因只有一个：被隐藏的列宽为 0，鼠标点不到它，而“取消隐藏”作用于选区。
+   */
+  selectColumns(from: number, count: number): boolean;
+  selectRows(from: number, count: number): boolean;
   /** 当前工作簿对象 id（e2e 用它断言“没有重建”） */
   workbookId(): string | null;
   /** 当前选区（读 Univer 的选择模型，含整行/整列/整表类型） */
   selection(): SheetdownSelection | null;
+  /**
+   * Univer 自带的隐藏 / 显示行列命令是否还在。e2e 靠它钉住“没有第二条通道”：
+   * 那些命令只改 Univer 自己的模型，不产生我们的 Transaction。
+   */
+  hasNativeVisibilityCommands(): boolean;
   /** 到目前为止向主进程交过多少笔事务（e2e 靠它断言“一次动作 = 一笔”） */
   transactions(): number;
 }
@@ -94,6 +125,14 @@ export interface GridAdapter {
   project(grid: Grid): void;
   /** 当前选区；没有选区或还没挂表返回 `null` */
   selection(): StyleSelection | null;
+  /**
+   * 选中整列 / 整行（0 起算），选成行 / 列类型的选区。
+   *
+   * 只为一个场景存在：隐藏的列宽为 0、点不到，而“取消隐藏”作用于选区——
+   * “已隐藏”提示条就用这两个方法把隐藏范围重新选中。
+   */
+  selectColumns(from: number, count: number): boolean;
+  selectRows(from: number, count: number): boolean;
   /** 注册"一次动作 → 一笔事务"的回调；重复注册替换旧的 */
   onEdit(handler: EditHandler): void;
   /** 公式编辑这轮不做：用户敲进来的 `=…` 不进事务，只用这句话告诉他为什么 */
@@ -397,11 +436,37 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       range.activate();
       return true;
     },
+    selectColumns: (from, count) => selectLines('columns', from, count),
+    selectRows: (from, count) => selectLines('rows', from, count),
     workbookId: () => univerAPI.getActiveWorkbook()?.getId() ?? null,
     selection: () => activeSelectionInfo(),
+    hasNativeVisibilityCommands() {
+      const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+      if (fWorksheet === undefined) return false;
+      const commands = fWorksheet.getInject().get(ICommandService);
+      return NATIVE_VISIBILITY_COMMANDS.some((id) => commands.hasCommand(id));
+    },
     transactions: () => transactionCount,
   };
   window.sheetdownProbe = probe;
+
+  /**
+   * 选中整行 / 整列：`B:C` / `2:4` 本身就是行 / 列区间的 A1 写法，而且与 `style.set` 用的是同一个
+   * 构造函数，所以“选中的东西”和“写进 style.css 的东西”不会对不上。
+   */
+  function selectLines(kind: 'rows' | 'columns', from: number, count: number): boolean {
+    const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (sheet === undefined) return false;
+    let notation: string;
+    try {
+      notation =
+        kind === 'rows' ? selectorForRows({ from, count }) : selectorForColumns({ from, count });
+    } catch {
+      return false;
+    }
+    sheet.getRange(notation).activate();
+    return true;
+  }
 
   /** 读当前选区：整行 / 整列 / 整表由 rangeType 判定，不靠尺寸猜。 */
   function activeSelectionInfo(): SheetdownSelection | null {
@@ -440,6 +505,14 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       subUnitId: worksheet.getSheetId(),
       ...params,
     });
+  }
+
+  /** 拿掉 Univer 自带的隐藏 / 显示行列命令（建工作簿时一次，重复调用幂等）。 */
+  function disableNativeVisibilityCommands(): void {
+    const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (fWorksheet === undefined) return;
+    const commands = fWorksheet.getInject().get(ICommandService);
+    for (const id of NATIVE_VISIBILITY_COMMANDS) commands.unregisterCommand(id);
   }
 
   type RowMutation = { h?: number | undefined; hd?: BooleanNumber | undefined };
@@ -608,6 +681,12 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         cols: info.cols,
       };
     },
+    selectColumns(from: number, count: number): boolean {
+      return selectLines('columns', from, count);
+    },
+    selectRows(from: number, count: number): boolean {
+      return selectLines('rows', from, count);
+    },
     onEdit(next: EditHandler): void {
       handler = next;
     },
@@ -641,6 +720,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     univerAPI.getActiveWorkbook()?.dispose();
     const workbook = univerAPI.createWorkbook(toWorkbookData(grid, ++counter));
     workbook.setEditable(true);
+    disableNativeVisibilityCommands();
     shown = grid;
     shownKey = key;
     baseline = sized(matrixOf(grid), Math.max(grid.rowCount, 1), Math.max(grid.columnCount, 1));

@@ -15,7 +15,7 @@ function key(
 }
 
 describe('命令注册表', () => {
-  it('七个外壳命令 + 十个样式命令，id 唯一；保存的快捷键是 CmdOrCtrl+S', () => {
+  it('七个外壳命令 + 十个样式命令 + 四个隐藏行列，id 唯一；保存的快捷键是 CmdOrCtrl+S', () => {
     expect(COMMANDS.map((command) => command.id)).toEqual([
       COMMAND_ID.open,
       COMMAND_ID.reload,
@@ -34,11 +34,24 @@ describe('命令注册表', () => {
       COMMAND_ID.styleBg,
       COMMAND_ID.styleAlign,
       COMMAND_ID.styleValign,
+      COMMAND_ID.hideRows,
+      COMMAND_ID.hideColumns,
+      COMMAND_ID.showRows,
+      COMMAND_ID.showColumns,
     ]);
     expect(new Set(COMMANDS.map((command) => command.id)).size).toBe(COMMANDS.length);
     expect(commandById(COMMAND_ID.save).shortcut).toBe('CmdOrCtrl+S');
     expect(commandById(COMMAND_ID.styleBold).shortcut).toBe('CmdOrCtrl+B');
     expect(commandById(COMMAND_ID.styleStrike).shortcut).toBe('CmdOrCtrl+Shift+X');
+    // 隐藏行列沿用 Excel 的键位；四个键位两两不同，不会互相抢活。
+    expect(commandById(COMMAND_ID.hideRows).shortcut).toBe('CmdOrCtrl+9');
+    expect(commandById(COMMAND_ID.showRows).shortcut).toBe('CmdOrCtrl+Shift+9');
+    expect(commandById(COMMAND_ID.hideColumns).shortcut).toBe('CmdOrCtrl+0');
+    expect(commandById(COMMAND_ID.showColumns).shortcut).toBe('CmdOrCtrl+Shift+0');
+    const shortcuts = COMMANDS.flatMap((command) =>
+      command.shortcut === null ? [] : [command.shortcut],
+    );
+    expect(new Set(shortcuts).size).toBe(shortcuts.length);
   });
 
   it('打开永远可用；重载要有 workbook；保存只在脏的时候可用；切表要有表', () => {
@@ -83,5 +96,16 @@ describe('matchesAccelerator', () => {
 
   it('认不出的修饰键一律不命中（宁可漏按，不要误触）', () => {
     expect(matchesAccelerator('Hyper+O', key({ key: 'o' }))).toBe(false);
+  });
+
+  it('隐藏行列的键位与 Excel 一致，且 Ctrl+9 不会误命中 Ctrl+Shift+9', () => {
+    expect(matchesAccelerator('CmdOrCtrl+9', key({ key: '9', ctrlKey: true }))).toBe(true);
+    expect(
+      matchesAccelerator('CmdOrCtrl+9', key({ key: '9', ctrlKey: true, shiftKey: true })),
+    ).toBe(false);
+    expect(
+      matchesAccelerator('CmdOrCtrl+Shift+0', key({ key: '0', ctrlKey: true, shiftKey: true })),
+    ).toBe(true);
+    expect(matchesAccelerator('CmdOrCtrl+Shift+0', key({ key: '0', ctrlKey: true }))).toBe(false);
   });
 });
