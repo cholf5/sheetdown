@@ -6,7 +6,8 @@
   "description": "Sheetdown — Excel 的 Markdown。workbook 是目录，sheet 是子目录。",
   "license": "Apache-2.0",
   "engines": {
-    "node": ">=26"
+    "node": ">=24",
+    "npm": ">=10"
   },
   "workspaces": [
     "packages/*"

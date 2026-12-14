@@ -2,7 +2,7 @@
 
 ## 环境
 
-- Node 26（当前 LTS，见 `.nvmrc`）
+- Node 24 及以上（当前 LTS 26，见 `.nvmrc`）；npm 10 及以上
 - npm（仓库用 npm workspaces，不要引入 pnpm / yarn 的锁文件）
 
 ## 常用命令

@@ -79,7 +79,7 @@ npm run lint
 npm test
 ```
 
-需要 Node 26（当前 LTS），见 `.nvmrc`。贡献流程与规矩见 [CONTRIBUTING.md](CONTRIBUTING.md)，
+需要 Node 24 及以上（当前 LTS 是 26，见 `.nvmrc`）。贡献流程与规矩见 [CONTRIBUTING.md](CONTRIBUTING.md)，
 设计取舍见 [docs/architecture.md](docs/architecture.md) 与 [docs/decisions.md](docs/decisions.md)。
 
 ## 许可证
