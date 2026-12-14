@@ -55,13 +55,17 @@ describe('单元格写出', () => {
   it('看起来像数字的文本必须加引号，否则会变回数字', () => {
     expect(encodeCell(text('123'))).toBe('"123"');
     expect(encodeCell(text('-1.50'))).toBe('"-1.50"');
+    // v2 数字模式包含下列写法，所以文本形态必须加引号才保得住
+    expect(encodeCell(text('+1'))).toBe('"+1"');
+    expect(encodeCell(text('.5'))).toBe('".5"');
+    expect(encodeCell(text('1.'))).toBe('"1."');
+    expect(encodeCell(text('001'))).toBe('"001"');
   });
 
   it('不是数字字面量的文本不加引号', () => {
     expect(encodeCell(text('1e5'))).toBe('1e5');
-    expect(encodeCell(text('+1'))).toBe('+1');
-    expect(encodeCell(text('.5'))).toBe('.5');
-    expect(encodeCell(text('1.'))).toBe('1.');
+    expect(encodeCell(text('NaN'))).toBe('NaN');
+    expect(encodeCell(text('0x10'))).toBe('0x10');
     expect(encodeCell(text(''))).toBe('');
   });
 });
@@ -90,13 +94,13 @@ describe('反转义', () => {
   it('无法识别的转义原样保留并记录', () => {
     const decoded = decodeCellText('a\\qb');
     expect(decoded.value).toBe('a\\qb');
-    expect(decoded.invalidEscapes).toEqual(['\\q']);
+    expect(decoded.invalidEscapes).toEqual([{ kind: 'unknown', sequence: '\\q' }]);
   });
 
   it('结尾孤立反斜杠原样保留并记录', () => {
     const decoded = decodeCellText('a\\');
     expect(decoded.value).toBe('a\\');
-    expect(decoded.invalidEscapes).toEqual(['\\']);
+    expect(decoded.invalidEscapes).toEqual([{ kind: 'lone', sequence: '\\' }]);
   });
 });
 

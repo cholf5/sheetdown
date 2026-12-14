@@ -48,16 +48,16 @@ export function cellValue(cell: Cell): string {
 }
 
 /**
- * 数字字面量的语法，刻意收窄：
+ * 数字字面量的语法（v2 原文，不得自行收窄）：
  *
- * - 允许前导零（`001` 仍是数字，字面量原样保留）
- * - 可选负号，可选小数部分且小数点后至少一位
- * - 不接受 `+1`、`.5`、`1.`、指数（`1e5`）、`NaN`、`Infinity`
+ * - 可选正负号：`+1`、`-1` 都是数字
+ * - 允许前导零（`001`），字面量原样保留
+ * - 省整数位（`.5`）与省小数位（`1.`）都算数字
+ * - 不接受指数（`1e5`）、`NaN`、`Infinity`、`0x10`，这些是文本
  *
- * 收窄是为了让"看起来像数字但其实是文本"的值（编码、ID、`1e5` 之类）少被误判；
- * 数字的判定一旦放宽，文本侧就要靠加引号才能保住类型，diff 会变吵。
+ * 放宽到这一步不是“越宽越好”：写 `+1` 的地方如果被当成文本，就会静默降级成字符串导出。
  */
-export const NUMBER_LITERAL_PATTERN = /^-?[0-9]+(?:\.[0-9]+)?$/;
+export const NUMBER_LITERAL_PATTERN = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
 
 export function isNumberLiteral(text: string): boolean {
   return NUMBER_LITERAL_PATTERN.test(text);

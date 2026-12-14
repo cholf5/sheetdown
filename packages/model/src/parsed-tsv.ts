@@ -7,8 +7,12 @@ export interface ParsedTsv {
   readonly issues: readonly DataIssue[];
 }
 
-/** 规范化的结果：规范形态的文本、解析出的数据，以及解析时发现的问题。 */
+/**
+ * 规范化的结果。
+ *
+ * 存在 error 级诊断时 `text` 为 `null`：这时候没有"可保存的规范文本"，
+ * 调用方必须先把数据改对，不能拿一份带病文本去写盘。
+ */
 export interface CanonicalTsv extends ParsedTsv {
-  /** 规范形态的文本 */
-  readonly text: string;
+  readonly text: string | null;
 }

@@ -8,7 +8,7 @@
  * - `"` 只在整格以 `"` 开头且以 `"` 结尾时转义（否则原样写出，下游读表工具不解释转义）；
  * - 空格只在首尾转义为 `\s`，内部空格原样保留（读表方普遍会 trim 字符串）。
  */
-import type { Cell, DecodedText } from '@sheetdown/model';
+import type { Cell, DecodedText, InvalidEscape } from '@sheetdown/model';
 import { isNumberLiteral } from '@sheetdown/model';
 
 const SIMPLE_ESCAPES: Readonly<Record<string, string>> = {
@@ -71,12 +71,17 @@ export function encodeCell(cell: Cell): string {
   return isNumberLiteral(cell.value) ? `"${escaped}"` : escaped;
 }
 
-/** 反转义一段文本。无法识别的转义序列原样保留，并记录下来交给上层报告。 */
+/**
+ * 反转义一段文本。
+ *
+ * 非法转义（未知序列、结尾孤立反斜杠）不猜测意图：按写法原样留在文本里供人查看，
+ * 同时记录到 `invalidEscapes`，由上层升级成 error 诊断并阻断保存。
+ */
 export function decodeCellText(raw: string): DecodedText {
   const first = raw.indexOf('\\');
   if (first === -1) return { value: raw, invalidEscapes: [] };
 
-  const invalidEscapes: string[] = [];
+  const invalidEscapes: InvalidEscape[] = [];
   let out = raw.slice(0, first);
   let i = first;
   while (i < raw.length) {
@@ -87,12 +92,18 @@ export function decodeCellText(raw: string): DecodedText {
       continue;
     }
     const next = raw[i + 1];
-    const decoded = next === undefined ? undefined : SIMPLE_UNESCAPES[next];
-    if (next === undefined || decoded === undefined) {
-      const sequence = next === undefined ? '\\' : `\\${next}`;
-      invalidEscapes.push(sequence);
+    if (next === undefined) {
+      invalidEscapes.push({ kind: 'lone', sequence: '\\' });
+      out += '\\';
+      i += 1;
+      continue;
+    }
+    const decoded = SIMPLE_UNESCAPES[next];
+    if (decoded === undefined) {
+      const sequence = `\\${next}`;
+      invalidEscapes.push({ kind: 'unknown', sequence });
       out += sequence;
-      i += sequence.length;
+      i += 2;
       continue;
     }
     out += decoded;

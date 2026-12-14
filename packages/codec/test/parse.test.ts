@@ -44,17 +44,34 @@ describe('切分', () => {
 });
 
 describe('数字与文本', () => {
-  it('未加引号的数字字面量是数字，保留原始字面量', () => {
-    expect(cells('1\t1.50\t001\t-2\n')).toEqual([[num('1'), num('1.50'), num('001'), num('-2')]]);
+  it('v2 数字模式的七个边界写法都判对', () => {
+    expect(cells('+1\t.5\t1.\t001\t1e5\tNaN\t0x10\n')).toEqual([
+      [num('+1'), num('.5'), num('1.'), num('001'), text('1e5'), text('NaN'), text('0x10')],
+    ]);
+  });
+
+  it('负号、带小数、省整数位、省小数位都是数字，字面量原样保留', () => {
+    expect(cells('-2\t1.50\t.5\t1.\t0.0\n')).toEqual([
+      [num('-2'), num('1.50'), num('.5'), num('1.'), num('0.0')],
+    ]);
   });
 
   it('加引号的数字是文本', () => {
-    expect(cells('"123"\n')).toEqual([[text('123')]]);
+    expect(cells('"123"\t"+1"\n')).toEqual([[text('123'), text('+1')]]);
   });
 
   it('不是数字字面量的都算文本', () => {
-    expect(cells('1e5\t+1\t.5\t1.\ttrue\tNaN\n')).toEqual([
-      [text('1e5'), text('+1'), text('.5'), text('1.'), text('true'), text('NaN')],
+    expect(cells('1e5\tNaN\tInfinity\t0x10\ttrue\t-\t+\t.\n')).toEqual([
+      [
+        text('1e5'),
+        text('NaN'),
+        text('Infinity'),
+        text('0x10'),
+        text('true'),
+        text('-'),
+        text('+'),
+        text('.'),
+      ],
     ]);
   });
 
@@ -84,13 +101,13 @@ describe('转义还原', () => {
 });
 
 describe('诊断', () => {
-  it('BOM 被剥离并报告，不静默', () => {
+  it('BOM 被剥离并报告 tsv/bom（warn，不阻断）', () => {
     const result = parseTsv('\uFEFFa\tb\n');
     expect(result.data).toEqual([[text('a'), text('b')]]);
     expect(result.issues).toHaveLength(1);
     expect(result.issues[0]).toMatchObject({
       level: 'warn',
-      code: 'data/bom-stripped',
+      code: 'tsv/bom',
       row: 1,
       column: 1,
     });
@@ -102,13 +119,23 @@ describe('诊断', () => {
     expect(result.data).toEqual([[text('a\uFEFF')]]);
   });
 
-  it('非法转义按原样保留并带上行列', () => {
+  it('未知转义是 error，带行列，码为 tsv/unknown-escape', () => {
     const result = parseTsv('a\tb\\q\n');
-    expect(result.data).toEqual([[text('a'), text('b\\q')]]);
     expect(result.issues).toHaveLength(1);
     expect(result.issues[0]).toMatchObject({
-      level: 'warn',
-      code: 'data/escape-invalid',
+      level: 'error',
+      code: 'tsv/unknown-escape',
+      row: 1,
+      column: 2,
+    });
+  });
+
+  it('结尾孤立反斜杠是 error，码为 tsv/lone-escape', () => {
+    const result = parseTsv('a\tab\\\n');
+    expect(result.issues).toHaveLength(1);
+    expect(result.issues[0]).toMatchObject({
+      level: 'error',
+      code: 'tsv/lone-escape',
       row: 1,
       column: 2,
     });

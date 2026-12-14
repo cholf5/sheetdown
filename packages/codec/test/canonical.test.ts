@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { canonicalizeTsv, isCanonicalTsv, parseTsv } from '../src/index.js';
-import { normalizeRows } from './helpers.js';
+import { normalizeRows, text } from './helpers.js';
 
 const read = (name: string): string =>
   readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
@@ -14,7 +14,7 @@ const fixtures = [
   {
     name: 'bom',
     canonicalSha256: '7dee9f8576f7dfe39316d6fe91d10f0883935a93a556797b97a10f19ccbc8c85',
-    codes: ['data/bom-stripped'],
+    codes: ['tsv/bom'],
   },
   {
     name: 'crlf',
@@ -40,8 +40,10 @@ describe('黄金用例', () => {
       const expected = read(`${fixture.name}/out.tsv`);
 
       it('写出规范形态与期望字节一致', () => {
-        expect(canonicalizeTsv(input).text).toBe(expected);
-        expect(sha256(canonicalizeTsv(input).text)).toBe(fixture.canonicalSha256);
+        const { text } = canonicalizeTsv(input);
+        expect(text).toBe(expected);
+        if (text === null) throw new Error('黄金用例不应产生 error 诊断');
+        expect(sha256(text)).toBe(fixture.canonicalSha256);
       });
 
       it('期望输出本身已经是规范形态', () => {
@@ -62,4 +64,28 @@ describe('黄金用例', () => {
       });
     });
   }
+});
+
+describe('错误输入不产出规范文本', () => {
+  it('未知转义与结尾孤立反斜杠都是 error，且 text 为 null', () => {
+    const source = 'a\tb\\q\nc\td\\\n';
+    const result = canonicalizeTsv(source);
+    expect(result.text).toBeNull();
+    expect(result.issues.map((issue) => issue.code)).toEqual([
+      'tsv/unknown-escape',
+      'tsv/lone-escape',
+    ]);
+    expect(result.issues.every((issue) => issue.level === 'error')).toBe(true);
+    expect(isCanonicalTsv(source)).toBe(false);
+  });
+
+  it('出错时数据仍然解析出来，供界面展示与修复', () => {
+    expect(parseTsv('a\tb\\q\n').data).toEqual([[text('a'), text('b\\q')]]);
+  });
+
+  it('只有 warn（BOM）时照常产出规范文本', () => {
+    const result = canonicalizeTsv('\uFEFFa\n');
+    expect(result.text).toBe('a\n');
+    expect(result.issues[0]?.code).toBe('tsv/bom');
+  });
 });

@@ -3,7 +3,6 @@ import { numberCell, textCell } from '@sheetdown/model';
 import {
   array,
   assert,
-  boolean,
   constantFrom,
   integer,
   oneof,
@@ -19,14 +18,13 @@ import { normalizeRows, padRows } from './helpers.js';
 const RUNS = 200;
 
 /** 容易踩坑的字符：首尾空格、制表符、换行、反斜杠、引号。 */
-const trickyChars = [' ', '\t', '\n', '\r', '\\', '"', '中', '1', '.', '-'];
+const trickyChars = [' ', '\t', '\n', '\r', '\\', '"', '中', '1', '.', '-', '+'];
 
 const arbNumberLiteral = tuple(
-  boolean(),
+  constantFrom('', '-', '+'),
   integer({ min: 0, max: 99999 }),
   option(integer({ min: 0, max: 99 }), { nil: undefined }),
-).map(([negative, whole, fraction]) => {
-  const sign = negative ? '-' : '';
+).map(([sign, whole, fraction]) => {
   const decimals = fraction === undefined ? '' : `.${String(fraction).padStart(2, '0')}`;
   return `${sign}${whole}${decimals}`;
 });
@@ -65,11 +63,12 @@ describe('属性测试', () => {
     );
   });
 
-  it('规范形态幂等：规范化两次与一次相同（字节相同）', () => {
+  it('规范形态幂等：规范化两次与一次字节相同', () => {
     assert(
       property(string({ maxLength: 40 }), (source) => {
-        const once = canonicalizeTsv(source).text;
-        expect(canonicalizeTsv(once).text).toBe(once);
+        const once = canonicalizeTsv(source);
+        if (once.text === null) return;
+        expect(canonicalizeTsv(once.text).text).toBe(once.text);
       }),
       { numRuns: RUNS },
     );
@@ -78,7 +77,19 @@ describe('属性测试', () => {
   it('规范化不改语义：规范化前后解析出同样的数据', () => {
     assert(
       property(string({ maxLength: 40 }), (source) => {
-        expect(plain(canonicalizeTsv(source).data)).toEqual(normalizeRows(parseTsv(source).data));
+        const result = canonicalizeTsv(source);
+        if (result.text === null) return;
+        expect(plain(result.data)).toEqual(normalizeRows(parseTsv(source).data));
+      }),
+      { numRuns: RUNS },
+    );
+  });
+
+  it('给不给文本，与有没有 error 诊断严格一致', () => {
+    assert(
+      property(string({ maxLength: 40 }), (source) => {
+        const { text, issues } = canonicalizeTsv(source);
+        expect(text === null).toBe(issues.some((issue) => issue.level === 'error'));
       }),
       { numRuns: RUNS },
     );
