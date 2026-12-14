@@ -14,6 +14,18 @@ describe('listSheetDirs', () => {
     expect((await listSheetDirs(storage, '')).sort()).toEqual(['items']);
   });
 
+  it('传入已列好的 entries 时不再列一次目录', async () => {
+    const storage = memoryStorage({ 'items/data.tsv': 'x' });
+    const entries = await storage.listDir('');
+    const noListing = {
+      ...storage,
+      listDir: async () => {
+        throw new Error('不该再列目录');
+      },
+    };
+    expect(await listSheetDirs(noListing, '', entries)).toEqual(['items']);
+  });
+
   it('以 . 开头的目录不参与', async () => {
     const storage = memoryStorage({
       '.git/data.tsv': 'x',

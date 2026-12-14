@@ -2,7 +2,7 @@
  * sheet 目录的发现与排序。
  *
  * 判定是结构性的：直接子目录、名字不以 `.` 开头、且目录里有 `data.tsv`。
- * `listSheetDirs` 与 `openWorkbook` 都走 `collectSheetDirs`，不要各写一份。
+ * `openWorkbook` 也走 `listSheetDirs`，不要各写一份。
  */
 import { joinPath, type Storage, type StorageEntry } from './storage.js';
 
@@ -43,11 +43,11 @@ export function isSheetCandidate(entry: StorageEntry): boolean {
 }
 
 /**
- * 收集 sheet 目录名（未排序）。
+ * 收集 sheet 目录名（未排序）。这是"这个目录是不是 sheet"的唯一入口。
  *
  * `entries` 可以传入已列好的目录项，避免同一个目录列两遍。
  */
-export async function collectSheetDirs(
+export async function listSheetDirs(
   storage: Storage,
   dir: string,
   entries?: readonly StorageEntry[],
@@ -60,9 +60,4 @@ export async function collectSheetDirs(
     if (hasData) result.push(entry.name);
   }
   return result;
-}
-
-/** `collectSheetDirs` 的别名式入口，保留给只关心目录名的调用方。 */
-export async function listSheetDirs(storage: Storage, dir: string): Promise<string[]> {
-  return collectSheetDirs(storage, dir);
 }

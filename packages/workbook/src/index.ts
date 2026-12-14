@@ -7,7 +7,6 @@
 export { createFileSystemStorage } from './filesystem.js';
 export { openWorkbook } from './open.js';
 export {
-  collectSheetDirs,
   compareCodeUnits,
   compareSheetRefs,
   DATA_FILE,

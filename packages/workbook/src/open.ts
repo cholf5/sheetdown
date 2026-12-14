@@ -13,7 +13,7 @@ import type {
   WorkbookIssue,
   WorkbookSheet,
 } from '@sheetdown/model';
-import { collectSheetDirs, compareSheetRefs, DATA_FILE, INDEX_FILE, META_FILE } from './sheets.js';
+import { compareSheetRefs, DATA_FILE, INDEX_FILE, listSheetDirs, META_FILE } from './sheets.js';
 import { baseName, joinPath, parentPath, type Storage, type StorageEntry } from './storage.js';
 
 function toWorkbookIssue(issue: DataIssue, file: string, sheet: string | null): WorkbookIssue {
@@ -105,7 +105,7 @@ export async function openWorkbook(storage: Storage, dir: string): Promise<Opene
   const index = parsedIndex.index ?? emptyIndex(hasIndex);
 
   const sheets: WorkbookSheet[] = [];
-  for (const sheetDir of await collectSheetDirs(storage, dir, entries)) {
+  for (const sheetDir of await listSheetDirs(storage, dir, entries)) {
     const dataSource = await storage.readText(joinPath(dir, sheetDir, DATA_FILE));
     if (dataSource === null) continue;
 
