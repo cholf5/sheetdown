@@ -33,6 +33,7 @@ formula/out-of-range         formula/not-verified        layout/not-canonical
 ```
 save/conflict  save/dir-taken  save/illegal-sheet-dir  save/illegal-sheet-name
 save/notice  save/path-outside  save/trash-failed  ipc/session-missing
+save/dir-missing  save/external-deleted  save/external-edited
 transaction/sheet-not-found  transaction/out-of-range  transaction/bad-op  transaction/bad-cell
 transaction/bad-style  transaction/bad-meta  transaction/bad-formula
 ```
@@ -47,6 +48,22 @@ transaction/bad-style  transaction/bad-meta  transaction/bad-formula
 保存路径上的 **patch 自检失败不是诊断**：那是内部不变式被破坏（写下去就是损坏文件），
 直接抛 `DocumentSelfCheckError` 并且一个字节不写，不进 `issues`。 `save/notice` 只用来提示
 “这一单保存做了什么非平凡的事”（如新建/整文件重写），不要拿它承载自检失败。
+
+### 冲突码（`ExternalChange.code`）
+
+冲突**不走 `CheckIssue`**：它是一份带 base / ours / theirs 三元的清单（`Document.checkExternal()`
+的返回值），`sd check` 与 `--json` 契约里不会出现。但每个单元仍固定一个码，只新增不改名：
+
+| code | 含义 |
+| --- | --- |
+| `save/conflict` | 同一单元双方都改且结果不等（行 / 规则 / 坐标 / meta 键） |
+| `save/dir-missing` | 我方要删 / 改名走的目录，磁盘上已经不在了 |
+| `save/dir-taken` | 我方要新建 / 改名到的目录名，磁盘上被占 |
+| `save/external-deleted` | 对方删了整张表，而我方在里面还有未保存的改动 |
+| `save/external-edited` | 我方删 / 改名走整张表，对方却在里面改了东西 |
+
+`untouched`（只对方改、我方没碰）的单元 `code` 为 `null`：那是要**吸收**的，不是要裁决的。
+`resolveMerge()` 漏选一个结果不等的单元抛 `ReconcileChoiceError`，同样不是诊断。
 
 ## 已实现的码
 

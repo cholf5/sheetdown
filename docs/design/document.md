@@ -1,8 +1,8 @@
 # Document 引擎设计（v0.1）
 
-> 状态：切片一、二、三已实现（打开与快照 · 单元格 / 样式 / formula / meta 事务 ·
-> sheet 的新建 / 改名 / 删除 · 四类受管文件与结构动作的 SavePlan；其余见 §7）
-> · 五条决定已定稿，见第 8 节 · 对应 [architecture.md](../architecture.md) §5.2 / §6 / §7
+> 状态：切片一至四已实现（打开与快照 · 单元格 / 样式 / formula / meta 事务 ·
+> sheet 的新建 / 改名 / 删除 · 四类受管文件与结构动作的 SavePlan · 外部改动检测与三种解决方式）；
+> 其余见 §7 · 决定见第 8 节 · 对应 [architecture.md](../architecture.md) §5.2 / §6 / §7
 > 读者：作者与实现者。这里给结论，不给菜单；决定与规范落差集中在第 8 节。
 
 ## 0. 结论先行
@@ -11,12 +11,21 @@
 2. **保存 = 在最新磁盘字节上做区间替换（splice）**，不是"重新序列化整份文件"。未变字节逐字节保留，包括 CRLF、BOM、行末制表符、TOML 注释、style 的多行排版。
 3. **`sd fmt` 是唯一有权改"语义相同、字节不同"的文件的东西。** 保存路径永不隐式规范化。
 4. **dirty 由内容比较得出，不由操作历史得出。** 改了又改回去 = clean，用户不会被要求保存一个不产生 diff 的文件。
-5. **冲突单位 = 会被我们整块重写的那个区间**，不是逻辑单元。`data.tsv` 是行，`style.css` 是规则，`meta.toml` 是**整份文件**（它整文件重写，决定 3）。同一行里两个人改不同列也算冲突——因为写回是整行替换。
+5. **冲突单位 = 会被整块重写的那个区间**，不是逻辑单元。`data.tsv` 是**行**，`style.css` 是规则，
+   `formula.tsv` 是坐标，`meta.toml` 是**键**（文件整份重写，但语义单位是键），目录是**目录名**。
+   同一行里两个人改不同列也算冲突——因为写回是整行替换。
 6. **有 error 不写**，闸门在 `buildSavePlan` 里，跑在"拟写出的字节"上（不是磁盘现状）。写盘阶段再用"写前重读"兜住 check 看不到的那一层。
 7. **样式事务按单元格粒度产生选择器**：字符串完全相同的最后一条规则就地改 decl，没有就追加一条（追加天然赢）。绝不去改 `B:B` 这种整列规则来表达"取消 B2 的加粗"。
 8. **清空格子 / 删行时连带删 `formula.tsv` 的条目**，条目删光就删文件；只改值的公式格保留条目。
-9. **Document 不做 undo/redo、不做 3-way merge、不做 watcher 自动重载。** 理由见 §3.4、§6、§7。
-10. 多文件保存**不原子**，只保证单文件原子。失败即停，已写文件的 baseline 前进，未写的留在 dirty 里重试，返回结果必须列出"哪些文件已经写成功"。
+9. **冲突 = 单元级的三方比较，盘上零变化。** `save()` 先跑 `checkExternal()`：双方都改且结果不等就
+   返回完整清单（每项带 base / ours / theirs）并**一个字节都不写**；语义相等只是字节不同（`sd fmt`）
+   既不是冲突也不是吸收。出口只有三个：`resolveReload` / `resolveKeepMine` / `resolveMerge`。
+10. **目录身份只有目录名，不看 inode、不看时间戳。** 外部改名 = 旧名"没了" + 新名"多了"（与 git 记
+    delete + add 一致）；跨平台没有可靠 inode，而 inode 也解不了"两张表同名互换"。
+11. **`reconcile` 是纯函数**：base / ours / theirs 进，merged + 冲突清单出，不读盘不写盘；
+    `resolveMerge(choices)` 漏选任何一个结果不等的单元就**抛错并不写盘**，没有"静默默认"。
+12. **Document 不做 undo/redo、不做 watcher 自动重载、不做逐 hunk 的合并 UI。** 理由见 §3.4、§6、§7。
+13. 多文件保存**不原子**，只保证单文件原子。失败即停，已写文件的 baseline 前进，未写的留在 dirty 里重试，返回结果必须列出"哪些文件已经写成功"。
 
 ## 1. Document 是什么、不是什么
 
@@ -32,7 +41,7 @@
 - 不是格式定义者：规范形态来自 `@sheetdown/codec`（`canonicalizeManagedFile`），Document 只调用，不另立一套。
 - 不是 watcher：不轮询、不自动重载。
 - 不是 xlsx 层：`writeWorkbook` / `importXlsx` 是**新建**路径，与 Document 无关（见 §6.5）。
-- 不是冲突合并器：本轮只做"不相交即放行 / 相交就停"。
+- 不是冲突合并 UI：只提供"重载 / 覆盖 / 按单元调和"三个出口，不提供逐 hunk 的编辑界面（见 §2.5）。
 
 一个 Document 实例绑定一个 workbook 目录，且是单实例。同时开两个 workbook = 两个 Document，互不感知。
 
@@ -74,15 +83,21 @@ type DirtySet = ReadonlySet<string>;  // UnitKey 的稳定序列化
 `clean ⇔ dirty.size === 0`。没有单独的 dirty 布尔值，也没有"操作日志"。
 
 一个例外要写死：`cell` 的比较单位是 `(row, col)`，但**patch 的单位是整行**——两者不同，见 §4.2。
+`dirtyUnits()` 是单元格粒度（UI 需要）；**冲突与吸收是行粒度**（写回就是整行替换）。这两个粒度
+不是一个东西，不要合并。
 
-**保存时吸收外部改动（临时口径，冲突检测落地前）**：写成之后 baseline 前进到"我们刚写下的字节"，
+**保存时吸收外部改动**：写成之后 baseline 前进到"我们刚写下的字节"，
 磁盘上那些**我们没碰、但值已经不是快照那份**的单位会被快照吸收——不吸收它们会立刻变成 dirty，
 下一次保存就把别人的值写回旧值，那才是真正的吞数据。但吸收必须**看得见**：`save()` 的返回值带
 `absorbedExternal`，形如 `['items:2', 'items:5-6']`（1 起算行号，同 sheet 连续行合成区间）、
 `['items/style.css:3']`（那条规则在写出的文件里的行号）、`['items/formula.tsv:B2']`（坐标）、
-`['items/meta.toml:name']`（键），UI 要告诉用户"这次存盘顺带变了什么"。只有语义不等才算吸收
+`['items/meta.toml:name']`（键），以及 `['items']`（**整张表**的进出：外部新建 / 删除了这个目录）。
+UI 要告诉用户"这次存盘顺带变了什么"。只有语义不等才算吸收
 （CRLF → LF、`size: 012` → `size: 12` 这类写法变化不算）。
-将来这条会被 §2.3 的 reconcile + 可选审阅取代，届时 `absorbedExternal` 退场。
+
+整张表的进出没有对应的文件写，`adopt()` 覆盖不到，所以 `save()` 里另有一段"结构吸收"：
+外部新增的表进快照与 baseline，外部删掉的表从两边一起拿掉（否则会留下"快照里有、磁盘上没有"的
+幽灵表，下一次保存把它当新表重建出来——那是真正的复活）。
 
 ### 1.2 状态机
 
@@ -93,8 +108,9 @@ Loading ──ok──> Ready(clean) ⇄ Ready(dirty)
   │                                  ↓
   └──fail──> Error            Saving ──冲突──> Conflict
                 ↑                  │              │
-                └── reload() ──────┘              ├─ reload()  → Ready
-                                                  └─ overwrite → Saving
+                └── reload() ──────┘              ├─ resolveReload()   → Ready(clean)
+                                                  ├─ resolveKeepMine() → Saving
+                                                  └─ resolveMerge()    → Ready(dirty | clean)
 ```
 
 | 从 | 事件 | 到 | 条件与副作用 |
@@ -103,17 +119,23 @@ Loading ──ok──> Ready(clean) ⇄ Ready(dirty)
 | Loading | `workbook/v1-layout`、`workbook/missing-index`、存储抛错 | `Error` | 不是可用 workbook；只能 `reload` |
 | Ready | `apply(tx)` 校验通过 | `Ready(dirty \| clean)` | `revision + 1`；dirty 重新推导（可能仍是 clean） |
 | Ready | `apply(tx)` 校验失败 | Ready（不变） | 返回问题列表，快照一个字节不改 |
-| Ready | `save()` | `Saving` | `buildSavePlan()` |
+| Ready | `save()` | `Saving` | 先 `checkExternal()`，再 `buildSavePlan()` |
+| Saving | 有 `conflicting` 单元 | `Conflict` | **不写任何文件**；返回完整冲突清单（每项带 base / ours / theirs）|
 | Saving | check 有 error | `Ready(dirty)` | **不写任何文件**，返回 issues |
 | Saving | patch 自检失败 | 抛 `DocumentSelfCheckError` | 内部不变式被破坏：**不写任何文件、不进 issues**；调用方应当上报而不是重试 |
-| Saving | 冲突（同一区间两边都改） | `Conflict` | 不写；等用户选重载 / 覆盖 |
-| Saving | 全部写成功 | `Ready(clean \| dirty)` | 每写成一个文件就前进它的 baseline；保存期间的编辑留在 dirty |
+| Saving | 全部写成功 | `Ready(clean \| dirty)` | 每写成一个文件就前进它的 baseline；保存期间的编辑留在 dirty；外部只改没碰的单元进 `absorbedExternal` |
 | Saving | 中途写失败 | `Ready(dirty)` | 已写文件的 baseline 前进，报告已写 / 未写；**不进 Error** |
-| Conflict | `reload()` | `Ready(clean \| dirty)` | 以磁盘为新 baseline |
-| Conflict | `overwrite()` | `Saving` | 冲突文件**整文件重写**（不是 patch），用户已明确同意 |
+| Saving | 写前重读发现刚变了 | `Conflict` | 闸门看不见的那一层（TOCTOU）；已写的不回滚 |
+| Conflict | `resolveReload()` | `Ready(clean)` | 丢弃本地，以磁盘为新 baseline |
+| Conflict | `resolveKeepMine()` | `Saving` | 跳过冲突闸门再跑一次保存（仍然只覆盖我们脏的区间）|
+| Conflict | `resolveMerge(choices)` | `Ready(dirty \| clean)` | 磁盘成新 baseline，快照取 merge 结果；漏选就抛错、什么都不写 |
 | Error | `reload()` | `Loading` | — |
 
 `Error` 只表示"这个文档现在不可用"，不表示"上一次保存失败"——后者是 `Ready(dirty)` + 报告。
+
+`phase` 只是**报告**：`'conflict'` 之后读快照、`apply` 都照旧可用（它们不碰盘）；
+只有三种解决方式会把 `phase` 推回 `'ready'`。不把 `apply` 挡在冲突外面是故意的：
+"解决之前还想再改一刀"是正常需求，挡它会逼出一个新的状态码。
 
 Ready 状态下，非脏文件在磁盘上变了：**不改快照、不写**，只把文件标 `stale` 并在 UI 提示"磁盘上有新版本，可重载"。自动拉取等于监听回滚，本轮不做。
 
@@ -154,16 +176,59 @@ interface Baseline {
 - **字节不等**：文件在磁盘上已经不是我们看过的那份。只说明"有外部写"，不说明冲突在哪。CRLF 被编辑器改成 LF、跑了 `sd fmt`、`git checkout`、另一个进程保存过——都会字节不等。
 - **语义不等**：把磁盘内容解析出来，与 baseline 的解析结果比单元。说明**数据真的变了**。
 
-判定顺序（保存每个文件前）：
+判定分两层：
 
-1. 重读磁盘得 `base`。`base === baseline.text` → 无外部改动，正常 patch。
-2. 不等 → 解析 `base`，与 baseline 的解析结果按 unit 比：
-   - **语义相等**（只是写法变了）→ **不算冲突**。以 `base` 为新基线，重算 splice 照写。理由：没有任何人的数据会被吞掉，而这正是"别人跑了 fmt"之后的日常。
-   - **语义不等** → 取"外部改动的 unit 集合"与"我们的 dirty unit 集合"的交集，映射到**patch 区间**（§4.2）：
-     - 交集为空 → **放行**：只写我们的区间，外部改动原样保留。
-     - 交集非空 → `save/conflict`，一个字不写。
+**第一层：保存前（`checkExternal()`，纯检测，不改状态不写盘）。** 重读磁盘得 `theirs`，与 `base`（baseline）
+和 `ours`（快照）逐单元比：
 
-这不是 3-way merge：没有 hunk、没有逐行合并、没有自动取舍。只是"我们只碰我们脏的区间，碰上了就停"。
+| 对比结果 | 结论 |
+| --- | --- |
+| 语义相等（只是字节变了，`sd fmt` / 换行尾 / `git checkout`） | **不是冲突，也不是吸收**；只出现在 `byteChanged` 里 |
+| 只对方改 | `untouched` → **吸收**（`absorbedExternal`） |
+| 只我方改（含"改了又改回"：`ours == base`） | 不报；这是我们的脏单元 |
+| 双方都改、结果相等 | 谁都不用管 |
+| 双方都改、结果不等 | `conflicting`（`save/conflict`）→ 保存停手，一个字节不写 |
+
+冲突清单里的每一项都带 **base / ours / theirs 三元**——"哪里冲突"不够，用户要看到三个值才能选。
+
+**第二层：保存时（写前重读）。** `checkExternal()` 与写盘之间还有一段窗口（TOCTOU），每个 `splice` /
+`delete` 写前要再读一次，字节不等就中止整单。两层合起来的保证是：**最坏情况是"没写全"，不会是"写坏"或"吞数据"**。
+
+冲突粒度是**会被整块重写的区间**：`data.tsv` 是行（同一行不同列也算冲突，因为写回是整行替换）、
+`style.css` 是规则、`formula.tsv` 是坐标、`meta.toml` 是键、目录是目录名。
+
+### 2.5 三个出口与 reconcile
+
+冲突之后**只能三选一**（不做逐 hunk 的合并 UI）：
+
+| 出口 | 做什么 | 结果 |
+| --- | --- | --- |
+| `resolveReload()` | 丢弃本地，整份重读磁盘 | `Ready(clean)` |
+| `resolveKeepMine()` | 跳过冲突闸门再跑同一条保存路径（仍只覆盖我们脏的区间，对方的其他改动保留） | `Ready` |
+| `resolveMerge(choices)` | 按单元选 ours / theirs | `Ready(dirty \| clean)` |
+
+`reconcile(base, ours, theirs, choices)` 是**纯函数**（base / ours / theirs 进，merged + 冲突清单出，
+不读盘不写盘），选边规则只有一句：
+
+```
+双方结果相同      → 取谁都一样
+对方没改（theirs==base） → 取我方
+我方没改（ours==base）   → 取对方
+否则                → 冲突，必须在 choices 里给边
+```
+
+**漏选就抛**（`ReconcileChoiceError`，列出全部缺的键）：两边结果不等时没有"默认值"这种安全选项，
+静默取一边就是静静吞掉另一边。抛错发生在动任何状态之前，所以**磁盘与 `revision` 都不动**。
+
+两个结构性的例外：
+
+- **结构冲突（同名目录的增删）整份取一边**，不逐单元混——`save/dir-taken` 时那本来就是两张不相干的表，
+  混着拼只会拼出一张谁也没写过的表。所以那种情形下子树里的单元不再逐条要求裁决。
+- **`data.tsv` 的裁决单位是行**：选了 `ours` 就整行取本地，对方在同一行另一列改的东西也会被替换掉。
+  这是"写回是整行替换"的直接后果，不是缺陷；用户选之前应当看到三元。
+
+`resolveMerge()` 落地后：磁盘成为新 baseline，快照取 merge 结果；选了 `ours` 的单元于是变成 dirty，
+等下一次 `save()` 写出去（于是"我保留我的"与"只写我的区间"是同一套机制，没有第二条写路径）。
 
 ### 2.4 检测时机
 
@@ -422,11 +487,15 @@ base 里本来就有的病（比如未触碰行里的非法转义）**不算**�
 
 ### 6.2 外部手改了同一行，Document 里也有未保存修改
 
-**`save/conflict`，不写。** 冲突单位是**会被整块重写的区间**：`data.tsv` 是行，`style.css` 是规则，`meta.toml` 是整份文件。所以同一行里两个人改不同列也算冲突——我们写回是整行替换，放行就等于吞掉对方那一列。
+**`save/conflict`，不写。** 冲突单位是**会被整块重写的区间**：`data.tsv` 是行，`style.css` 是规则，
+`formula.tsv` 是坐标，`meta.toml` 是键（文件整份重写，但语义单位是键）。所以同一行里两个人改不同列
+也算冲突——我们写回是整行替换，放行就等于吞掉对方那一列。
 
 外部改的是**别的行**：放行，只写我们的行，对方原样保留（§2.3）。被保留的那些行会随后**被快照吸收**，
 并在 `save()` 的 `absorbedExternal` 里报出（§1.1）；不吸收它们下一次保存就会把对方的值洗回去。
-UI 三选：重载（丢本地）/ 覆盖（整文件重写，已明确同意）/ 取消。
+
+冲突之后 UI 三选（§2.5）：重载（丢本地）/ 覆盖（跳过闸门再存一次，仍只覆盖我们脏的区间）/
+按单元调和（漏选就抛错——没有"默默地全取一边"这种选项）。
 
 ### 6.3 只改了样式，`data.tsv` 一个字节都不改
 
@@ -464,7 +533,8 @@ UI 三选：重载（丢本地）/ 覆盖（整文件重写，已明确同意）
 
 ## 7. 明确不做
 
-- **冲突合并 / 3-way merge / revision 协商**：单开一单。本轮只有"不相交放行 / 相交就停"。
+- **逐 hunk 的合并 UI / revision 协商**：冲突本身已经做（切片四：单元级检测 + 三种出口），
+  没做的是"给每个 hunk 一个可选可叠的编辑器"。那种界面需要 diff3 式的区间拼装，是编辑器的事。
 - **协同**（多人同时编辑同一份文档）。
 - **watcher 触发的自动重载 / 回滚**：只做 `stale` 提示。
 - **草稿与崩溃恢复**：草稿不是第二真相（architecture §6.6），本轮不实现。
@@ -501,12 +571,32 @@ UI 三选：重载（丢本地）/ 覆盖（整文件重写，已明确同意）
 **5. 部分保存失败：不加新码，但结果必须列出"哪些文件已经写成功"。**
 只报"保存失败"，用户会以为什么都没写，实际磁盘上已经改了一半。`save/notice` + 结构化返回够用；应用层码不属于 `sd check --json` 契约，不为它长期维护一个新码。
 
+**6. 冲突粒度：行 / 规则 / 坐标 / meta 键 / 目录名。**
+粒度就是"会被整块重写的区间"：`data.tsv` 写回是整行替换，所以同一行不同列也算一条冲突；
+`meta.toml` 虽然整文件重写，但语义单位是键——改不同键不该停手（这修正了 §8.3 那条落差）。
+冲突清单每项带 **base / ours / theirs** 三元：只说"哪里冲突"不够，用户要看到三个值才能选。
+
+**7. 结构冲突只靠目录名认身份，不看 inode、不看时间戳。**
+三条理由任一条就够：① 这份格式活在 git 里，git 把改名记成 delete + add，clone 后 inode 必然不同；
+② 跨平台没有可靠 inode（Windows / 网络盘 / WSL 各不相同）；③ inode 解不了真问题（两张表同名互换、
+删了又建），反而给人"还是同一张表"的假安全感。判据只有一句：**基线里那些目录现在还在不在、名字对不对**。
+外部改名于是自然是"旧名没了 + 新名多了"，与 git 一致。
+
+**8. `reconcile` 是纯函数，漏选就抛错。**
+base / ours / theirs 进，merged + 冲突清单出，不读盘不写盘（`external-diff.ts` / `reconcile.ts`），
+所以它可以单独跑用例、也可以直接供未来的编辑器层用。`resolveMerge(choices)` 只是
+"读一次磁盘 + 调 reconcile + 把磁盘当新 baseline" 三件事。漏选一个结果不等的单元 → `ReconcileChoiceError`，
+且在动任何状态之前抛出：**不静默默认**是这条比"能合并"更重要的部分。
+
 ### 8.2 本轮一并落地的规范文字
 
 - **spec 02 §8**：补了限定——"写出一律 `\n`"只管整份文件的序列化（`serializeTsv` / `sd fmt`）；行级 patch 不改未触碰行的行终符，新增行沿用该文件原有的行终符。不补这句，§6.1（CRLF 文件改一行）在文字上没有依据。
 - **`packages/codec/src/meta.ts`**：把"Document 保存要走行级 patch"改成与 spec 01 §6 一致的口径（整文件重写、不保留注释）。
 - **spec 02 §8 / §4.3**：补了"**行数优先于末尾字节**"——空内容 + 没有行终符等于这一行不存在，必要时在 EOF 补一个行终符。
 - **spec codes.md 应用层**：补了 `transaction/*`（只由 `apply` 产生，`sd check` 不会出现），并写明 patch 自检失败是抛错、不是诊断。
+- **spec codes.md 应用层（切片四）**：补了三个冲突码 `save/dir-missing` / `save/external-deleted` /
+  `save/external-edited`，并写明冲突**不走 `CheckIssue`**（它是带 base / ours / theirs 的清单）
+  以及 `ReconcileChoiceError` 同样不是诊断。
 
 ### 8.3 仍然存在的落差（只记录，不改）
 
@@ -514,9 +604,9 @@ UI 三选：重载（丢本地）/ 覆盖（整文件重写，已明确同意）
   可同一份设计的要求里又有“取消到没属性就把规则删掉”。两条同时成立就会有一个不可达的分支。
   落地时拆成两个 op：`style.set` 写取消值（`bold: false`，保留表达力，适配“下层还有 `B:B { bold }`”），
   `style.clear` 摘掉 decl、摘空则删整条规则。前者是默认路径，后者只用于“清空这条规则”。
-- **`meta.toml` 的冲突单位是整文件，但未知键又要“原样带回”：** 两条一起看，外部改过 `meta.toml`
-  时只能二选一（冲突停写，或合并并报出）。落地取后者：以重读的磁盘表为起点、只盖我们改过的键，
-  差异进 `absorbedExternal`。冲突检测落地时把这一段改成真冲突更安全。
+- **`meta.toml` 的冲突单位是整文件，但未知键又要"原样带回"**：切片三落地时取的是
+  "重读磁盘为起点、只盖我们改过的键，差异进 `absorbedExternal`"。切片四把它改成了**键级真冲突**：
+  双方改同一个键才停，改不同键各走各的。`meta.toml` 仍然整文件重写，但**冲突的语义单位是键**。
 - **“样式事务按单元格粒度产生选择器”是两层：Document 给函数，上层给选区。** `style.set` / `style.clear`
   收的是显式 `selector` 字串（Document 不猜用户意图），但字串只由 `selectorForCells(range)` 产出：
   拼法只有一份实现，1×1 输出 `B2`、矩形输出 `B2:C3`、永远不输出 `B:B`。上层只负责把选区换算成行列区间。
@@ -529,7 +619,12 @@ UI 三选：重载（丢本地）/ 覆盖（整文件重写，已明确同意）
   `FileWrite` 有了 `delete`；`saveMetaTable` 让只有一张表的调用方也能整文件重写。
 - **sheet 改名从"不做"转正（切片三）**：§7 原本把"sheet 目录重命名"列为不做。落地口径是
   "改目录名 + 同步 `meta.name` + 公式只报不改"——三者一起才没有双真相，也才不会偷偷改数据。
-  仍未做的是冲突检测。
+- **冲突检测的粒度与 dirty 的粒度不同（切片四定稿）**：dirty 是单元格（UI 需要），
+  冲突与吸收是**行**（写回就是整行替换）。`ExternalChange` 的顶层 `kind`
+  与 `unit.kind` 恒等，写两遍是故意的：TypeScript 只按顶层判别式收窄联合类型。
+- **`checkExternal()` 重读整份 workbook**：它走的就是 `openDocument` 的读层（`readBaseline`），
+  所以 `index.sd` 被外部删掉时它会抛 `DocumentOpenError`（而不是报一个冲突）。
+  口径与 §1.2 一致：那是"文档不可用"，不是"有冲突"。
 - **`sheet.create` 收的是名字，不是 `dir` + `SheetMeta`**：`sheet` 就是目录名，可选 `meta` 只开放已知键
   （判据复用 `meta.set`）。名字加了两道关：路径形状（`save/path-outside`）与 `sheetNameProblem`
   （`save/illegal-sheet-name`）。
