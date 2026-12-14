@@ -244,6 +244,9 @@ function mergeSheet(
 
   return {
     dir,
+    // 同名目录在两边都存在：这不是改名，磁盘上就是这个名字。改名的意图由 `Document`
+    // 在 settle 时按磁盘重判（`normalizeDiskDirs`），纯函数不猜。
+    diskDir: null,
     data: padded,
     extent: extentOf(padded),
     rules,

@@ -174,6 +174,23 @@ export class DocumentSelfCheckError extends Error {
   }
 }
 
+/**
+ * 结构不变量被破坏：**内部状态自相矛盾**，不是诊断，也不是用户的错。
+ *
+ * 典型来源只有一个："改名意图"被某个地方偷偷维护成了与 baseline 不一致的样子
+ * （`sheet.diskDir` 指向一个不存在的目录，或者与目录名相同）。继续保存的后果是把一次改名
+ * 走成"新建 + 原目录进 `.trash`"——数据不丢，但用户看到表被复制了一份。所以直接抛。
+ */
+export class DocumentInvariantError extends Error {
+  readonly problems: readonly string[];
+
+  constructor(problems: readonly string[]) {
+    super(`Document 的结构状态自相矛盾：${problems.join('；')}。没有写任何文件。`);
+    this.name = 'DocumentInvariantError';
+    this.problems = problems;
+  }
+}
+
 /** baseline 的一个条目：字节 + 严格解码，以及"这文件能不能安全 patch"。 */
 interface BaselineFile {
   readonly bytes: Uint8Array;
@@ -244,6 +261,7 @@ function snapshotSheets(
     const metaRaw = metaText === undefined ? null : loadMeta(metaText).raw;
     sheets.set(sheet.dir, {
       dir: sheet.dir,
+      diskDir: null,
       data: sheet.data,
       extent: sheet.extent,
       // 区间是 baseline 解析的产物，不进快照：快照里的规则只有原文
@@ -268,8 +286,32 @@ function extentOf(data: SheetData): SheetSnapshot['extent'] {
   return { rows: data.length, cols };
 }
 
-/** 打开：读字节 → 建快照。四个受管文件都读，但只有脏的那些会被写。 */
-async function readBaseline(storage: Storage, dir: string): Promise<Baseline> {
+/** 根结构坏掉的那种错误：出现它就"这个文档现在不可用"，不是"有冲突"。 */
+function fatalIssueOf(opened: OpenedWorkbook): WorkbookIssue | undefined {
+  return opened.issues.find(
+    (issue) => issue.code === 'workbook/v1-layout' || issue.code === 'workbook/missing-index',
+  );
+}
+
+/**
+ * 读磁盘：**不抛**，把"根结构坏了"作为一个值返回。
+ *
+ * 为什么宽容：一个已经打开的文档遇到 `index.sd` 被外部删掉，正确的反应是**报结构冲突**、
+ * 让上层进 Conflict、让用户选怎么处理，而不是把整个 Document 抛崩。只有真的决定不了的时候
+ * （`v1-layout`：目录被换成了一个 `.sd` 文件，sheet 一个都读不出来）才允许由调用方抛。
+ *
+ * `readable` 说"sheets 这张表可不可信"：`workbook/missing-index` 只是缺根文件，
+ * sheet 目录照常读得出来；`workbook/v1-layout` 是连布局都不对，读出来的空表不能当成
+ * "所有表都被删了"。
+ */
+interface DiskState extends Baseline {
+  readonly fatal: WorkbookIssue | null;
+  /** 整轮打开的诊断（`fatal` 时转给 `DocumentOpenError`） */
+  readonly issues: readonly WorkbookIssue[];
+  readonly readable: boolean;
+}
+
+async function readDiskState(storage: Storage, dir: string): Promise<DiskState> {
   const entries = await storage.listDir(dir);
   const sheetDirs = await listSheetDirs(storage, dir, entries);
 
@@ -293,17 +335,31 @@ async function readBaseline(storage: Storage, dir: string): Promise<Baseline> {
   // 解析与 baseline 必须来自同一份字节：所以让 openWorkbook 从这张内存表读，
   // 而不是再读一遍磁盘（两次读之间文件可能已经变了）。
   const opened = await openWorkbook(withFiles(storage, dir, overrides), dir);
-  const fatal = opened.issues.find(
-    (issue) => issue.code === 'workbook/v1-layout' || issue.code === 'workbook/missing-index',
-  );
-  if (fatal !== undefined) {
-    throw new DocumentOpenError(fatal.code, fatal.message, opened.issues);
-  }
+  const fatal = fatalIssueOf(opened) ?? null;
+  return {
+    files,
+    sheets: snapshotSheets(opened, files),
+    fatal,
+    issues: opened.issues,
+    readable: fatal === null || fatal.code !== 'workbook/v1-layout',
+  };
+}
 
-  return { files, sheets: snapshotSheets(opened, files) };
+/** 打开：读字节 → 建快照。根结构坏了就抛（这时它还不是一个 Document）。 */
+async function readBaseline(storage: Storage, dir: string): Promise<Baseline> {
+  const state = await readDiskState(storage, dir);
+  if (state.fatal !== null) {
+    throw new DocumentOpenError(state.fatal.code, state.fatal.message, state.issues);
+  }
+  return { files: state.files, sheets: state.sheets };
 }
 
 /* ------------------------------------------------------------------ 值比较 */
+
+/** 快照里这张表对应的**磁盘**目录名：改过名、还没落盘时是旧名字，否则就是它自己。 */
+function diskDirOf(sheet: SheetSnapshot): string {
+  return sheet.diskDir ?? sheet.dir;
+}
 
 function keyText(key: { row: number; col: number }): string {
   return `${key.row}:${key.col}`;
@@ -319,12 +375,11 @@ function dirtyOfSheet(current: SheetSnapshot, base: SheetSnapshot | undefined): 
 
 function dirtyUnitsOf(
   current: ReadonlyMap<string, SheetSnapshot>,
-  baselineOf: (sheetDir: string) => SheetSnapshot | undefined,
   baseline: ReadonlyMap<string, SheetSnapshot>,
 ): string[] {
   const units: string[] = [];
   for (const [sheetDir, sheet] of current) {
-    const base = baselineOf(sheetDir);
+    const base = baseline.get(diskDirOf(sheet));
     const dirty = dirtyOfSheet(sheet, base);
 
     for (const row of dirty.rows) {
@@ -342,7 +397,7 @@ function dirtyUnitsOf(
 
   // sheet 结构：存在 / 不存在都由快照与 baseline 的差集推出（不用操作历史）。
   // 改名 = 旧名字"不存在" + 新名字"存在"，于是两个单位，重试时能一起推进。
-  // 注意这里按**名字**判，不按 `origin`：改过的内容仍算在旧目录名下（`baselineOf` 负责这一点）。
+  // 注意这里按**名字**判：内容仍算在 `diskDir` 指向的那个目录名下（`diskDirOf` 负责这一点）。
   const structural = new Set<string>();
   for (const sheetDir of current.keys()) {
     if (!baseline.has(sheetDir)) structural.add(`sheet:${sheetDir}`);
@@ -352,6 +407,45 @@ function dirtyUnitsOf(
   }
   units.push(...[...structural].sort());
   return units;
+}
+
+/* ------------------------------------------------------------------ 结构差分 */
+
+/**
+ * 结构差分：快照 vs 磁盘，三种结论。
+ *
+ * 这是"改名"这件事**唯一**的推导处：没有旁路映射表，没有操作历史。读者只有四个——
+ * dirty 推导（`diskDirOf`）、`planStructure`、写盘时的路径、check 的覆盖层。
+ */
+interface StructureDiff {
+  /** 磁盘上有、快照里没有，且不是某次改名的来源 → 移进 `.trash/` */
+  readonly removed: readonly string[];
+  /** 快照里有、磁盘上没有 → 新建目录 */
+  readonly created: readonly string[];
+  /** 快照名 → 磁盘名（真的改名：还占着旧目录、名字不同） */
+  readonly renamed: ReadonlyMap<string, string>;
+}
+
+function structureDiff(
+  sheets: ReadonlyMap<string, SheetSnapshot>,
+  diskNames: ReadonlySet<string>,
+): StructureDiff {
+  const renamed = new Map<string, string>();
+  for (const sheet of sheets.values()) {
+    const from = sheet.diskDir;
+    // `assertStructure` 已经保证 `from` 一定在 baseline 里、而且与 `dir` 不同；
+    // 这里再按名字比一次，是为了让"差分"这个函数自己站得住、不依赖外面的断言。
+    if (from === null || from === sheet.dir || !diskNames.has(from)) continue;
+    renamed.set(sheet.dir, from);
+  }
+  const movedFrom = new Set(renamed.values());
+  const removed = [...diskNames]
+    .filter((name) => !sheets.has(name) && !movedFrom.has(name))
+    .sort(compareCodeUnits);
+  const created = [...sheets.keys()]
+    .filter((name) => !diskNames.has(name) && !renamed.has(name))
+    .sort(compareCodeUnits);
+  return { removed, created, renamed };
 }
 
 /* ------------------------------------------------------------------ 事务校验 */
@@ -762,36 +856,33 @@ function formulasMentioning(sheets: Iterable<SheetSnapshot>, name: string): numb
 /**
  * 结构事务落到快照上。改名连带 `meta.name`：**不留"目录叫 A、显示叫 B"的双真相**。
  *
- * `origin` 记住"当前目录名 → 磁盘上的目录名"：保存时才知道要改哪个目录、以及要读哪份字节。
+ * 改名的意图写进 `sheet.diskDir`（"我现在还占着磁盘上的这个目录"），这是**唯一**一处写它。
+ * `onDisk` 是磁盘上现在真实存在的目录名：改名到一个磁盘上本来没有的名字（新建的表又改了名），
+ * `diskDir` 就归零——那不是改名，是一次新建。
  */
 function applyStructural(
   op: SheetCreateOp | SheetRenameOp | SheetDeleteOp,
   sheets: ReadonlyMap<string, SheetSnapshot>,
-  origin: ReadonlyMap<string, string>,
-): {
-  sheets: Map<string, SheetSnapshot>;
-  origin: Map<string, string>;
-  warnings: string[];
-} {
+  onDisk: ReadonlySet<string>,
+): { sheets: Map<string, SheetSnapshot>; warnings: string[] } {
   const next = new Map(sheets);
-  const nextOrigin = new Map(origin);
   const warnings: string[] = [];
 
   if (op.op === 'sheet.create') {
     const resolved = resolveSheetCreate(op);
     if ('sheet' in resolved) next.set(op.sheet, resolved.sheet);
-    return { sheets: next, origin: nextOrigin, warnings };
+    return { sheets: next, warnings };
   }
 
   if (op.op === 'sheet.delete') {
     next.delete(op.sheet);
-    nextOrigin.delete(op.sheet);
-    return { sheets: next, origin: nextOrigin, warnings };
+    return { sheets: next, warnings };
   }
 
   const sheet = next.get(op.sheet);
-  if (sheet === undefined) return { sheets: next, origin: nextOrigin, warnings };
-  const diskDir = nextOrigin.get(op.sheet) ?? op.sheet;
+  if (sheet === undefined) return { sheets: next, warnings };
+  const from = diskDirOf(sheet);
+  const diskDir = from !== op.to && onDisk.has(from) ? from : null;
   const hasName = sheet.metaRaw !== null && Object.hasOwn(sheet.metaRaw, 'name');
   const metaRaw =
     sheet.metaRaw === null || !hasName ? sheet.metaRaw : { ...sheet.metaRaw, name: op.to };
@@ -800,19 +891,17 @@ function applyStructural(
   next.set(op.to, {
     ...sheet,
     dir: op.to,
+    diskDir,
     metaRaw,
     meta: metaRaw === null ? sheet.meta : metaView(metaRaw),
   });
-  nextOrigin.delete(op.sheet);
-  if (diskDir === op.to) nextOrigin.delete(op.to);
-  else nextOrigin.set(op.to, diskDir);
 
   // 跨表公式引用不自动改（spec 05 的改名护栏）：只报数量，让上层提示。
   const count = formulasMentioning(next.values(), op.sheet);
   if (count > 0) {
     warnings.push(`有 ${count} 个公式可能引用了旧名「${op.sheet}」；公式不会自动改，请检查。`);
   }
-  return { sheets: next, origin: nextOrigin, warnings };
+  return { sheets: next, warnings };
 }
 
 function sizeProblem(op: CellsSetOp | CellsClearOp): TransactionProblem | null {
@@ -885,6 +974,7 @@ function sheetFromData(dir: string, data: readonly (readonly Cell[])[]): SheetSn
   const normalized = normalizeSheets(data);
   return {
     dir,
+    diskDir: null,
     data: normalized,
     extent: extentOf(normalized),
     rules: [],
@@ -999,16 +1089,37 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
   const baselineFiles = new Map(baseline.files);
   const baselineSheets = new Map(baseline.sheets);
   let sheets = new Map(baseline.sheets);
-  /** 当前目录名 → 磁盘上的目录名。只对改过名、且磁盘上存在的那份有意义（保存时用它读写对路）。 */
-  const originOf = new Map<string, string>();
   let revision = 0;
 
-  const dirtyUnits = (): string[] =>
-    dirtyUnitsOf(
-      sheets,
-      (sheetDir) => baselineSheets.get(originOf.get(sheetDir) ?? sheetDir),
-      baselineSheets,
-    );
+  const dirtyUnits = (): string[] => dirtyUnitsOf(sheets, baselineSheets);
+
+  /**
+   * 结构不变量（运行期断言，不是诊断）。
+   *
+   * `diskDir` 只有一个合法来源（`applyStructural`），也只有一种合法状态：要么 `null`，
+   * 要么指向一个**真的在 baseline 里、且与当前目录名不同**的目录。任何一条不成立都说明
+   * 有人在别处偷偷维护了"改名意图"，此时继续保存就是"表被复制一份"这条 bug 的入口——
+   * 所以直接抛，不静默往错里走。
+   */
+  const assertStructure = (): void => {
+    const problems: string[] = [];
+    for (const sheet of sheets.values()) {
+      if (sheet.diskDir === null) continue;
+      if (sheet.diskDir === sheet.dir) {
+        problems.push(`${sheet.dir}：diskDir 与目录名相同，应该归零`);
+      } else if (!baselineSheets.has(sheet.diskDir)) {
+        problems.push(`${sheet.dir}：diskDir 指向 ${sheet.diskDir}，但 baseline 里没有这个目录`);
+      }
+    }
+    if (problems.length > 0) throw new DocumentInvariantError(problems);
+  };
+
+  /** 把某张表的 `diskDir` 归零（`diskDir` 的唯一"撤销"入口，与 `applyStructural` 成对）。 */
+  const clearDiskDir = (name: string): void => {
+    const sheet = sheets.get(name);
+    if (sheet === undefined || sheet.diskDir === null) return;
+    sheets.set(name, { ...sheet, diskDir: null });
+  };
 
   /**
    * 事务：逐条校验、逐条在草稿上试算，全部通过才落到快照上（原子）。
@@ -1020,7 +1131,6 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
     const warnings: string[] = [];
     const onDisk = new Set(baselineSheets.keys());
     let scratch = new Map(sheets);
-    let scratchOrigin = new Map(originOf);
 
     for (const op of transaction.ops) {
       const found = validateOp(op, scratch, onDisk);
@@ -1028,9 +1138,8 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
       if (found.length > 0) continue;
 
       if (op.op === 'sheet.create' || op.op === 'sheet.rename' || op.op === 'sheet.delete') {
-        const step = applyStructural(op, scratch, scratchOrigin);
+        const step = applyStructural(op, scratch, onDisk);
         scratch = step.sheets;
-        scratchOrigin = step.origin;
         warnings.push(...step.warnings);
         continue;
       }
@@ -1044,20 +1153,20 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
     if (problems.length > 0) return { ok: false, problems };
 
     sheets = scratch;
-    originOf.clear();
-    for (const [dir, diskDir] of scratchOrigin) originOf.set(dir, diskDir);
+    assertStructure();
     revision += 1;
     return { ok: true, revision, warnings };
   };
 
   const revert = (): void => {
     sheets = new Map(baselineSheets);
-    originOf.clear();
+    assertStructure();
     revision += 1;
   };
 
   /** 保存前的结构动作：把"快照里有 / 没有"翻译成一个按固定顺序排好的步骤表。 */
   const buildSavePlan = async (): Promise<SavePlan> => {
+    assertStructure();
     const writes: FileWrite[] = [];
     const steps: SaveStep[] = [];
     const proposed = new Map<string, string | null>();
@@ -1066,7 +1175,7 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
     const { removed, renamedTo } = await planStructure(steps, issues);
 
     for (const sheet of sheets.values()) {
-      const diskDir = renamedTo.get(sheet.dir) ?? sheet.dir;
+      const diskDir = diskDirOf(sheet);
       const baseSheet = baselineSheets.get(diskDir);
       const dirty = dirtyOfSheet(sheet, baseSheet);
 
@@ -1129,20 +1238,10 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
   const planStructure = async (
     steps: SaveStep[],
     issues: CheckIssue[],
-  ): Promise<{ removed: string[]; renamedTo: Map<string, string> }> => {
-    const renamedTo = new Map<string, string>();
-    for (const name of sheets.keys()) {
-      const diskDir = originOf.get(name);
-      if (diskDir === undefined || diskDir === name) continue;
-      if (!baselineSheets.has(diskDir)) continue; // 还没上过盘的新 sheet：只改内存里的名字
-      renamedTo.set(name, diskDir);
-    }
-
-    // 改名不是"删掉 + 新建"：旧目录已经被 `renameDir` 接管，不能再先扔进 `.trash/`。
-    const movedFrom = new Set(renamedTo.values());
-    const removed = [...baselineSheets.keys()]
-      .filter((name) => !sheets.has(name) && !movedFrom.has(name))
-      .sort();
+  ): Promise<{ removed: readonly string[]; renamedTo: ReadonlyMap<string, string> }> => {
+    // 结构差分只有这一处产生，其余地方（dirty 推导、写盘时的路径、check 的覆盖层）都是它的读者。
+    const { removed, created, renamed } = structureDiff(sheets, new Set(baselineSheets.keys()));
+    const renamedTo = renamed;
 
     const taken = new Set<string>();
     if (removed.length > 0) {
@@ -1160,9 +1259,6 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
       }
     }
 
-    const created = [...sheets.keys()]
-      .filter((name) => !baselineSheets.has(name) && !renamedTo.has(name))
-      .sort();
     for (const name of created) {
       if (await occupiedBySheet(storage, joinPath(dir, name))) {
         issues.push(
@@ -1515,11 +1611,33 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
 
   let phase: 'ready' | 'conflict' = 'ready';
 
-  /** 重读磁盘的完整状态：baseline 与快照都要与它按单元比。 */
-  const readDisk = (): Promise<Baseline> => readBaseline(storage, dir);
+  /** 重读磁盘：**不抛**根结构的错，把它当成一个冲突报出来（见 `readDiskState`）。 */
+  const readDisk = (): Promise<DiskState> => readDiskState(storage, dir);
+
+  /**
+   * 根结构坏了（`index.sd` 被外部删掉 / 布局变成 v1）算一个**结构冲突**，不是打开失败。
+   *
+   * 单元是"根目录"（`dir: '.'`）：它不是一个 sheet，但也确实"我方依赖的目录/文件不在了"，
+   * 所以沿用 `save/dir-missing`。此时不逐单元比——盘上那份读不全，再比只会报一堆假的删表。
+   */
+  const rootConflict = (disk: DiskState): ExternalChange | null => {
+    if (disk.fatal === null) return null;
+    return {
+      kind: 'dir',
+      category: 'conflicting',
+      code: 'save/dir-missing',
+      unit: { kind: 'dir', dir: '.' },
+      base: true,
+      ours: true,
+      theirs: false,
+    };
+  };
 
   /** 三份快照比一遍，生成报告（纯检测：不改状态、不写盘）。 */
-  const reportOf = (disk: Baseline): ExternalReport => {
+  const reportOf = (disk: DiskState): ExternalReport => {
+    const root = rootConflict(disk);
+    if (root !== null) return { changes: [root], conflicts: [root], byteChanged: [] };
+
     const changes = diffSnapshots({ base: baselineSheets, ours: sheets, theirs: disk.sheets });
     const byteChanged: string[] = [];
     for (const [file, known] of baselineFiles) {
@@ -1545,7 +1663,7 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
    * 这里只补 `adopt` 覆盖不到的那一层——整张表的进出没有对应的文件写，不吸收就会留下
    * "快照里有、磁盘上没有"的幽灵表，下一次保存把它按新表重建出来（那是真正的复活）。
    */
-  const absorbStructure = (disk: Baseline, report: ExternalReport): string[] => {
+  const absorbStructure = (disk: DiskState, report: ExternalReport): string[] => {
     const taken: string[] = [];
     for (const change of report.changes) {
       if (change.category !== 'untouched' || change.unit.kind !== 'dir') continue;
@@ -1565,6 +1683,7 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
       }
       taken.push(name);
     }
+    assertStructure();
     return taken;
   };
 
@@ -1623,7 +1742,7 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
     const dirtyOf = (sheetDir: string): SheetDirty => {
       const sheet = sheets.get(sheetDir);
       if (sheet === undefined) return empty;
-      return dirtyOfSheet(sheet, baselineSheets.get(originOf.get(sheetDir) ?? sheetDir));
+      return dirtyOfSheet(sheet, baselineSheets.get(diskDirOf(sheet)));
     };
 
     const fail = (file: string, message: string, code?: string): SaveResult => ({
@@ -1657,12 +1776,11 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
               throw new Error(`目标已存在：${action.to}`);
             }
             await storage.rename(joinPath(dir, action.from), joinPath(dir, action.to));
+            // 盘上已经叫新名字了：baseline 的键跟着走，快照里的 diskDir 归零。
+            // 两件事必须在同一处、同时做——只做一半就是"diskDir 指向不存在的目录"。
             rekeyBaselineSheet(action.from, action.to);
-            // 盘上已经叫新名字了：这份 sheet 不再需要"当前名 → 磁盘名"的偏移。
-            originOf.delete(action.to);
-            for (const [name, diskDir] of [...originOf]) {
-              if (diskDir === action.from) originOf.delete(name);
-            }
+            clearDiskDir(action.to);
+            assertStructure();
           }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -1737,13 +1855,23 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
   /** 本地覆盖磁盘：同一条保存路径，只跳过冲突闸门（仍然只覆盖我们脏的区间）。 */
   const resolveKeepMine = (): Promise<SaveResult> => runSave({ force: true });
 
-  /** 丢弃本地，整份重读磁盘 → `Ready(clean)`。 */
+  /**
+   * 丢弃本地，整份重读磁盘 → `Ready(clean)`。
+   *
+   * 根结构坏了也能重载：`workbook/missing-index` 只缺根文件，sheet 目录照读得出；重载之后
+   * 文档是 clean 的，但 `save()` 会被 check 闸门拦住（`workbook/missing-index` 是 error），
+   * 直到用户把 `index.sd` 放回来。**布局都不是 v2 时（`v1-layout`）拒绝**：那时读出来的空表
+   * 不能当成"所有表都被删了"，否则一次重载就清空了整份文档。
+   */
   const resolveReload = async (): Promise<{ revision: number }> => {
     const disk = await readDisk();
+    if (disk.fatal !== null && !disk.readable) {
+      throw new DocumentOpenError(disk.fatal.code, disk.fatal.message, disk.issues);
+    }
     replaceMap(baselineFiles, disk.files);
     replaceMap(baselineSheets, disk.sheets);
     replaceMap(sheets, disk.sheets);
-    originOf.clear();
+    assertStructure();
     revision += 1;
     phase = 'ready';
     return { revision };
@@ -1757,21 +1885,16 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
    */
   const resolveMerge = async (choices: MergeChoices): Promise<MergeResult> => {
     const disk = await readDisk();
-    const result = reconcile({ base: baselineSheets, ours: sheets, theirs: disk.sheets }, choices);
-
-    // 改名意图能留就留：新名字在 merge 结果里、旧目录还在磁盘上 → 保存时走 renameDir 而不是
-    // "新建 + 扔进 .trash"。留不住就不留（不要凭空造一次改名）。
-    const kept = new Map<string, string>();
-    for (const [name, diskDir] of originOf) {
-      if (name === diskDir || !result.merged.has(name) || !disk.sheets.has(diskDir)) continue;
-      kept.set(name, diskDir);
+    // 根结构坏了就不谈合并：盘上那份读不全，任何"三方合一"都是在猜。
+    if (disk.fatal !== null) {
+      throw new DocumentOpenError(disk.fatal.code, disk.fatal.message, disk.issues);
     }
+    const result = reconcile({ base: baselineSheets, ours: sheets, theirs: disk.sheets }, choices);
 
     replaceMap(baselineFiles, disk.files);
     replaceMap(baselineSheets, disk.sheets);
-    replaceMap(sheets, result.merged);
-    originOf.clear();
-    for (const [name, diskDir] of kept) originOf.set(name, diskDir);
+    replaceMap(sheets, normalizeDiskDirs(result.merged, disk.sheets));
+    assertStructure();
     revision += 1;
     phase = 'ready';
     return {
@@ -1878,6 +2001,24 @@ const FILE_OF_KIND: Readonly<Record<'row' | 'style' | 'formula' | 'meta', string
   formula: FORMULA_FILE,
   meta: META_FILE,
 };
+
+/**
+ * 调和之后把 `diskDir` 归一：只有"新名字在结果里、旧目录还在磁盘上"的才留（那是一次真改名），
+ * 其余归零。这是 `diskDir` 的第二处、也是最后一处写点——基线换了（换成磁盘那份），
+ * 所有指向旧基线的意图都必须跟着重判。
+ */
+function normalizeDiskDirs(
+  merged: ReadonlyMap<string, SheetSnapshot>,
+  diskSheets: ReadonlyMap<string, SheetSnapshot>,
+): Map<string, SheetSnapshot> {
+  const out = new Map<string, SheetSnapshot>();
+  for (const [name, sheet] of merged) {
+    const from = sheet.diskDir;
+    const kept = from !== null && from !== name && diskSheets.has(from) ? from : null;
+    out.set(name, kept === from ? sheet : { ...sheet, diskDir: kept });
+  }
+  return out;
+}
 
 /** 一个改动属于哪个文件（目录单元就是目录名本身）。 */
 function conflictFile(change: ExternalChange): string {

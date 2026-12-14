@@ -7,7 +7,12 @@
  */
 
 export { checkWorkbook } from './check-workbook.js';
-export { DocumentOpenError, DocumentSelfCheckError, openDocument } from './document.js';
+export {
+  DocumentInvariantError,
+  DocumentOpenError,
+  DocumentSelfCheckError,
+  openDocument,
+} from './document.js';
 export {
   compareUnits,
   diffSnapshots,

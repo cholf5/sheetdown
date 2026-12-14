@@ -421,3 +421,68 @@ describe('结构动作与文件写的固定顺序、部分失败可重试', () =
     expect(document.dirty).toBe(false);
   });
 });
+
+describe('改名的退化守卫：一次改名必须是"移动"，不能变成"复制 + 进回收站"', () => {
+  // 四个受管文件都在，且 meta.toml 故意不写 `name`：这样改名之后四个文件应当**一个字节都不变**。
+  const FILES: Record<string, string> = {
+    'items/data.tsv': DATA,
+    'items/meta.toml': 'version = 2\norder = 1\n',
+    'items/style.css': 'B2 { bold }\n',
+    'items/formula.tsv': 'B2\t=x*2\n',
+  };
+  const MANAGED = ['data.tsv', 'meta.toml', 'style.css', 'formula.tsv'];
+
+  it('items → rows：四个受管文件字节不动、旧目录没了、.trash/ 根本不存在', async () => {
+    const dir = await makeWorkbook({ 'index.sd': INDEX, ...FILES });
+    const document = await openDocument(storage, dir);
+
+    expect(document.apply({ ops: [{ op: 'sheet.rename', sheet: 'items', to: 'rows' }] }).ok).toBe(
+      true,
+    );
+    // 改名意图**不可变地跟着值走**：`diskDir` 指向旧目录，而不是旁边一张隐射表。
+    expect(document.snapshot().sheets.get('rows')?.diskDir).toBe('items');
+
+    const result = await document.save();
+    expect(result.ok).toBe(true);
+    // 落盘之后意图归零：磁盘上现在真的叫 rows，再留着就是"diskDir 指向不存在的目录"。
+    expect(document.snapshot().sheets.get('rows')?.diskDir).toBeNull();
+    // 只有一步结构动作：rename。退化成 create + trash 时这里就会多出两条。
+    expect(result.applied).toEqual(['rename items -> rows']);
+
+    expect(await diskExists(dir, 'items')).toBe(false);
+    expect(await names(dir)).toEqual(['index.sd', 'rows']);
+    for (const file of MANAGED) {
+      expect(await textOf(dir, `rows/${file}`)).toBe(FILES[`items/${file}`] as string);
+    }
+    // 目录被移进 .trash/ 是这条退化最明显的痕迹：那时 .trash/ 里会有一份"原件"。
+    expect(await trashEntries(dir)).toEqual([]);
+    expect(document.dirty).toBe(false);
+  });
+
+  it('改回原名 A→B→A：内容是原件、不产生 .trash/ 条目', async () => {
+    const dir = await makeWorkbook({ 'index.sd': INDEX, ...FILES });
+    const document = await openDocument(storage, dir);
+
+    expect(document.apply({ ops: [{ op: 'sheet.rename', sheet: 'items', to: 'rows' }] }).ok).toBe(
+      true,
+    );
+    expect((await document.save()).ok).toBe(true);
+    expect(await names(dir)).toEqual(['index.sd', 'rows']);
+
+    expect(document.apply({ ops: [{ op: 'sheet.rename', sheet: 'rows', to: 'items' }] }).ok).toBe(
+      true,
+    );
+    const back = await document.save();
+    expect(back.ok).toBe(true);
+    expect(back.applied).toEqual(['rename rows -> items']);
+
+    expect(await names(dir)).toEqual(['index.sd', 'items']);
+    expect(await diskExists(dir, 'rows')).toBe(false);
+    for (const file of MANAGED) {
+      expect(await textOf(dir, `items/${file}`)).toBe(FILES[`items/${file}`] as string);
+    }
+    expect(await trashEntries(dir)).toEqual([]);
+    expect(document.dirty).toBe(false);
+    expect(await errorCodes(dir)).toEqual([]);
+  });
+});

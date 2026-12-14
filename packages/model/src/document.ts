@@ -163,6 +163,18 @@ export interface Transaction {
 /** 一个 sheet 在内存里的值。`data` 已按全表最大列数补齐（与 `parseTsv` 一致）。 */
 export interface SheetSnapshot {
   readonly dir: string;
+  /**
+   * 这张表现在占着磁盘上的哪个目录；`null` = 就是 `dir` 自己。
+   *
+   * 只在 `sheet.rename` 之后、目录真的改名前有意义（`dir` 变了、磁盘上还叫旧名字）。
+   * 它不是一个可以各处随手维护的旁路状态：**只有一处写**（事务执行器），保存 / 重载 /
+   * 调和各自在“磁盘真的变了”的那一刻把它归零，并且有一道运行期不变量守着。
+   *
+   * 为什么把它放进快照而不是旁边一张隐射表：改了名字这件事必须**不可变地跟着值走**，
+   * 否则“快照里叫 B、磁盘上叫 A”这种对应关系会散落在四个地方，漏一处就把一次改名走成
+   * "新建 + 原目录进 `.trash`"（表看起来被复制了一份，数据不丢但界面错）。
+   */
+  readonly diskDir: string | null;
   readonly data: SheetData;
   readonly extent: SheetExtent;
   /** `style.css` 的规则原文（`decl` 原样）；定位用的 `span` 在保存时从磁盘原文现取 */

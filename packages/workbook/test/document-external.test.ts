@@ -76,6 +76,7 @@ function snapFrom(dir: string, data: string, extra: Partial<SheetSnapshot> = {})
   const parsed = parseTsv(data);
   return {
     dir,
+    diskDir: null,
     data: parsed.data,
     extent: {
       rows: parsed.data.length,
@@ -314,6 +315,29 @@ describe('冲突时 save：拒绝，磁盘零变化', () => {
     expect(result.conflict?.conflicts.map((change) => change.unit)).toEqual([
       { kind: 'row', sheet: 'items', row: 1 },
     ]);
+    expect(document.phase).toBe('conflict');
+    expect(await snapshotOf(dir)).toEqual(before);
+  });
+
+  it('打开之后外部删掉 index.sd：报结构冲突，save 拒绝且磁盘零变化', async () => {
+    const dir = await makeWorkbook({ 'index.sd': INDEX, 'items/data.tsv': DATA });
+    const document = await openDocument(storage, dir);
+    document.apply({
+      ops: [{ op: 'cells.set', sheet: 'items', row: 1, col: 1, rows: [[textCell('orc')]] }],
+    });
+    await rm(fileOf(dir, 'index.sd'), { force: true });
+    const before = await snapshotOf(dir);
+
+    // 不抛 `DocumentOpenError`：这是一个**已经打开**的文档，根结构坏了是冲突，不是打不开。
+    const report = await document.checkExternal();
+    expect(report.conflicts).toHaveLength(1);
+    expect(report.conflicts[0]?.code).toBe('save/dir-missing');
+    expect(report.conflicts[0]?.unit).toEqual({ kind: 'dir', dir: '.' });
+
+    const result = await document.save();
+    expect(result.ok).toBe(false);
+    expect(result.written).toEqual([]);
+    expect(result.conflict?.files).toEqual(['.']);
     expect(document.phase).toBe('conflict');
     expect(await snapshotOf(dir)).toEqual(before);
   });
