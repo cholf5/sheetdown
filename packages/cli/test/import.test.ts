@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
@@ -79,6 +79,41 @@ describe('sd import', () => {
     expect(code).toBe(1);
     expect(err).toContain('非空');
     expect(await readdir(target)).toEqual(['keep.txt']);
+  });
+
+  it('sd init 建的空 workbook 可以直接导入（只有 index.sd 不算非空）', async () => {
+    const source = await makeXlsx((workbook) => {
+      const sheet = workbook.addWorksheet('Heroes');
+      sheet.addRow(['id', 'name']);
+      sheet.addRow([1, '哥布林']);
+    });
+    const target = path.join(root, 'demo');
+
+    expect((await sd(['init', target])).code).toBe(0);
+    expect(await readFile(path.join(target, 'index.sd'), 'utf8')).toBe('version = 2\n');
+
+    const { code, err } = await sd(['import', source, target]);
+    expect(code).toBe(0);
+    expect(err).toBe('');
+    expect(await readdir(target)).toEqual(['Heroes', 'index.sd']);
+    // index.sd 还是 init 写的那份字节（导入不重写它）
+    expect(await readFile(path.join(target, 'index.sd'), 'utf8')).toBe('version = 2\n');
+    expect((await sd(['check', target])).code).toBe(0);
+  });
+
+  it('空 workbook 里多一个文件 → 仍然拒绝，且一个字节没写', async () => {
+    const source = await makeXlsx((workbook) => {
+      workbook.addWorksheet('Heroes').addRow(['x']);
+    });
+    const target = path.join(root, 'demo');
+    await sd(['init', target]);
+    await writeFile(path.join(target, 'notes.txt'), 'x', 'utf8');
+
+    const { code, err } = await sd(['import', source, target]);
+    expect(code).toBe(1);
+    expect(err).toContain('非空');
+    expect((await readdir(target)).sort()).toEqual(['index.sd', 'notes.txt']);
+    expect(await readdir(target)).not.toContain('Heroes');
   });
 
   it('--json：version 1、sheet 行列、written 列表、丢弃数组', async () => {

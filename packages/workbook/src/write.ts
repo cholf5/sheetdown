@@ -1,7 +1,11 @@
 /**
  * 从 xlsx 新建一个 workbook 目录。
  *
- * 只服务"新建"：目标不存在，或存在且为空。已存在且有内容 → 直接拒，不覆盖。
+ * 只服务"新建"：目标不存在，或存在且是**空的 workbook**（只有一个 index.sd）。别的非空情形 → 直接拒，
+ * 不覆盖。`sd init` 建的就是前者，所以 `init` 之后可以直接 `import`。
+ *
+ * 目标里已经有 index.sd 时**原样保留它的字节**（空文件还是空文件、未知键与 v3 都不动），
+ * 只补 sheet 文件；读不出来的 index.sd 说明那不是 workbook，直接拒。
  *
  * 两条写入路径，都保证"不删自己没写过的东西"：
  * - 目标不存在：先写同级临时目录，全部成功再 rename 一次（原子）。
@@ -11,12 +15,19 @@
  * "刚看过是空的，所以现在还是空的"不是可以依赖的假设：那中间有窗口，别的进程可能刚好往里放了东西。
  */
 
-import { saveIndex, saveMeta, serializeFormulaTsv, serializeTsv } from '@sheetdown/codec';
+import {
+  loadIndex,
+  saveIndex,
+  saveMeta,
+  serializeFormulaTsv,
+  serializeTsv,
+} from '@sheetdown/codec';
 import type { WriteWorkbookInput, WriteWorkbookResult } from '@sheetdown/model';
+import { INDEX_FILE } from './sheets.js';
 import { joinPath, type Storage } from './storage.js';
 
 export type WriteWorkbookFailure =
-  'target-not-empty' | 'invalid-sheet-name' | 'duplicate-sheet-name';
+  'target-not-empty' | 'target-invalid-index' | 'invalid-sheet-name' | 'duplicate-sheet-name';
 
 export class WriteWorkbookError extends Error {
   readonly code: WriteWorkbookFailure;
@@ -104,11 +115,14 @@ export async function writeWorkbook(
   const files = buildFiles(input);
   const trimmed = dir.replace(/[\\/]+$/u, '');
 
-  // 2. 目标状态：不存在 / 空 / 非空（非空直接拒）
+  // 2. 目标状态：不存在 / 空的 workbook（只有一个 index.sd）/ 非空（非空直接拒）
   let exists = true;
+  let emptyWorkbook = false;
   try {
     const entries = await storage.listDir(trimmed);
-    if (entries.length > 0) {
+    emptyWorkbook =
+      entries.length === 1 && entries[0]?.name === INDEX_FILE && entries[0]?.kind === 'file';
+    if (entries.length > 0 && !emptyWorkbook) {
       throw new WriteWorkbookError(
         'target-not-empty',
         `目标目录非空：${trimmed}（导入不覆盖任何东西）`,
@@ -119,12 +133,26 @@ export async function writeWorkbook(
     exists = false;
   }
 
+  // 2b. 已有的 index.sd 要先证实是合法 workbook：读不出来就是"这不是空 workbook"，照旧拒。
+  //     反过来，能读出来就原样保留它的字节 —— 空文件不能因为导入就多出一行 version。
+  if (emptyWorkbook) {
+    const source = await storage.readText(joinPath(trimmed, INDEX_FILE));
+    if (loadIndex(source).index === null) {
+      throw new WriteWorkbookError(
+        'target-invalid-index',
+        `目标目录里的 index.sd 读不出来：${trimmed}（那不是合法 workbook，导入不覆盖）`,
+      );
+    }
+  }
+
+  const toWrite = emptyWorkbook ? files.filter((file) => file.path !== INDEX_FILE) : files;
+
   // 3a. 不存在：临时目录 → 全部写完 → rename 一次性提交
   if (!exists) {
     const tmp = temporaryDir(trimmed);
     try {
       await storage.createDir(tmp);
-      for (const file of files) {
+      for (const file of toWrite) {
         await storage.writeText(joinPath(tmp, ...file.path.split('/')), file.content);
       }
       await storage.rename(tmp, trimmed);
@@ -132,13 +160,13 @@ export async function writeWorkbook(
       await storage.removeDir(tmp).catch(() => undefined);
       throw error;
     }
-    return { written: files.map((file) => file.path) };
+    return { written: toWrite.map((file) => file.path) };
   }
 
-  // 3b. 存在且为空：原地逐个写，失败只删自己写的那批文件（不递归删目录）
+  // 3b. 存在且是空 workbook：原地逐个写，失败只删自己写的那批文件（不递归删目录）
   const writtenHere: string[] = [];
   try {
-    for (const file of files) {
+    for (const file of toWrite) {
       const target = joinPath(trimmed, ...file.path.split('/'));
       await storage.writeText(target, file.content);
       writtenHere.push(target);
@@ -150,5 +178,5 @@ export async function writeWorkbook(
     throw error;
   }
 
-  return { written: files.map((file) => file.path) };
+  return { written: toWrite.map((file) => file.path) };
 }

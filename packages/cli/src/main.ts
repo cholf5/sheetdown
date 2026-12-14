@@ -426,9 +426,20 @@ async function runInit(args: readonly string[], io: RunIo): Promise<number> {
     return EXIT_ERRORS;
   }
 
+  // init 比 import 严：只认**空目录**。import 还认"只有 index.sd 的空 workbook"，
+  // 但 `sd init` 对着已经建好的 workbook 再来一次，不该假装成功。
+  const storage = createFileSystemStorage();
+  if (statKind(target) === 'directory') {
+    const entries = await storage.listDir(target);
+    if (entries.length > 0) {
+      io.stderr(`目标目录非空：${target}（init 不覆盖已有内容）\n`);
+      return EXIT_ERRORS;
+    }
+  }
+
   try {
     // 只写 index.sd：不编示例表，不建 sheet 目录（空表会立刻变成"有 0 行数据"的真表）。
-    const { written } = await writeWorkbook(createFileSystemStorage(), target, { sheets: [] });
+    const { written } = await writeWorkbook(storage, target, { sheets: [] });
     io.stdout(formatInitHuman(target, written));
     return EXIT_OK;
   } catch (error) {

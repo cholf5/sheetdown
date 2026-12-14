@@ -144,6 +144,49 @@ describe('writeWorkbook：写出来能被读回', () => {
   });
 });
 
+describe('writeWorkbook：空 workbook（只有 index.sd）视同空目录', () => {
+  it('sd init 的产物可以直接导入：index.sd 一个字节不改，也不进 written', async () => {
+    const base = memoryStorage({ 'demo/index.sd': '' });
+
+    const result = await writeWorkbook(base, 'demo', {
+      sheets: [{ name: 'A', rows: [[cell('x')]] }],
+    });
+
+    expect(result.written).toEqual(['A/data.tsv']);
+    expect(await base.readText('demo/index.sd')).toBe('');
+    expect(await base.readText('demo/A/data.tsv')).toBe('x\n');
+  });
+
+  it('未知键与 v3 都原样保留（导入不是 fmt，也不是降级）', async () => {
+    const original = 'version = 3\nsheet_path = "x"\n';
+    const base = memoryStorage({ 'demo/index.sd': original });
+
+    await writeWorkbook(base, 'demo', { sheets: [{ name: 'A', rows: [[cell('x')]] }] });
+
+    expect(await base.readText('demo/index.sd')).toBe(original);
+  });
+
+  it('index.sd 读不出来 → 拒绝（target-invalid-index），一个字节不写', async () => {
+    const base = memoryStorage({ 'demo/index.sd': 'sheets = []\n' });
+
+    await expect(
+      writeWorkbook(base, 'demo', { sheets: [{ name: 'A', rows: [[cell('x')]] }] }),
+    ).rejects.toMatchObject({ code: 'target-invalid-index' });
+    expect(await base.readText('demo/index.sd')).toBe('sheets = []\n');
+    expect(await base.readText('demo/A/data.tsv')).toBeNull();
+  });
+
+  it('多任何一个文件（含 .gitignore、.trash/）就不算空 workbook', async () => {
+    for (const extra of ['demo/notes.txt', 'demo/.gitignore', 'demo/.trash/x/data.tsv']) {
+      const base = memoryStorage({ 'demo/index.sd': 'version = 2\n', [extra]: 'x' });
+      await expect(
+        writeWorkbook(base, 'demo', { sheets: [{ name: 'A', rows: [[cell('x')]] }] }),
+      ).rejects.toMatchObject({ code: 'target-not-empty' });
+      expect(await base.readText('demo/A/data.tsv')).toBeNull();
+    }
+  });
+});
+
 describe('writeWorkbook：不允许半成品', () => {
   it('目标存在且为空 + 中途失败 → 目录还在，但里面一个文件不剩', async () => {
     const base = memoryStorage();
