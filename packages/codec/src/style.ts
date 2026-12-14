@@ -10,8 +10,9 @@
  * - 不把样式应用到单元格（那是 grid / xlsx 的事）。
  */
 import type { DataIssue, Decl, ParsedStyle, StyleRule } from '@sheetdown/model';
-import { declToString, parseDecl } from './decl.js';
+import { parseDecl } from './decl.js';
 
+const BOM = '\uFEFF';
 const BLOCK_COMMENT_OPEN = '/*';
 const BLOCK_COMMENT_CLOSE = '*/';
 
@@ -95,7 +96,22 @@ function parseDeclList(
 }
 
 export function parseStyleCss(source: string): ParsedStyle {
-  const { text, issues } = stripComments(source);
+  const issues: DataIssue[] = [];
+  let body = source;
+  if (body.startsWith(BOM)) {
+    body = body.slice(1);
+    issues.push({
+      level: 'warn',
+      code: 'file/bom',
+      message: '文件以 UTF-8 BOM 开头；已剥离，写出时不带 BOM。',
+      row: 1,
+      column: 1,
+    });
+  }
+
+  const stripped = stripComments(body);
+  issues.push(...stripped.issues);
+  const text = stripped.text;
   const rules: StyleRule[] = [];
   let i = 0;
 
@@ -140,28 +156,16 @@ export function parseStyleCss(source: string): ParsedStyle {
   return { rules, issues };
 }
 
-/** 把一条 decl 原文规范成规范形态；有非法片段时原样保留，不丢内容。 */
-function normalizeDeclText(raw: string): string {
-  const tokens = raw
-    .split(';')
-    .map((token) => token.trim())
-    .filter((token) => token.length > 0);
-  if (tokens.length === 0) return '';
-
-  const decls: Decl[] = [];
-  for (const token of tokens) {
-    const parsed = parseDecl(token);
-    if (parsed.decl === null) return raw.trim();
-    decls.push(parsed.decl);
-  }
-  return decls.map(declToString).join('; ');
-}
-
+/**
+ * 原样写出 decl：不删尾随 `;`、不改颜色大小写、不重排属性。
+ *
+ * 规范化只发生在"事务产生新 decl 时"（那时走 `declToString`），不在序列化现有规则时：
+ * 打开一个文件、什么都没改就保存，`style.css` 必须一个字节不变。
+ */
 export function serializeStyleCss(rules: readonly StyleRule[]): string {
   let out = '';
   for (const rule of rules) {
-    const body = normalizeDeclText(rule.decl);
-    out += body === '' ? `${rule.selector} {}\n` : `${rule.selector} { ${body} }\n`;
+    out += `${rule.selector} { ${rule.decl} }\n`;
   }
   return out;
 }

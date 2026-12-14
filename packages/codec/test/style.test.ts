@@ -19,9 +19,9 @@ describe('文件结构', () => {
   it('块注释读取时剥离，写出不产生注释', () => {
     const { rules, issues } = parseStyleCss('/* 表头 */\nA1 {\n  bold; /* 加粗 */\n}\n');
     expect(issues).toEqual([]);
-    // 规则里保留 decl 原文（尾随 ; 也算原文），序列化时才规范化
+    // 规则里保留 decl 原文，序列化也原样写：不删尾随 ;
     expect(rules).toEqual([{ selector: 'A1', decl: 'bold;' }]);
-    expect(serializeStyleCss(rules)).toBe('A1 { bold }\n');
+    expect(serializeStyleCss(rules)).toBe('A1 { bold; }\n');
   });
 
   it('空文件、只有空白 → 没有规则', () => {
@@ -30,16 +30,16 @@ describe('文件结构', () => {
     expect(serializeStyleCss([])).toBe('');
   });
 
-  it('尾随 ; 合法，序列化时去掉', () => {
+  it('尾随 ; 合法，且序列化时原样保留', () => {
     const { rules, issues } = parseStyleCss('A { bold; }');
     expect(issues).toEqual([]);
-    expect(serializeStyleCss(rules)).toBe('A { bold }\n');
+    expect(serializeStyleCss(rules)).toBe('A { bold; }\n');
   });
 
-  it('空 decl 的规则写成 {}', () => {
+  it('空 decl 也照模板，写成 A {  }（两个空格）', () => {
     const { rules, issues } = parseStyleCss('A {\n}\n');
     expect(issues).toEqual([]);
-    expect(serializeStyleCss(rules)).toBe('A {}\n');
+    expect(serializeStyleCss(rules)).toBe('A {  }\n');
   });
 });
 
@@ -93,9 +93,9 @@ describe('序列化', () => {
     expect(serializeStyleCss(rules)).toBe('A { bold }\nB:C { width: 100 }\n');
   });
 
-  it('属性顺序原样保留，不排序、不合并', () => {
+  it('属性顺序与字面量都原样保留：不排序、不合并、颜色不转大写', () => {
     const { rules } = parseStyleCss('A { size: 12; bold; color: #ff0000 }');
-    expect(serializeStyleCss(rules)).toBe('A { size: 12; bold; color: #FF0000 }\n');
+    expect(serializeStyleCss(rules)).toBe('A { size: 12; bold; color: #ff0000 }\n');
   });
 
   it('不删除"设置后又取消"的冗余，也不重排选择器', () => {
@@ -110,6 +110,11 @@ describe('序列化', () => {
     const once = serializeStyleCss(parseStyleCss(source).rules);
     const twice = serializeStyleCss(parseStyleCss(once).rules);
     expect(twice).toBe(once);
+  });
+
+  it('什么都没改就保存，字节不变', () => {
+    const source = 'A1 { bold; size: 12 }\nB:C { width: 100 }\n';
+    expect(serializeStyleCss(parseStyleCss(source).rules)).toBe(source);
   });
 
   it('decl 有非法片段时原样保留，不吞内容', () => {
