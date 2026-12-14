@@ -13,6 +13,12 @@ export interface Storage {
   listDir(path: string): Promise<readonly StorageEntry[]>;
   /** 读文本；文件不存在返回 `null`，不抛异常。 */
   readText(path: string): Promise<string | null>;
+  /**
+   * 覆盖写一个文本文件。父目录不存在要自己创建。
+   *
+   * **契约：要么完全成功，要么目标文件不变。** 实现必须用"同目录临时文件 → rename"这类原子替换，
+   * 不能直接截断目标文件再写：写到一半崩了会留下半截的 `data.tsv`，比写失败可怕得多。
+   */
   writeText(path: string, content: string): Promise<void>;
   /** 递归创建目录；已存在不算错 */
   createDir(path: string): Promise<void>;

@@ -1,9 +1,17 @@
 /**
  * 基于 Node `fs` 的存储实现。这是适配器，格式层本身不依赖它。
+ *
+ * `writeText` 是原子写：同目录临时文件 → `rename` 覆盖。rename 在同一文件系统内是原子的，
+ * 所以目标要么是旧内容、要么是完整的新内容，永远不会是半截。
  */
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Storage, StorageEntry } from './storage.js';
+
+function temporaryFileFor(file: string): string {
+  const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  return `${file}.sheetdown-tmp-${suffix}`;
+}
 
 export function createFileSystemStorage(): Storage {
   return {
@@ -26,7 +34,15 @@ export function createFileSystemStorage(): Storage {
 
     async writeText(file: string, content: string): Promise<void> {
       await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(file, content, 'utf8');
+      const temporary = temporaryFileFor(file);
+      try {
+        await writeFile(temporary, content, 'utf8');
+        await rename(temporary, file);
+      } catch (error) {
+        // 失败不留垃圾：目标还没被换掉，临时文件删掉就回到"什么都没发生"。
+        await rm(temporary, { force: true }).catch(() => undefined);
+        throw error;
+      }
     },
 
     async createDir(dir: string): Promise<void> {
