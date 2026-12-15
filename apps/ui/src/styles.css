@@ -353,6 +353,27 @@ body {
   color: #1d4ed8;
 }
 
+.filter-column-disabled,
+.filter-column:disabled {
+  border-style: dashed;
+  color: #9aa1ab;
+  background: #f7f8fa;
+  cursor: not-allowed;
+}
+
+.filter-column-disabled:hover,
+.filter-column:disabled:hover {
+  background: #f7f8fa;
+}
+
+.filter-ignored {
+  color: #8a5a00;
+}
+
+.filter-no-header {
+  min-height: 120px;
+}
+
 .filter-dot {
   position: absolute;
   top: 2px;

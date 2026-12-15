@@ -128,14 +128,15 @@ test('筛选：磁盘零变化、dirty 不变、零事务；Ctrl+S 不写文件'
     timeout: 15_000,
   });
 
-  // B 列只留「史莱姆」：B1 表头、B3 哥布林、B5 哥布林王都被筛掉。
-  assert.equal(await probe(page, 'rowHidden', 0), true);
+  // B 列只留「史莱姆」：B3 哥布林、B5 哥布林王被筛掉；B1 表头永远可见。
+  assert.equal(await probe(page, 'rowHidden', 0), false, '表头行不能被筛掉');
   assert.equal(await probe(page, 'rowHidden', 1), false);
   assert.equal(await probe(page, 'rowHidden', 2), true);
   assert.equal(await probe(page, 'rowHidden', 3), false);
   assert.equal(await probe(page, 'rowHidden', 4), true);
-  assert.match(await summaryText(page), /筛选：1 列 · 显示 2 \/ 共 5 行/u);
+  assert.match(await summaryText(page), /筛选：1 列 · 显示 2 \/ 共 4 行（数据行，不含表头）/u);
   assert.equal(await probe(page, 'cell', 'A2'), '1', '被筛掉的行只是看不见，值还在');
+  assert.equal(await probe(page, 'cell', 'B1'), 'kind', '表头格本身一点没动');
 
   // 一个字节都没写、一笔事务都没有、dirty 不变、撤销栈不进。
   assert.deepEqual(await fixture.gridData(), before.data, '筛选不能改 data.tsv');
@@ -156,10 +157,10 @@ test('筛选：磁盘零变化、dirty 不变、零事务；Ctrl+S 不写文件'
   );
 
   await page.getByTestId('filter-clear').click();
-  await page.waitForFunction(() => window.sheetdownProbe.rowHidden(0) === false, null, {
+  await page.waitForFunction(() => window.sheetdownProbe.rowHidden(2) === false, null, {
     timeout: 15_000,
   });
-  assert.equal(await probe(page, 'rowHidden', 2), false);
+  assert.equal(await probe(page, 'rowHidden', 0), false);
   assert.equal(await page.getByTestId('filter-indicator').count(), 0, '清除后状态条收起');
   assert.deepEqual(await fixture.gridData(), before.data, '清除筛选同样不写盘');
   assert.equal(await fixture.gridStyle(), before.style);
@@ -209,7 +210,7 @@ test('筛选状态下改一格并保存：只写那一行，筛选仍生效', as
   // 保存之后筛选仍然生效。
   assert.equal(await probe(page, 'rowHidden', 2), true);
   assert.equal(await probe(page, 'rowHidden', 4), true);
-  assert.match(await summaryText(page), /显示 2 \/ 共 5 行/u);
+  assert.match(await summaryText(page), /显示 2 \/ 共 4 行/u);
 
   // 撤销回到原值：筛选仍在这张表上，不会被一次重投影清掉。
   await pressShortcut(page, 'z');
@@ -217,7 +218,7 @@ test('筛选状态下改一格并保存：只写那一行，筛选仍生效', as
     timeout: 15_000,
   });
   assert.equal(await probe(page, 'rowHidden', 2), true, '撤销之后筛选还在');
-  assert.match(await summaryText(page), /显示 2 \/ 共 5 行/u);
+  assert.match(await summaryText(page), /显示 2 \/ 共 4 行/u);
   checkErrors(fixture.dir);
 
   assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
@@ -243,21 +244,20 @@ test('先手动隐藏一行，再筛选、再清除：手动隐藏那行仍然�
   await save(page);
   assert.equal((await fixture.gridStyle()).slice(beforeStyle.length).trim(), '5:5 { hidden }');
 
-  // 再筛选：B 列只留史莱姆 → 表头 / 哥布林 / 哥布林王都被筛掉（第 5 行同时被两者藏住）。
+  // 再筛选：B 列只留史莱姆 → 哥布林 / 哥布林王的数据行被筛掉（第 5 行同时被两者藏住），
+  // 表头行永远可见。
   await applyFilter(page);
   await page.waitForFunction(() => window.sheetdownProbe.rowHidden(2) === true, null, {
     timeout: 15_000,
   });
-  assert.equal(await probe(page, 'rowHidden', 0), true);
+  assert.equal(await probe(page, 'rowHidden', 0), false, '表头行不能被筛掉');
   assert.equal(await probe(page, 'rowHidden', 4), true);
 
-  // 清除筛选：只恢复被筛掉的 0 / 2 行；手动隐藏的第 5 行必须原样保持隐藏。
+  // 清除筛选：只恢复被筛掉的 2 行；手动隐藏的第 5 行必须原样保持隐藏。
   await page.getByTestId('filter-clear').click();
   await page.waitForFunction(
     () =>
-      window.sheetdownProbe.rowHidden(0) === false &&
-      window.sheetdownProbe.rowHidden(2) === false &&
-      window.sheetdownProbe.rowHidden(4) === true,
+      window.sheetdownProbe.rowHidden(2) === false && window.sheetdownProbe.rowHidden(4) === true,
     null,
     { timeout: 15_000 },
   );
@@ -312,7 +312,7 @@ test('切换 sheet 再切回：每张表自己的筛选；加行重建后也还�
     timeout: 15_000,
   });
   assert.equal(await page.getByTestId('filter-indicator').count(), 1);
-  assert.match(await summaryText(page), /显示 2 \/ 共 5 行/u);
+  assert.match(await summaryText(page), /显示 2 \/ 共 4 行/u);
 
   // 末尾加行会让形状变化、整份重建：筛选必须跟着重建后的投影重新算，不能被静默清掉。
   const workbookBefore = await probe(page, 'workbookId');
@@ -328,7 +328,7 @@ test('切换 sheet 再切回：每张表自己的筛选；加行重建后也还�
     timeout: 15_000,
   });
   assert.equal(await probe(page, 'rowHidden', 5), true, '新加的空行不符合条件，照样被筛掉');
-  assert.match(await summaryText(page), /显示 2 \/ 共 6 行/u);
+  assert.match(await summaryText(page), /显示 2 \/ 共 5 行/u);
 
   // 撤销加行（又一次重建）：筛选仍在。
   await pressShortcut(page, 'z');
@@ -338,7 +338,7 @@ test('切换 sheet 再切回：每张表自己的筛选；加行重建后也还�
   await page.waitForFunction(() => window.sheetdownProbe.rowHidden(2) === true, null, {
     timeout: 15_000,
   });
-  assert.match(await summaryText(page), /显示 2 \/ 共 5 行/u);
+  assert.match(await summaryText(page), /显示 2 \/ 共 4 行/u);
 
   // 另一张表一个字节没变。
   assert.equal(await fixture.otherData(), otherBefore);
@@ -348,7 +348,7 @@ test('切换 sheet 再切回：每张表自己的筛选；加行重建后也还�
   assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
 });
 
-test('选中行被筛掉：选区落到第一个可见行', async (t) => {
+test('选中行被筛掉：选区落到第一个可见数据行（表头不参与）', async (t) => {
   const fixture = await createFilterFixtureWorkbook();
   t.after(async () => {
     await fixture.cleanup();
@@ -366,14 +366,71 @@ test('选中行被筛掉：选区落到第一个可见行', async (t) => {
     timeout: 15_000,
   });
 
-  // 第一个可见行是第 2 行（0 起算 1：表头行的 B 列是 kind，也被筛掉）。
+  // 表头永远可见，但落点是第一个可见的**数据行**（0 起算 1）。
   await page.waitForFunction(() => window.sheetdownProbe.selection()?.row === 1, null, {
     timeout: 15_000,
   });
   const after = await page.evaluate(() => window.sheetdownProbe.selection());
-  assert.equal(after?.row, 1, '选区落在第一个可见行');
+  assert.equal(after?.row, 1, '选区落在第一个可见数据行');
   assert.equal(after?.col, 0, '列保持不变');
+  assert.equal(await probe(page, 'rowHidden', 0), false, '表头行仍然可见');
   assert.equal(await probe(page, 'rowHidden', 1), false, '落点行确实是可见的');
+
+  assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
+});
+
+test('表头永远可见；多列 AND；插列后筛选列号跟着走、空表头列不能筛', async (t) => {
+  const fixture = await createFilterFixtureWorkbook();
+  t.after(async () => {
+    await fixture.cleanup();
+  });
+  const { app, page, pageErrors } = await launch(t);
+  await openFixture(app, page, fixture.dir);
+
+  // 第一列：kind = 史莱姆；第二列：hp = 70。两列 AND → 只剩第 4 行（0 起算 3）。
+  await applyFilter(page, { column: 1, keep: ['史莱姆'] });
+  await page.waitForFunction(() => window.sheetdownProbe.rowHidden(2) === true, null, {
+    timeout: 15_000,
+  });
+  await applyFilter(page, { column: 2, keep: ['70'] });
+  await page.waitForFunction(
+    () =>
+      window.sheetdownProbe.rowHidden(1) === true &&
+      window.sheetdownProbe.rowHidden(2) === true &&
+      window.sheetdownProbe.rowHidden(4) === true,
+    null,
+    { timeout: 15_000 },
+  );
+  assert.equal(await probe(page, 'rowHidden', 0), false, '表头行永远可见');
+  assert.equal(await probe(page, 'rowHidden', 3), false, '唯一同时命中的数据行');
+  assert.match(await summaryText(page), /筛选：2 列 · 显示 1 \/ 共 4 行（数据行，不含表头）/u);
+  assert.equal(await probe(page, 'cell', 'B1'), 'kind', '表头格没被动过');
+  assert.equal(await probe(page, 'cell', 'C1'), 'hp', '表头格没被动过');
+
+  // 在最左边插一列：原 A/B/C → B/C/D。筛选条件必须跟着列号挪，行可见性不变。
+  assert.equal(await probe(page, 'insertColumns', 0, 1), true);
+  await page.getByTestId('dirty-badge').waitFor({ timeout: 15_000 });
+  await page.waitForFunction(
+    () =>
+      String(window.sheetdownProbe.cell('C1')) === 'kind' &&
+      window.sheetdownProbe.rowHidden(3) === false,
+    null,
+    { timeout: 15_000 },
+  );
+  assert.equal(await probe(page, 'rowHidden', 0), false, '插列、整份重建之后表头仍可见');
+  assert.equal(await probe(page, 'rowHidden', 1), true, '条件仍指向原 kind 列');
+  assert.equal(await probe(page, 'rowHidden', 2), true);
+  assert.equal(await probe(page, 'rowHidden', 4), true);
+  assert.equal(String(await probe(page, 'cell', 'D4')), '70', '值随列右移，条件也跟到了 D 列');
+  assert.match(await summaryText(page), /筛选：2 列 · 显示 1 \/ 共 4 行（数据行，不含表头）/u);
+
+  // 新的 A 列表头为空（header/empty-column）：不能作为筛选依据，面板里置灰。
+  await page.getByTestId('filter-open').click();
+  await page.getByTestId('filter-panel').waitFor({ timeout: 15_000 });
+  assert.equal(await page.getByTestId('filter-column-0').isDisabled(), true, '空表头的列不能筛');
+  assert.equal(await page.getByTestId('filter-column-2').isDisabled(), false, 'kind 列仍可筛');
+  await page.getByTestId('filter-cancel').click();
+  await page.getByTestId('filter-panel').waitFor({ state: 'detached', timeout: 15_000 });
 
   assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
 });

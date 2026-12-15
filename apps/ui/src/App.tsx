@@ -78,7 +78,7 @@ import {
   type ColumnFilter,
   filterHiddenRows,
   filterSummary,
-  firstVisibleRow,
+  firstVisibleDataRow,
   normalizeFilters,
   remapColumnFilters,
   withFilterHidden,
@@ -2019,35 +2019,50 @@ export function App(): JSX.Element {
   const activeFilters =
     activeSheet === null ? NO_FILTERS : (sheetFilters[activeSheet] ?? NO_FILTERS);
   /**
+   * 真正生效的条件：表头为空 / 不存在的列不能作为筛选依据（与 `header/empty-column` 同口径），
+   * 这类条件被剔掉并在状态条里报出"被忽略的列数"，不静默按空值匹配。
+   */
+  const effectiveFilters = useMemo(
+    () => (grid === null ? NO_FILTERS : normalizeFilters(grid, activeFilters)),
+    [grid, activeFilters],
+  );
+  /**
    * 筛选只改**视图**：单独算一份"被筛掉的行"，叠到网格上交给适配器。
    *
    * `Grid.hiddenRows`（`style.css` 的手动隐藏）与它互不覆盖——适配器只在出可见性时取并集，
    * 所以清除筛选（这里回到全 false）只放回被筛掉的行，手动隐藏的行仍是隐藏的。
+   * 表头行（第 0 行）恒为 false：它不参与匹配。
    */
   const filterHidden = useMemo(
-    () => (grid === null ? null : filterHiddenRows(grid, activeFilters)),
-    [grid, activeFilters],
+    () => (grid === null ? null : filterHiddenRows(grid, effectiveFilters)),
+    [grid, effectiveFilters],
   );
   const projectGrid = useMemo(
     () => (grid === null || filterHidden === null ? grid : withFilterHidden(grid, filterHidden)),
     [grid, filterHidden],
   );
-  /** 状态条上的「筛选：N 列 · 显示 M / 共 K 行」；没有筛选时为 `null`（不画那一行）。 */
+  /**
+   * 状态条上的「筛选：N 列 · 显示 M / 共 K 行（数据行，不含表头）」；
+   * 没有筛选条件时为 `null`（不画那一行）。`ignored` 是被表头口径丢掉的条件数。
+   */
   const filterBar = useMemo(() => {
     if (grid === null || filterHidden === null || activeFilters.length === 0) return null;
-    return filterSummary(grid, activeFilters, filterHidden);
-  }, [grid, activeFilters, filterHidden]);
+    return {
+      ...filterSummary(grid, effectiveFilters, filterHidden),
+      ignored: activeFilters.length - effectiveFilters.length,
+    };
+  }, [grid, activeFilters, effectiveFilters, filterHidden]);
 
   useEffect(() => {
     const adapter = adapterRef.current;
     if (adapter === null || projectGrid === null) return;
     adapter.project(projectGrid);
-    // 当前选中行被筛选藏起来时，选区落到第一个可见行，不能悬空。
-    // 只处理**筛选**藏起来的行：手动隐藏（style.css）的既有行为保持不变。
+    // 当前选中行被筛选藏起来时，选区落到第一个可见的**数据行**，不能悬空
+    // （表头永远可见，但不拿它当落点）。只处理筛选藏起来的行：手动隐藏的既有行为不变。
     const current = adapter.selection();
     if (current === null) return;
     if (projectGrid.filterHiddenRows[current.row] !== true) return;
-    const first = firstVisibleRow(projectGrid);
+    const first = firstVisibleDataRow(projectGrid);
     if (first === null) return;
     adapter.selectCell(first, Math.min(current.col, Math.max(projectGrid.columnCount - 1, 0)));
   }, [projectGrid]);
@@ -2565,6 +2580,11 @@ export function App(): JSX.Element {
                 total: filterBar.total,
               })}
             </span>
+            {filterBar.ignored > 0 && (
+              <span className="filter-ignored" data-testid="filter-ignored">
+                {t('filter.ignored', { count: filterBar.ignored })}
+              </span>
+            )}
             <button
               type="button"
               className="filter-clear"
@@ -3179,7 +3199,7 @@ export function App(): JSX.Element {
       {filterOpen && grid !== null && (
         <FilterDialog
           grid={grid}
-          applied={activeFilters}
+          applied={effectiveFilters}
           onApply={applyFilters}
           onClear={clearFilters}
           onClose={closeFilter}

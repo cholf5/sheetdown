@@ -498,16 +498,20 @@ export const en = {
   'filter.button': 'Filter',
   'filter.openTitle': 'Filter rows by column values (Ctrl/Cmd+Shift+L)',
   'filter.hint':
-    'Checked values stay visible; every other row is hidden until the filter is cleared.',
+    'Checked values stay visible; other rows are hidden until the filter is cleared. The header row is never filtered out.',
   'filter.columnsAria': 'Filter columns',
   'filter.columnTitle': 'Values in column {letter}',
+  'filter.columnNoHeader':
+    'Column {letter} has an empty header and cannot be used as a filter (header/empty-column)',
   'filter.searchAria': 'Search values',
   'filter.searchPlaceholder': 'Search values',
   'filter.selectAll': 'Select all',
   'filter.invert': 'Invert',
   'filter.noValues': 'This column has no values.',
   'filter.blank': '(blank)',
-  'filter.summary': 'Filter: {columns} column(s) · showing {visible} of {total} rows',
+  'filter.summary':
+    'Filter: {columns} column(s) · showing {visible} of {total} rows (data rows, header excluded)',
+  'filter.ignored': '; {count} column(s) ignored (empty header)',
   'filter.clear': 'Clear filter',
   'filter.cleared': 'Filter cleared',
   'filter.applied': 'Filtering {columns} column(s) (view only; nothing is written)',
