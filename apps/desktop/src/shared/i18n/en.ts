@@ -45,6 +45,9 @@ export const en = {
   'cmd.showColumns': 'Unhide Columns',
   'cmd.appendRows': 'Append Rows',
   'cmd.appendColumns': 'Append Columns',
+  'cmd.insertRowsAbove': 'Insert Rows Above',
+  'cmd.insertRowsBelow': 'Insert Rows Below',
+  'cmd.deleteRows': 'Delete Rows',
 
   // ------------------------------------------------------------------ menu
   'menu.file': 'File',
@@ -297,6 +300,7 @@ export const en = {
   'formula.inputSyntax':
     'This formula cannot be evaluated (syntax is invalid), so it was not written.',
   'adapter.resizeCanceled': 'This drag was canceled; width was not changed.',
+  'adapter.rowCommandRejected': 'Could not interpret this row insert/delete command.',
 
   // ------------------------------------------------------------------ App chrome
   'discard.none': 'Imported {sheets} sheet(s), nothing discarded.',
@@ -356,6 +360,10 @@ export const en = {
   'visibility.revealFailed': 'Could not select this range, so unhiding failed.',
   'append.rowsInvalid': 'The number of rows must be an integer ≥ 1.',
   'append.columnsInvalid': 'The number of columns must be an integer ≥ 1.',
+  'rows.inserted': 'Inserted {count} row(s)',
+  'rows.deleted': 'Deleted {count} row(s)',
+  'rows.invalidSelection': 'Select a cell or full rows first.',
+  'rows.invalidCount': 'The number of rows must be an integer ≥ 1.',
   'append.rowsDone':
     'Appended {count} row(s) at the end (empty rows are saved too: each is a line in data.tsv)',
   'append.columnsDone':

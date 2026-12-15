@@ -531,3 +531,83 @@ export async function createConflictFixtureWorkbook() {
     },
   };
 }
+
+/**
+ * 行插入 / 删除 e2e 的夹具：一张 4 行 × 4 列（最后一行才有 D 列值）的 `items` 表，
+ * 带 style.css（列宽 / 行高 / 单元格 / 矩形 / 隐藏）与 formula.tsv（自引用、随行移动、跨行引用）。
+ *
+ * D4 的公式 `=A2*10` 特意引用第 2 行：删除第 2 行时必须拒绝整条命令，
+ * 而删除中间的第三行（第 3 行）不碰它，可以正常上移。
+ */
+const ROW_EDIT_CSS = `${[
+  'A:A { width: 120 }',
+  '2:4 { height: 30 }',
+  'B2 { bold }',
+  'B4 { italic }',
+  'A1:D4 { bg: #FFFFFF }',
+].join('\n')}\n`;
+
+const ROW_EDIT_FORMULA = `${['C2\t=A2*10', 'C3\t=A3*10', 'C4\t=A4*10', 'D4\t=A2*10'].join('\n')}\n`;
+
+export async function createRowEditFixtureWorkbook(options = {}) {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-row-edit-e2e-'));
+  const dir = path.join(root, 'row-book');
+  const rangeFormula = options.rangeFormula === true;
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'items',
+        rows: [
+          row('id', 'name', 'val'),
+          rangeFormula
+            ? [numberCell('1'), textCell('史莱姆'), numberCell('10'), numberCell('3')]
+            : row(1, '史莱姆', 10),
+          row(2, '哥布林', 20),
+          [numberCell('3'), textCell('哥布林王'), numberCell('30'), numberCell('10')],
+        ],
+        formulas: [
+          { coordinate: { row: 2, col: 3 }, source: '=A2*10' },
+          ...(rangeFormula ? [{ coordinate: { row: 2, col: 4 }, source: '=COUNTA(A1:A3)' }] : []),
+          { coordinate: { row: 3, col: 3 }, source: '=A3*10' },
+          { coordinate: { row: 4, col: 3 }, source: '=A4*10' },
+          { coordinate: { row: 4, col: 4 }, source: '=A2*10' },
+        ],
+      },
+    ],
+  });
+  const sheetDir = path.join(dir, 'items');
+  await writeFile(path.join(sheetDir, 'style.css'), ROW_EDIT_CSS, 'utf8');
+  await writeFile(
+    path.join(sheetDir, 'formula.tsv'),
+    rangeFormula
+      ? ['C2\t=A2*10', 'D2\t=COUNTA(A1:A3)', 'C3\t=A3*10', 'C4\t=A4*10', 'D4\t=A2*10'].join('\n') +
+          '\n'
+      : ROW_EDIT_FORMULA,
+    'utf8',
+  );
+
+  const file = (name) => path.join(sheetDir, name);
+  return {
+    dir,
+    async dataText() {
+      return readFile(file('data.tsv'), 'utf8');
+    },
+    async styleText() {
+      return readFile(file('style.css'), 'utf8');
+    },
+    async formulaText() {
+      return readFile(file('formula.tsv'), 'utf8');
+    },
+    async bytes() {
+      return {
+        data: await readFile(file('data.tsv')),
+        style: await readFile(file('style.css')),
+        formula: await readFile(file('formula.tsv')),
+      };
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}

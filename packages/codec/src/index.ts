@@ -17,9 +17,29 @@ export {
   parseFormulaTsv,
   serializeFormulaTsv,
 } from './formula.js';
+export {
+  type FormulaReference,
+  type FormulaReferenceScan,
+  type FormulaRewriteResult,
+  type FormulaRowEdit,
+  type FormulaRowSpan,
+  type FormulaScanProblem,
+  rewriteFormulaForRowEdit,
+  scanFormulaReferences,
+} from './formula-refs.js';
 export { canonicalizeIndex, loadIndex, saveIndex } from './index-sd.js';
 export { loadMeta, saveMeta, saveMetaTable } from './meta.js';
 export { parseTsv } from './parse.js';
+export {
+  type RowEdit,
+  type RowInterval,
+  remapRowInterval,
+  remapRowIntervalOnDelete,
+  remapRowIntervalOnInsert,
+  remapSelectorForRowEdit,
+  type SelectorRemapResult,
+  serializeSelector,
+} from './row-remap.js';
 export { colIndex, colName, parseSelector, selectorKind } from './selector.js';
 export { serializeRow, serializeTsv } from './serialize.js';
 export { parseStyleCss, serializeStyleCss } from './style.js';

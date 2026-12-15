@@ -41,6 +41,9 @@ describe('命令注册表', () => {
       COMMAND_ID.showColumns,
       COMMAND_ID.appendRows,
       COMMAND_ID.appendColumns,
+      COMMAND_ID.insertRowsAbove,
+      COMMAND_ID.insertRowsBelow,
+      COMMAND_ID.deleteRows,
     ]);
     expect(new Set(COMMANDS.map((command) => command.id)).size).toBe(COMMANDS.length);
     expect(commandById(COMMAND_ID.newWorkbook).shortcut).toBe('CmdOrCtrl+N');

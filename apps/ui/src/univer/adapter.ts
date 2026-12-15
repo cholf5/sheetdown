@@ -20,9 +20,11 @@ import {
   BooleanNumber,
   CommandType,
   CustomCommandExecutionError,
+  Direction,
   HorizontalAlign,
   ICommandService,
   type IStyleData,
+  IUndoRedoService,
   RANGE_TYPE,
   VerticalAlign,
   WrapStrategy,
@@ -70,6 +72,10 @@ const SET_RANGE_VALUES_MUTATION = 'sheet.mutation.set-range-values';
 const SET_RANGE_VALUES_COMMAND = 'sheet.command.set-range-values';
 /** `Delete` / 清空走的命令：它没有 `value`，意图只能从 ranges 来。 */
 const CLEAR_SELECTION_CONTENT_COMMAND = 'sheet.command.clear-selection-content';
+/** 引擎的插行 / 删行落点命令（所有入口最终都汇到这两条）。在 beforeCommandExecuted 里接管。 */
+const INSERT_ROW_BY_RANGE_COMMAND = 'sheet.command.insert-row-by-range';
+const REMOVE_ROW_BY_RANGE_COMMAND = 'sheet.command.remove-row-by-range';
+const UNDO_COMMAND = 'univer.command.undo';
 /**
  * 宽高 / 隐藏用引擎自己的 mutation，**不能用** `set-row-data` / `set-col-data`。
  *
@@ -125,6 +131,19 @@ export type EditHandler = (transaction: Transaction) => boolean | Promise<boolea
 /** 松手那次拖拽：折成事务的活在上层（`grid-resize.ts` 是纯函数）。 */
 export type ResizeHandler = (request: ResizeRequest) => void;
 
+/** 一次引擎插行 / 删行命令（已换算成 0 起算的 at 与 count）。 */
+export interface RowCommandRequest {
+  readonly sheet: string;
+  readonly kind: 'insert' | 'delete';
+  readonly at: number;
+  readonly count: number;
+  /** 撤销插入时的反向删除：不是一次新的用户编辑，不进撤销栈 */
+  readonly undo?: boolean;
+}
+
+/** 行命令交给上层折成 `rows.insert` / `rows.delete` 事务；返回 false = 主进程拒绝了。 */
+export type RowCommandHandler = (request: RowCommandRequest) => boolean | Promise<boolean>;
+
 /**
  * 重算收尾的报告。
  *
@@ -161,6 +180,10 @@ export interface SheetdownProbe {
   freeze(): { rows: number; columns: number };
   /** 把光标放到某个格子上（等价于点它一下）；**不写任何值** */
   select(a1: string): boolean;
+  /** 走引擎插行命令（beforeCommandExecuted 接管成 rows.insert 事务）；0 起算 */
+  insertRows(at: number, count: number): boolean;
+  /** 走引擎删行命令（beforeCommandExecuted 接管成 rows.delete 事务）；0 起算 */
+  deleteRows(at: number, count: number): boolean;
   /**
    * 选中整列 / 整行（0 起算），选中行 / 列类型的选区，不是矩形。
    *
@@ -238,6 +261,13 @@ export interface GridAdapter {
    */
   selectCell(row: number, col: number): void;
   onResize(handler: ResizeHandler): void;
+  /** 引擎插行 / 删行的接管回调（一次动作 = 一笔 Document 事务）。重复注册替换旧的 */
+  onRowCommand(handler: RowCommandHandler): void;
+  /** 经引擎命令入口请求插行 / 删行（0 起算；由 beforeCommandExecuted 统一接管） */
+  requestInsertRows(at: number, count: number): boolean;
+  requestDeleteRows(at: number, count: number): boolean;
+  /** 形状重建之后才落的选区（与 selectCell 一样记待生效，但不抢在旧形状上落） */
+  selectCellAfterRebuild(row: number, col: number): void;
   /**
    * 下一笔宽度 / 高度变化**丢掉**（Esc）。只标一个旗，由下一次 pointerdown 清掉，
    * 所以“按了 Esc 但没在拖”不会误伤下一笔。
@@ -558,6 +588,10 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   let pendingSelection: { row: number; col: number } | null = null;
   let handler: EditHandler | null = null;
   let resizeHandler: ResizeHandler | null = null;
+  let rowHandler: RowCommandHandler | null = null;
+  /** 插行的撤销栈：反向删除 [at, at+count) 能精确回到插入前（并让 dirty 归零） */
+  const rowUndoStack: { readonly sheet: string; readonly at: number; readonly count: number }[] =
+    [];
   /** Esc 过：下一笔宽度 / 高度变化丢掉；每个 pointerdown 清一次 */
   let cancelledResize = false;
   let notice: ((message: string) => void) | null = null;
@@ -667,6 +701,8 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       range.activate();
       return true;
     },
+    insertRows: (at, count) => requestRowEngineCommand('insert', at, count),
+    deleteRows: (at, count) => requestRowEngineCommand('delete', at, count),
     selectColumns: (from, count) => selectLines('columns', from, count),
     selectRows: (from, count) => selectLines('rows', from, count),
     workbookId: () => univerAPI.getActiveWorkbook()?.getId() ?? null,
@@ -820,6 +856,33 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         markEngineCalculated(command.params);
         return;
       }
+      // 引擎的插行 / 删行：取消引擎自己的 mutation（避免它改模型再回流成 cells.set 双写），
+      // 改由 Document 做唯一的事务重映射；非法事务由上层拒单，引擎模型与磁盘都不动。
+      if (
+        command.id === INSERT_ROW_BY_RANGE_COMMAND ||
+        command.id === REMOVE_ROW_BY_RANGE_COMMAND
+      ) {
+        const request = rowRequestOf(command);
+        if (request !== null) {
+          dispatchRowCommand(request);
+        } else {
+          notice?.(t('adapter.rowCommandRejected'));
+        }
+        throw new CustomCommandExecutionError('row command handled by sheetdown');
+      }
+      if (command.id === UNDO_COMMAND) {
+        // 插行之后的新工作簿引擎撤销栈是空的：Ctrl+Z 走我们自己的反向删除事务。
+        const top = rowUndoStack[rowUndoStack.length - 1];
+        if (top !== undefined && currentUndoCount() === 0) {
+          rowUndoStack.pop();
+          dispatchRowCommand(
+            { sheet: top.sheet, kind: 'delete', at: top.at, count: top.count, undo: true },
+            top,
+          );
+          throw new CustomCommandExecutionError('undo handled by sheetdown');
+        }
+        return;
+      }
       if (muted) return;
       if (command.id === CLEAR_SELECTION_CONTENT_COMMAND) {
         markUserClear(command.params);
@@ -908,6 +971,104 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         intentRange(range as Record<string, unknown>);
       }
     }
+  }
+
+  /** 当前工作簿的引擎撤销栈深度（重建后的新工作簿是 0）。 */
+  function currentUndoCount(): number {
+    const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (fWorksheet === undefined) return 0;
+    try {
+      const worksheet = fWorksheet.getSheet();
+      const undo = fWorksheet.getInject().get(IUndoRedoService);
+      if (undo === undefined) return 0;
+      return undo.getUndoRedoStatus(worksheet.getUnitId()).undos;
+    } catch {
+      return 0;
+    }
+  }
+
+  /** 引擎插行 / 删行命令参数 → 本表的 0 起算区间（两种命令都用 range.startRow..endRow）。 */
+  function rowRequestOf(command: {
+    readonly id: string;
+    readonly params?: unknown;
+  }): RowCommandRequest | null {
+    const sheetDir = shown?.sheet ?? null;
+    if (sheetDir === null) return null;
+    const params = (command.params ?? {}) as {
+      readonly range?: { readonly startRow?: unknown; readonly endRow?: unknown };
+    };
+    const startRow = Number(params.range?.startRow);
+    const endRow = Number(params.range?.endRow);
+    if (
+      !Number.isInteger(startRow) ||
+      !Number.isInteger(endRow) ||
+      startRow < 0 ||
+      endRow < startRow
+    ) {
+      return null;
+    }
+    const kind = command.id === INSERT_ROW_BY_RANGE_COMMAND ? 'insert' : 'delete';
+    return { sheet: sheetDir, kind, at: startRow, count: endRow - startRow + 1 };
+  }
+
+  /** 把行命令交给上层的事务回调；成功后维护插行撤销栈。 */
+  function dispatchRowCommand(
+    request: RowCommandRequest,
+    undoEntry?: { readonly sheet: string; readonly at: number; readonly count: number },
+  ): void {
+    const dispatch = rowHandler;
+    if (dispatch === null) {
+      notice?.(t('adapter.rowCommandRejected'));
+      if (undoEntry !== undefined) rowUndoStack.push(undoEntry);
+      return;
+    }
+    void Promise.resolve(dispatch(request)).then(
+      (accepted) => {
+        if (request.undo === true) {
+          if (!accepted && undoEntry !== undefined) rowUndoStack.push(undoEntry);
+          return;
+        }
+        if (!accepted) return;
+        if (request.kind === 'insert') {
+          rowUndoStack.push({ sheet: request.sheet, at: request.at, count: request.count });
+        } else {
+          // 删除本身不在撤销栈里；它会让更早的插入撤销失去顺序，清掉。
+          rowUndoStack.length = 0;
+        }
+      },
+      () => {
+        if (request.undo === true && undoEntry !== undefined) rowUndoStack.push(undoEntry);
+      },
+    );
+  }
+
+  /** 菜单 / 探针发起一次行命令：走引擎命令入口，让 beforeCommandExecuted 统一接管。 */
+  function requestRowEngineCommand(kind: 'insert' | 'delete', at: number, count: number): boolean {
+    if (shown === null) return false;
+    if (!Number.isInteger(at) || !Number.isInteger(count) || at < 0 || count < 1) return false;
+    const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (fWorksheet === undefined) return false;
+    const worksheet = fWorksheet.getSheet();
+    const commands = fWorksheet.getInject().get(ICommandService);
+    const range = {
+      startRow: at,
+      endRow: at + count - 1,
+      startColumn: 0,
+      endColumn: Math.max(0, worksheet.getColumnCount() - 1),
+    };
+    const params = {
+      unitId: worksheet.getUnitId(),
+      subUnitId: worksheet.getSheetId(),
+      range,
+      ...(kind === 'insert' ? { direction: Direction.UP, cellValue: {} } : {}),
+    };
+    // 监听器会抛 CustomCommandExecutionError 取消引擎 mutation，所以 syncExecuteCommand 返回 false；
+    // 命令已经交给上层事务了，这里返回 true 表示"已请求"。
+    commands.syncExecuteCommand(
+      kind === 'insert' ? INSERT_ROW_BY_RANGE_COMMAND : REMOVE_ROW_BY_RANGE_COMMAND,
+      params,
+    );
+    return true;
   }
 
   function invalidFormulaIn(params: unknown): FormulaInputProblem | null {
@@ -1577,6 +1738,18 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       pendingSelection = { row, col };
       applyPendingSelection();
     },
+    selectCellAfterRebuild(row: number, col: number): void {
+      pendingSelection = { row, col };
+    },
+    onRowCommand(next: RowCommandHandler): void {
+      rowHandler = next;
+    },
+    requestInsertRows(at: number, count: number): boolean {
+      return requestRowEngineCommand('insert', at, count);
+    },
+    requestDeleteRows(at: number, count: number): boolean {
+      return requestRowEngineCommand('delete', at, count);
+    },
     selectColumns(from: number, count: number): boolean {
       return selectLines('columns', from, count);
     },
@@ -1618,6 +1791,8 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       univerAPI.getActiveWorkbook()?.dispose();
       shown = null;
       shownKey = '';
+      rowHandler = null;
+      rowUndoStack.length = 0;
     },
   };
 

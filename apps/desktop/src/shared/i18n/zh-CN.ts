@@ -44,6 +44,9 @@ export const zhCN = {
   'cmd.showColumns': '取消隐藏列',
   'cmd.appendRows': '在末尾加行',
   'cmd.appendColumns': '在末尾加列',
+  'cmd.insertRowsAbove': '在上方插入行',
+  'cmd.insertRowsBelow': '在下方插入行',
+  'cmd.deleteRows': '删除行',
 
   // ------------------------------------------------------------------ menu
   'menu.file': '文件',
@@ -270,6 +273,7 @@ export const zhCN = {
   'formula.inputEmpty': '`=` 后面没有内容，这个公式没有写入。',
   'formula.inputSyntax': '这个公式算不了（语法不成立），没有写入。',
   'adapter.resizeCanceled': '这次拖拽已取消，宽度没有变化。',
+  'adapter.rowCommandRejected': '无法识别这条行插入 / 删除命令。',
 
   // ------------------------------------------------------------------ App chrome
   'discard.none': '已导入 {sheets} 张表，没有丢弃任何东西。',
@@ -324,6 +328,10 @@ export const zhCN = {
   'visibility.revealFailed': '选不中这个范围，没能取消隐藏。',
   'append.rowsInvalid': '加几行要写一个 ≥ 1 的整数。',
   'append.columnsInvalid': '加几列要写一个 ≥ 1 的整数。',
+  'rows.inserted': '已插入 {count} 行',
+  'rows.deleted': '已删除 {count} 行',
+  'rows.invalidSelection': '请先选中单元格或整行。',
+  'rows.invalidCount': '行数必须是 ≥ 1 的整数。',
   'append.rowsDone': '已在末尾加 {count} 行（空行本身也会存盘：它就是 data.tsv 里的一行）',
   'append.columnsDone':
     '已在末尾加 {count} 列（空列写不进 data.tsv：往新增的那几列里填内容，那几列才会随内容一起保存）',

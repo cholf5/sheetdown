@@ -30,6 +30,8 @@ export type DocumentOp =
   | CellsSetOp
   | CellsClearOp
   | RowsAppendOp
+  | RowsInsertOp
+  | RowsDeleteOp
   | StyleSetOp
   | StyleClearOp
   | MetaSetOp
@@ -61,14 +63,45 @@ export interface CellsClearOp {
 /**
  * 在末尾追加 `count` 个**空行**（记录新数据的第一格落点）。
  *
- * 只做末尾扩展，不做中间插入、不删行：那要连带搬动样式选择器与公式坐标。
- * 空行是**能被文件表达**的（spec 02 §3：一条物理行 = 一行数据，`a\n\n\n` 是 3 行），
- * 所以这是一笔真正的数据改动、会进 dirty、会落盘——空列则相反，见 `SheetSnapshot.extent` 的注释。
+ * 不搬动任何已有坐标，所以不触发重映射；中间 / 任意位置的插入与删除见 `RowsInsertOp` /
+ * `RowsDeleteOp`。空行是**能被文件表达**的（spec 02 §3：一条物理行 = 一行数据，
+ * `a\n\n\n` 是 3 行），所以这是一笔真正的数据改动、会进 dirty、会落盘——空列则相反。
  */
 export interface RowsAppendOp {
   readonly op: 'rows.append';
   readonly sheet: string;
   /** 追加的空行数，≥ 1 */
+  readonly count: number;
+}
+
+/**
+ * 在任意位置插入 `count` 个空行（`at` 从 0 起算，新行落在 `[at, at + count)`）。
+ *
+ * 会同时重映射：样式选择器的行维度、所有公式的 A1 引用与公式坐标、`meta.freeze_rows`。
+ * 新行是空行，宽度等于当前全表最大列数。
+ */
+export interface RowsInsertOp {
+  readonly op: 'rows.insert';
+  readonly sheet: string;
+  /** 插入点（0 起算）：新行插在旧的第 `at` 行之前；`at === extent.rows` 等价于末尾追加 */
+  readonly at: number;
+  /** 插入行数，≥ 1 */
+  readonly count: number;
+}
+
+/**
+ * 删除 `[at, at + count)` 这些行，后面的行上移。
+ *
+ * 若任一仍存在的公式引用了被删的行，整笔事务拒绝（不写一个字节、不留 `#REF!`）。
+ * 样式选择器按行区间收缩 / 丢弃，完全落在被删行里的公式条目随之删除，
+ * `meta.freeze_rows` 减去与被删行的重叠并夹到合法范围。
+ */
+export interface RowsDeleteOp {
+  readonly op: 'rows.delete';
+  readonly sheet: string;
+  /** 删除起点（0 起算） */
+  readonly at: number;
+  /** 删除行数，≥ 1 */
   readonly count: number;
 }
 

@@ -47,6 +47,12 @@ import { appendCount, appendedColumns, appendRowsTransaction } from './grid-exte
 import { a1Of, recalculatedDirtyCells } from './grid-formula';
 import { type Grid, sheetTitle, toGrid } from './grid-projection';
 import { type ResizeRequest, resizeTransactionForCommand } from './grid-resize';
+import {
+  rowCountArgument,
+  rowTargetFromSelection,
+  rowTransaction,
+  selectionAfterRowEdit,
+} from './grid-rows';
 import { type SelectionKind, type StyleCommand, styleTransactionForCommand } from './grid-style';
 import {
   type HiddenSpan,
@@ -56,7 +62,12 @@ import {
 } from './grid-visibility';
 import { nextSheetDir } from './sheet-names';
 import { UpdatePanel } from './UpdatePanel';
-import { createGridAdapter, type GridAdapter, type SheetdownSelection } from './univer/adapter';
+import {
+  createGridAdapter,
+  type GridAdapter,
+  type RowCommandRequest,
+  type SheetdownSelection,
+} from './univer/adapter';
 
 /**
  * 界面里的提示文案：存"词表键 + 参数"而不是当场拼好的字符串。
@@ -175,6 +186,13 @@ const VISIBILITY_ITEMS: readonly { command: VisibilityCommand; id: CommandId }[]
 /** 右键菜单最上面两项：末尾加行 / 加列（不要求选区，所以永远可用）。 */
 const EXTENT_ITEMS: readonly CommandId[] = [COMMAND_ID.appendRows, COMMAND_ID.appendColumns];
 
+/** 中间插行 / 删行：作用于当前选区的行（整列选区不适用，菜单里置灰）。 */
+const ROW_ITEMS: readonly CommandId[] = [
+  COMMAND_ID.insertRowsAbove,
+  COMMAND_ID.insertRowsBelow,
+  COMMAND_ID.deleteRows,
+];
+
 const ALIGN_LABEL_KEYS = {
   left: 'align.left',
   center: 'align.center',
@@ -284,6 +302,16 @@ export function App(): JSX.Element {
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   /** 键盘事件要读“面板开没开、是不是在二次确认”，而快捷键只在挂载时绑一次，所以留一份 ref。 */
   const conflictRef = useRef<{ readonly confirming: boolean } | null>(null);
+  /** 插行前的公式表（撤销插入时用来把被区间展开改过的公式源按原样爻回去） */
+  const rowUndoFormulasRef = useRef<
+    {
+      readonly sheet: string;
+      readonly formulas: readonly {
+        readonly sheet: string;
+        readonly formulas: SheetSnapshot['formulas'];
+      }[];
+    }[]
+  >([]);
   conflictRef.current = conflictPanel === null ? null : { confirming: conflictConfirm !== null };
 
   const applySnapshot = useCallback((next: WorkbookSnapshot | null) => {
@@ -736,6 +764,140 @@ export function App(): JSX.Element {
   );
 
   /**
+   * 引擎插行 / 删行命令的落点：折成**一笔** `rows.insert` / `rows.delete` 事务交给 Document。
+   *
+   * 引擎自己的 mutation 已被 beforeCommandExecuted 取消，所以这里不存在"Document 认了、引擎也改一遍"
+   * 或值回流再折成 cells.set 的双写。主进程拒单（例如删除被公式引用的行）时返回 false，
+   * 网格留在原样、状态栏原样显示拒绝原因（含是哪个公式引用的）。
+   */
+  const handleRowCommand = useCallback(
+    async (request: RowCommandRequest): Promise<boolean> => {
+      const adapter = adapterRef.current;
+      const selection = adapter?.selection() ?? null;
+      const beforeSnapshot = stateRef.current.snapshot;
+      const savedFormulas =
+        request.undo === true
+          ? rowUndoFormulasRef.current[rowUndoFormulasRef.current.length - 1]
+          : undefined;
+      let transaction: Transaction;
+      if (request.undo === true) {
+        // 撤销插入 = 反向删除 [at, at+count)。插行时被 Excel 规则"展开"过的公式区间会覆盖到
+        // 新插入的空行，直接 rows.delete 会被"删行被公式引用"挡下；这里先摘掉当前公式条目、
+        // 反向删行、再把插行前的公式原样写回（同一笔事务，仍是原子的一步）。
+        const current = beforeSnapshot;
+        const removeOps: Transaction['ops'][number][] = [];
+        if (current !== null) {
+          for (const sheet of current.sheets) {
+            for (const formula of sheet.formulas) {
+              removeOps.push({
+                op: 'formula.set',
+                sheet: sheet.dir,
+                coord: `${colName(formula.coordinate.col)}${formula.coordinate.row}`,
+                source: null,
+              });
+            }
+          }
+        }
+        const restoreOps: Transaction['ops'][number][] = [];
+        if (savedFormulas !== undefined) {
+          for (const sheet of savedFormulas.formulas) {
+            for (const formula of sheet.formulas) {
+              restoreOps.push({
+                op: 'formula.set',
+                sheet: sheet.sheet,
+                coord: `${colName(formula.coordinate.col)}${formula.coordinate.row}`,
+                source: formula.source,
+              });
+            }
+          }
+        }
+        transaction = {
+          ops: [
+            ...removeOps,
+            { op: 'rows.delete', sheet: request.sheet, at: request.at, count: request.count },
+            ...restoreOps,
+          ],
+        };
+      } else {
+        transaction = rowTransaction(
+          request.sheet,
+          request.kind,
+          request.at,
+          request.count,
+        ) as Transaction;
+      }
+      const outcome = await applyTransaction(transaction);
+      const warnings = reportApply(outcome);
+      if (warnings === null) return false;
+      if (request.undo === true) {
+        if (savedFormulas !== undefined) rowUndoFormulasRef.current.pop();
+      } else if (request.kind === 'insert') {
+        rowUndoFormulasRef.current.push({
+          sheet: request.sheet,
+          formulas:
+            beforeSnapshot?.sheets.map((sheet) => ({
+              sheet: sheet.dir,
+              formulas: sheet.formulas,
+            })) ?? [],
+        });
+      } else {
+        rowUndoFormulasRef.current.length = 0;
+      }
+      const sheetSnapshot =
+        outcome.status === 'ok'
+          ? outcome.snapshot.sheets.find((sheet) => sheet.dir === request.sheet)
+          : beforeSnapshot?.sheets.find((sheet) => sheet.dir === request.sheet);
+      const extent = sheetSnapshot?.extent ?? {
+        rows: Math.max(0, request.kind === 'insert' ? request.at + request.count : request.at),
+        cols: 1,
+      };
+      const target = selectionAfterRowEdit(
+        selection,
+        request.kind,
+        request.at,
+        request.count,
+        extent,
+      );
+      adapterRef.current?.selectCellAfterRebuild(target.row, target.col);
+      setStatus(
+        withWarnings(
+          keyText(request.kind === 'insert' ? 'rows.inserted' : 'rows.deleted', {
+            count: request.count,
+          }),
+          warnings,
+        ),
+      );
+      return true;
+    },
+    [applyTransaction, reportApply],
+  );
+
+  /** 右键菜单 / 命令：按当前选区发一次引擎行命令（经 beforeCommandExecuted 接管）。 */
+  const runRowOp = useCallback(
+    (action: 'insert-above' | 'insert-below' | 'delete', argument?: string): void => {
+      const adapter = adapterRef.current;
+      if (adapter === null) return;
+      const override = rowCountArgument(argument);
+      if (override === null) {
+        setStatus(keyText('rows.invalidCount'));
+        return;
+      }
+      const target = rowTargetFromSelection(
+        adapter.selection(),
+        action,
+        override === undefined ? undefined : override,
+      );
+      if (target === null) {
+        setStatus(keyText('rows.invalidSelection'));
+        return;
+      }
+      if (target.kind === 'insert') adapter.requestInsertRows(target.at, target.count);
+      else adapter.requestDeleteRows(target.at, target.count);
+    },
+    [],
+  );
+
+  /**
    * 末尾加列：只把可编辑范围往右拓（空列写不进 `data.tsv`，见 `grid-extent.ts`）。
    *
    * 说人话很重要：这一下**不产生未保存改动**。说成"已加两列"而不解释，用户会以为存盘之后还在。
@@ -928,6 +1090,9 @@ export function App(): JSX.Element {
     registry.register(COMMAND_ID.showColumns, () => runVisibility('show-columns'));
     registry.register(COMMAND_ID.appendRows, (arg) => runAppendRows(arg));
     registry.register(COMMAND_ID.appendColumns, (arg) => runAppendColumns(arg));
+    registry.register(COMMAND_ID.insertRowsAbove, (arg) => runRowOp('insert-above', arg));
+    registry.register(COMMAND_ID.insertRowsBelow, (arg) => runRowOp('insert-below', arg));
+    registry.register(COMMAND_ID.deleteRows, (arg) => runRowOp('delete', arg));
   }, [
     registry,
     reportOutcome,
@@ -940,6 +1105,7 @@ export function App(): JSX.Element {
     runVisibility,
     runAppendRows,
     runAppendColumns,
+    runRowOp,
   ]);
 
   // 挂载时拉一次 + 订阅推送：推送与拉取谁先到都不会把界面留空。
@@ -1059,6 +1225,7 @@ export function App(): JSX.Element {
     adapter.onResize((request) => {
       void runResize(request);
     });
+    adapter.onRowCommand((request) => handleRowCommand(request));
     adapter.onNotice((text) => setStatus(rawText(text)));
     // 重算收尾：只说“变了几个公式格”。它不落在盘上——保存时才写（值以 data.tsv 为准）。
     adapter.onRecalc((report) => {
@@ -1077,7 +1244,7 @@ export function App(): JSX.Element {
       adapter.dispose();
       adapterRef.current = null;
     };
-  }, [hasWorkbook, reportApply, applyTransaction, runResize]);
+  }, [hasWorkbook, reportApply, applyTransaction, runResize, handleRowCommand]);
 
   const draftOfActive = activeSheet === null ? 0 : (draftColumns[activeSheet] ?? 0);
   const grid = useMemo(
@@ -1672,6 +1839,27 @@ export function App(): JSX.Element {
                 role="menuitem"
                 className="grid-menu-item"
                 data-testid={`menu-${id}`}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  setGridMenu(null);
+                  void registry.run(id);
+                }}
+              >
+                <span>{t(meta.titleKey)}</span>
+              </button>
+            );
+          })}
+          {ROW_ITEMS.map((id) => {
+            const meta = commandById(id);
+            const enabled = gridMenu.kind === 'cells' || gridMenu.kind === 'rows';
+            return (
+              <button
+                key={id}
+                type="button"
+                role="menuitem"
+                className="grid-menu-item"
+                data-testid={`menu-${id}`}
+                disabled={!enabled}
                 onMouseDown={(event) => {
                   event.preventDefault();
                   setGridMenu(null);

@@ -243,6 +243,52 @@ function deleteRuleSplice(source: string, span: ParsedStyleRule['span']): Splice
 }
 
 /**
+ * 从 baseline 规则到目标规则里"只是选择器变了"的映射（行插入 / 删除之后的坐标平移）。
+ *
+ * 只在数据行结构真的变了时由 Document 调用；按顺序两两配对：选择器相同、或 decl 语义相同
+ * （说明是同一条规则换了坐标）。配不上的当作删除 / 新增，走普通 style patch 路径。
+ */
+export function selectorRenames(
+  baselineRules: readonly StyleRule[],
+  targetRules: readonly StyleRule[],
+): Map<string, string> {
+  const renames = new Map<string, string>();
+  const targetSelectors = new Set(targetRules.map((rule) => rule.selector));
+  const baselineSelectors = new Set(baselineRules.map((rule) => rule.selector));
+  let baseIndex = 0;
+  let targetIndex = 0;
+  while (baseIndex < baselineRules.length && targetIndex < targetRules.length) {
+    const baseRule = baselineRules[baseIndex] as StyleRule;
+    const targetRule = targetRules[targetIndex] as StyleRule;
+    if (baseRule.selector === targetRule.selector) {
+      baseIndex += 1;
+      targetIndex += 1;
+      continue;
+    }
+    if (declsEqual(baseRule.decl, targetRule.decl)) {
+      if (!renames.has(baseRule.selector)) renames.set(baseRule.selector, targetRule.selector);
+      baseIndex += 1;
+      targetIndex += 1;
+      continue;
+    }
+    if (!targetSelectors.has(baseRule.selector)) {
+      baseIndex += 1;
+      continue;
+    }
+    if (!baselineSelectors.has(targetRule.selector)) {
+      targetIndex += 1;
+      continue;
+    }
+    baseIndex += 1;
+    targetIndex += 1;
+  }
+  for (const [from, to] of [...renames]) {
+    if (from === to) renames.delete(from);
+  }
+  return renames;
+}
+
+/**
  * 在 `base`（保存时重读的磁盘文本）上构造 `style.css` 的 patch。
  *
  * - 脏选择器在 base 里有规则 → 替换该规则 decl 的核心区间；
@@ -256,20 +302,60 @@ export function planStylePatch(
   targetRules: readonly StyleRule[],
   baselineRules: readonly StyleRule[],
   dirty: readonly string[],
+  renames: ReadonlyMap<string, string> = new Map(),
 ): StylePatch {
   const lines = scanLines(base);
   const splices: Splice[] = [];
   const appended: string[] = [];
 
+  interface EffectiveRule {
+    readonly selector: string;
+    readonly originalSelector: string;
+    readonly decl: string;
+    readonly span: ParsedStyleRule['span'];
+  }
+  const effective: EffectiveRule[] = baseRules.map((rule) => {
+    const mapped = renames.get(rule.selector);
+    if (mapped !== undefined && mapped !== rule.selector) {
+      // 选择器原文只替换选择器那一段：decl、大括号、注释与排版一个字节不动。
+      splices.push({
+        start: rule.span.start,
+        end: rule.span.start + rule.selector.length,
+        text: mapped,
+      });
+      return {
+        selector: mapped,
+        originalSelector: rule.selector,
+        decl: rule.decl,
+        span: rule.span,
+      };
+    }
+    return {
+      selector: rule.selector,
+      originalSelector: rule.selector,
+      decl: rule.decl,
+      span: rule.span,
+    };
+  });
+
+  const lastEffectiveOf = (selector: string): EffectiveRule | undefined => {
+    for (let index = effective.length - 1; index >= 0; index -= 1) {
+      if ((effective[index] as EffectiveRule).selector === selector) return effective[index];
+    }
+    return undefined;
+  };
+
   for (const selector of dirty) {
     const target = lastRuleOf(targetRules, selector);
-    const inBase = lastRuleOf(baseRules, selector);
+    const inBase = lastEffectiveOf(selector);
 
     if (target === undefined) {
-      if (inBase === undefined) continue;
-      const span = (inBase as ParsedStyleRule).span;
-      if (span === undefined) continue;
-      splices.push(deleteRuleSplice(base, span));
+      // 目标里没有这条选择器：删掉磁盘上所有该选择器的规则（重复规则一起清掉，不留空规则）。
+      // 已被 rename 改走的选择器不在 effective 里（selector 已变成新名字），不会被误删。
+      for (const rule of effective) {
+        if (rule.selector !== selector || rule.originalSelector !== selector) continue;
+        splices.push(deleteRuleSplice(base, rule.span));
+      }
       continue;
     }
 
@@ -278,15 +364,14 @@ export function planStylePatch(
       continue;
     }
 
-    const span = (inBase as ParsedStyleRule).span;
-    if (span === undefined) continue;
-    const merged = mergeDecl(inBase.decl, declOf(baselineRules, selector), target.decl);
+    const baselineDecl = declOf(baselineRules, inBase.originalSelector);
+    const merged = mergeDecl(inBase.decl, baselineDecl, target.decl);
     if (merged === '') {
-      splices.push(deleteRuleSplice(base, span));
+      splices.push(deleteRuleSplice(base, inBase.span));
       continue;
     }
     const trailing = /;\s*$/.test(inBase.decl);
-    const range = coreRange(base, span);
+    const range = coreRange(base, inBase.span);
     const text = trailing ? `${merged};` : merged;
     if (base.slice(range.start, range.end) === text) continue;
     splices.push({ start: range.start, end: range.end, text });
@@ -298,7 +383,7 @@ export function planStylePatch(
   const problems = spliceProblems(base, splices);
   const text = problems.length === 0 ? applySplices(base, splices) : base;
   if (problems.length === 0) {
-    problems.push(...verifyStylePatch(text, baseRules, targetRules, baselineRules, dirty));
+    problems.push(...verifyStylePatch(text, baseRules, targetRules, baselineRules, dirty, renames));
   }
   return { splices, text, problems };
 }
@@ -315,6 +400,7 @@ export function verifyStylePatch(
   targetRules: readonly StyleRule[],
   baselineRules: readonly StyleRule[],
   dirty: readonly string[],
+  renames: ReadonlyMap<string, string> = new Map(),
 ): string[] {
   const problems: string[] = [];
   const dirtySet = new Set(dirty);
@@ -351,6 +437,8 @@ export function verifyStylePatch(
 
   for (const rule of baseRules) {
     if (dirtySet.has(rule.selector)) continue;
+    const renamed = renames.get(rule.selector);
+    if (renamed !== undefined && renamed !== rule.selector) continue;
     if (!declsEqual(declOf(written, rule.selector), rule.decl)) {
       problems.push(`未触碰的规则 ${rule.selector} 读回来变了。`);
     }

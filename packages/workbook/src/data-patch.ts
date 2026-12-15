@@ -13,7 +13,7 @@
 import { parseTsv, serializeRow } from '@sheetdown/codec';
 import type { Cell, SheetData, Splice } from '@sheetdown/model';
 import { EMPTY_CELL, isEmptyCell } from '@sheetdown/model';
-import { appendSplices, applySplices, replaceLineSplice, scanLines } from './patch.js';
+import { applySplices, eolHabit, type LineSpan, scanLines } from './patch.js';
 
 /** 行末空单元格不是语义（spec 02 §8.1），比较前一律裁掉。 */
 export function trimRow(row: readonly Cell[] | undefined): readonly Cell[] {
@@ -98,12 +98,167 @@ function verifyPatch(
   return problems;
 }
 
+/** 一行的语义键：行末空单元格裁掉后逐格区分文本 / 数字。 */
+function rowKey(row: readonly Cell[] | undefined): string {
+  if (row === undefined) return '\u0000absent';
+  const trimmed = trimRow(row);
+  if (trimmed.length === 0) return '';
+  const parts: string[] = [];
+  for (const cell of trimmed) {
+    if (cell.kind === 'text') parts.push(`t${cell.value.length}:${cell.value}`);
+    else parts.push(`n:${cell.literal}`);
+  }
+  return parts.join('\u0001');
+}
+
+interface Match {
+  readonly base: number;
+  readonly target: number;
+}
+
+/**
+ * 行级对齐（Myers 最短编辑脚本）。只用于"按行段搬"：
+ * 插行 / 删行会让后面所有行整体平移，逐行改会把没变过的行的字节全部重写；
+ * 对齐之后匹配上的行原样保留，只有插入 / 删除 / 改写的行段进 splice。
+ */
+function alignedRows(
+  baseRows: SheetData,
+  targetRows: SheetData,
+  dirty: ReadonlySet<number>,
+): Match[] {
+  const baseKeys = baseRows.map((row) => rowKey(row));
+  // 磁盘上没被我们碰过的行（含外部改动、随后会被吸收的行）按磁盘值对齐：
+  // 它们不进 splice，也不该因为快照里还是旧值而被当成"要改写的行"。
+  const targetKeys = targetRows.map((row, index) => {
+    if (!dirty.has(index)) {
+      if (baseRows[index] !== undefined) return baseKeys[index] as string;
+      return `\u0000drop:${index}`;
+    }
+    return rowKey(row);
+  });
+
+  let prefix = 0;
+  while (
+    prefix < baseKeys.length &&
+    prefix < targetKeys.length &&
+    baseKeys[prefix] === targetKeys[prefix]
+  ) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < baseKeys.length - prefix &&
+    suffix < targetKeys.length - prefix &&
+    baseKeys[baseKeys.length - 1 - suffix] === targetKeys[targetKeys.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  const matches: Match[] = [];
+  for (let index = 0; index < prefix; index += 1) matches.push({ base: index, target: index });
+
+  const n = baseKeys.length - prefix - suffix;
+  const m = targetKeys.length - prefix - suffix;
+  if (n > 0 && m > 0) {
+    const middle = myersMatches(
+      baseKeys.slice(prefix, prefix + n),
+      targetKeys.slice(prefix, prefix + m),
+    );
+    for (const match of middle) {
+      matches.push({ base: prefix + match.base, target: prefix + match.target });
+    }
+  }
+
+  for (let index = 0; index < suffix; index += 1) {
+    matches.push({
+      base: baseKeys.length - suffix + index,
+      target: targetKeys.length - suffix + index,
+    });
+  }
+  return matches;
+}
+
+/**
+ * 中间段的 Myers diff（O((N+M)·D)）。D 太大时退回"中段整体替换"——
+ * 语义仍然正确（那本来就是一整段都变了），也不会把 5000 行重写拖成全表平方。
+ */
+function myersMatches(baseKeys: readonly string[], targetKeys: readonly string[]): Match[] {
+  const n = baseKeys.length;
+  const m = targetKeys.length;
+  const max = n + m;
+  const cap = 4000;
+  if (max === 0) return [];
+  if (n * m > 4_000_000 && max > cap) return [];
+
+  const offset = max;
+  const v = new Int32Array(2 * max + 2);
+  const trace: Int32Array[] = [];
+  let found = -1;
+  for (let d = 0; d <= Math.min(max, cap); d += 1) {
+    if (d > 0) trace.push(v.slice());
+    for (let k = -d; k <= d; k += 2) {
+      let x: number;
+      if (k === -d || (k !== d && (v[offset + k - 1] as number) < (v[offset + k + 1] as number))) {
+        x = v[offset + k + 1] as number;
+      } else {
+        x = (v[offset + k - 1] as number) + 1;
+      }
+      let y = x - k;
+      while (x < n && y < m && baseKeys[x] === targetKeys[y]) {
+        x += 1;
+        y += 1;
+      }
+      v[offset + k] = x;
+      if (x >= n && y >= m) {
+        found = d;
+        break;
+      }
+    }
+    if (found >= 0) break;
+  }
+  if (found < 0) return [];
+
+  const matches: Match[] = [];
+  let x = n;
+  let y = m;
+  for (let d = found; d > 0; d -= 1) {
+    const previous = trace[d - 1] as Int32Array;
+    const k = x - y;
+    let prevK: number;
+    if (
+      k === -d ||
+      (k !== d && (previous[offset + k - 1] as number) < (previous[offset + k + 1] as number))
+    ) {
+      prevK = k + 1;
+    } else {
+      prevK = k - 1;
+    }
+    const prevX = previous[offset + prevK] as number;
+    const prevY = prevX - prevK;
+    while (x > prevX && y > prevY) {
+      x -= 1;
+      y -= 1;
+      matches.push({ base: x, target: y });
+    }
+    x = prevX;
+    y = prevY;
+  }
+  while (x > 0 && y > 0) {
+    x -= 1;
+    y -= 1;
+    matches.push({ base: x, target: y });
+  }
+  matches.reverse();
+  return matches;
+}
+
 /**
  * 在 `base`（保存时重读的磁盘文本）上构造 patch。
  *
- * - dirty 行 → 只替换该行的 **content**，行终符不动；
- * - 新增行（行号 ≥ base 的行数）→ 按原文件的行终符习惯追加；中间的空行也要补出来，
- *   否则后面的行会错位（行号就是物理行号）。
+ * - 行内容语义没变的行（包括因为插行 / 删行整体平移的行）**逐字节保留**：
+ *   对齐之后只在"被插入 / 被删除 / 被改写"的行段上做 splice；
+ * - 改写单行时只替换 **content**，行终符继承（CRLF / 末尾无换行原样保留）；
+ * - 新增行沿用原文件的行终符习惯；末尾空行按 spec 02 §3 补终符。
  */
 export function planDataPatch(
   base: string,
@@ -111,31 +266,126 @@ export function planDataPatch(
   targetRows: SheetData,
   dirty: readonly number[],
 ): DataPatch {
-  const lines = scanLines(base);
-  const splices: Splice[] = [];
-  const appended: string[] = [];
-  const materialized = new Set<number>();
-  let appendedAt = lines.length;
-
-  for (const row of dirty) {
-    if (row < lines.length) {
-      splices.push(replaceLineSplice(lines, row, serializeRow(targetRows[row] ?? [])));
-      continue;
-    }
-    if (row < appendedAt) continue;
-    for (let index = appendedAt; index <= row; index += 1) {
-      appended.push(serializeRow(targetRows[index] ?? []));
-      materialized.add(index);
-    }
-    appendedAt = row + 1;
+  if (dirty.length === 0) {
+    return {
+      splices: [],
+      text: base,
+      problems: verifyPatch(baseRows, base, targetRows, new Set(), new Set()),
+    };
   }
 
-  if (appended.length > 0) splices.push(...appendSplices(base, lines, appended));
+  const lines = scanLines(base);
+  const n = lines.length;
+  const m = targetRows.length;
+  const habit = eolHabit(lines);
+  const dirtySet = new Set(dirty);
+  const matches = alignedRows(baseRows, targetRows, dirtySet);
+  const splices: Splice[] = [];
+  const materialized = new Set<number>();
+
+  const emittedTargetRows = (targetFrom: number, targetTo: number): number[] => {
+    let lastDirty = -1;
+    for (let index = targetFrom; index < targetTo; index += 1) {
+      if (dirtySet.has(index)) lastDirty = index;
+    }
+    const emitted: number[] = [];
+    for (let index = targetFrom; index <= lastDirty; index += 1) emitted.push(index);
+    return emitted;
+  };
+
+  const serializeGap = (
+    baseFrom: number,
+    baseTo: number,
+    targetFrom: number,
+    targetTo: number,
+    final: boolean,
+  ): string => {
+    const baseCount = baseTo - baseFrom;
+    // 目标里未被我们碰过的行（外部改动 / 已被外部删掉的快照残留）不进 patch；
+    // 磁盘上未被我们碰过的行（外部新增 / 外部改动）原样保留。
+    const emitted = emittedTargetRows(targetFrom, targetTo);
+    const preserved: number[] = [];
+    for (let index = baseFrom; index < baseTo; index += 1) {
+      if (!dirtySet.has(index)) preserved.push(index);
+    }
+    const preservedBytes = (): string =>
+      preserved
+        .map((index) =>
+          base.slice((lines[index] as LineSpan).start, (lines[index] as LineSpan).next),
+        )
+        .join('');
+
+    const targetCount = emitted.length;
+    if (targetCount === 0) return preservedBytes();
+
+    const rows: string[] = [];
+    for (const index of emitted) rows.push(serializeRow(targetRows[index] ?? []));
+
+    if (preserved.length === 0 && baseCount === targetCount) {
+      let text = '';
+      for (let offset = 0; offset < targetCount; offset += 1) {
+        const line = lines[baseFrom + offset] as LineSpan;
+        const content = rows[offset] as string;
+        let eol = line.eol;
+        if (final && offset === targetCount - 1 && eol === '' && content === '') eol = habit;
+        text += content + eol;
+      }
+      return text;
+    }
+
+    const baseEndsWithEol = n > 0 && (lines[n - 1] as LineSpan).eol !== '';
+    const baseLastNoEol = n > 0 && (lines[n - 1] as LineSpan).eol === '';
+    const pureAppend = baseCount === 0 && baseFrom === n && n > 0 && baseLastNoEol;
+    let text = pureAppend ? habit : '';
+    const hasPreservedAfter = preserved.length > 0;
+    for (let offset = 0; offset < targetCount; offset += 1) {
+      const content = rows[offset] as string;
+      const last = offset === targetCount - 1;
+      if (!final || hasPreservedAfter) {
+        text += content + habit;
+      } else if (last) {
+        const terminator = baseEndsWithEol ? habit : content === '' ? habit : '';
+        text += content + terminator;
+      } else {
+        text += content + habit;
+      }
+    }
+    return text + preservedBytes();
+  };
+
+  const emitGap = (
+    baseFrom: number,
+    baseTo: number,
+    targetFrom: number,
+    targetTo: number,
+    final: boolean,
+  ): void => {
+    const start = baseFrom < n ? (lines[baseFrom] as LineSpan).start : base.length;
+    const end = baseTo > baseFrom ? (lines[baseTo - 1] as LineSpan).next : start;
+    const text = serializeGap(baseFrom, baseTo, targetFrom, targetTo, final);
+    if (text === base.slice(start, end)) return;
+    splices.push({ start, end, text });
+    for (const index of emittedTargetRows(targetFrom, targetTo)) materialized.add(index);
+  };
+
+  let previousBase = 0;
+  let previousTarget = 0;
+  for (const match of matches) {
+    const final = false;
+    if (match.base > previousBase || match.target > previousTarget) {
+      emitGap(previousBase, match.base, previousTarget, match.target, final);
+    }
+    previousBase = match.base + 1;
+    previousTarget = match.target + 1;
+  }
+  if (previousBase < n || previousTarget < m) {
+    emitGap(previousBase, n, previousTarget, m, true);
+  }
 
   const text = applySplices(base, splices);
   return {
     splices,
     text,
-    problems: verifyPatch(baseRows, text, targetRows, new Set(dirty), materialized),
+    problems: verifyPatch(baseRows, text, targetRows, dirtySet, materialized),
   };
 }

@@ -6,10 +6,10 @@
  * `run` 的**实现**按端分开（主进程跑原生动作，渲染层跑状态切换）——同一个 id 在一个进程里
  * 只注册一次，所以不存在"两套菜单各写一遍标题"的机会。
  *
- * 登记二十四个：新建 workbook、打开、重新加载、保存、导入 xlsx、导出 xlsx、切换 sheet（选一张）、
+ * 登记二十七个：新建 workbook、打开、重新加载、保存、导入 xlsx、导出 xlsx、切换 sheet（选一张）、
  * 下一张 sheet，十个只走我们自己的样式命令（加粗 / 斜体 / 下划线 / 删除线 / 换行 / 字号 /
  * 字体色 / 背景色 / 水平对齐 / 垂直对齐），四个隐藏 / 取消隐藏行列，
- * 以及末尾加行 / 加列（只做末尾扩展，不做中间插入）。
+ * 末尾加行 / 加列，以及中间插行（上方 / 下方）与删除行（列仍不做：空列写不进 data.tsv）。
  * “新建”与“打开”都不要求已有 workbook；“保存”只在有 workbook 且有未保存改动时可用——
  * 没有 diff 的保存是纯粹的噪音。“导出”只跟 workbook 走。
  */
@@ -41,6 +41,9 @@ export const COMMAND_ID = {
   showColumns: 'view.show-columns',
   appendRows: 'sheet.append-rows',
   appendColumns: 'sheet.append-columns',
+  insertRowsAbove: 'sheet.insert-rows-above',
+  insertRowsBelow: 'sheet.insert-rows-below',
+  deleteRows: 'sheet.delete-rows',
 } as const;
 
 export type CommandId = (typeof COMMAND_ID)[keyof typeof COMMAND_ID];
@@ -210,6 +213,24 @@ export const COMMANDS: readonly CommandMeta[] = [
   {
     id: COMMAND_ID.appendColumns,
     titleKey: 'cmd.appendColumns',
+    shortcut: null,
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  {
+    id: COMMAND_ID.insertRowsAbove,
+    titleKey: 'cmd.insertRowsAbove',
+    shortcut: null,
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  {
+    id: COMMAND_ID.insertRowsBelow,
+    titleKey: 'cmd.insertRowsBelow',
+    shortcut: null,
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  {
+    id: COMMAND_ID.deleteRows,
+    titleKey: 'cmd.deleteRows',
     shortcut: null,
     isEnabled: (context) => context.hasWorkbook,
   },

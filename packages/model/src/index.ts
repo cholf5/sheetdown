@@ -45,6 +45,8 @@ export type {
   ReconcileInput,
   ReconcileResult,
   RowsAppendOp,
+  RowsDeleteOp,
+  RowsInsertOp,
   RowUnit,
   SavePlan,
   SaveResult,

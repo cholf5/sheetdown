@@ -40,6 +40,8 @@ import {
   parseSelector,
   parseStyleCss,
   parseTsv,
+  remapSelectorForRowEdit,
+  rewriteFormulaForRowEdit,
   saveMetaTable,
   serializeFormulaTsv,
   serializeStyleCss,
@@ -67,6 +69,8 @@ import type {
   MetaTable,
   OpenedWorkbook,
   RowsAppendOp,
+  RowsDeleteOp,
+  RowsInsertOp,
   SavePlan,
   SaveResult,
   SaveStep,
@@ -135,6 +139,7 @@ import {
   planStylePatch,
   rulesWithClear,
   rulesWithSet,
+  selectorRenames,
 } from './style-patch.js';
 import { sheetNameProblem } from './write.js';
 
@@ -692,6 +697,231 @@ function validateCellsSet(op: CellsSetOp, sheet: SheetSnapshot): TransactionProb
   return problems;
 }
 
+/* ------------------------------------------------------------------ 行插入 / 删除 */
+
+type RowsEditOp = RowsInsertOp | RowsDeleteOp;
+type RowsPlan =
+  | { readonly updates: ReadonlyMap<string, SheetSnapshot> }
+  | { readonly problems: readonly TransactionProblem[] };
+
+function rowEditOf(op: RowsEditOp): {
+  readonly kind: 'insert' | 'delete';
+  readonly at: number;
+  readonly count: number;
+} {
+  return { kind: op.op === 'rows.insert' ? 'insert' : 'delete', at: op.at, count: op.count };
+}
+
+/**
+ * 行插入 / 删除的完整计划：目标表的数据 / 规则 / meta.freeze_rows / 公式，
+ * 以及**其它表**里指向这张表的跨表公式引用。校验与执行共用这一份（不写第二套判断）。
+ *
+ * 删除被任一仍存在的公式引用到的行 → 整笔拒绝（`transaction/bad-formula`），
+ * 消息里点名哪个公式（表!坐标 源）引用了哪一段；认不出的公式写法同样拒绝。
+ */
+function planRowsOp(op: RowsEditOp, sheets: ReadonlyMap<string, SheetSnapshot>): RowsPlan {
+  const sheet = sheets.get(op.sheet);
+  if (sheet === undefined) {
+    return {
+      problems: [
+        problem('transaction/sheet-not-found', `没有名为 ${op.sheet} 的 sheet。`, {
+          sheet: op.sheet,
+        }),
+      ],
+    };
+  }
+  const problems: TransactionProblem[] = [];
+  if (!Number.isInteger(op.at) || !Number.isInteger(op.count) || op.count < 1 || op.at < 0) {
+    return {
+      problems: [
+        problem('transaction/bad-op', `${op.op} 的 at 必须是非负整数、count 必须是 ≥ 1 的整数。`, {
+          sheet: sheet.dir,
+          row: op.at,
+        }),
+      ],
+    };
+  }
+  const rowCount = sheet.extent.rows;
+  if (op.op === 'rows.insert') {
+    if (op.at > rowCount) {
+      return {
+        problems: [
+          problem(
+            'transaction/out-of-range',
+            `插入位置 ${op.at} 超出当前行数（${rowCount} 行）：at 必须在 0..${rowCount} 之间。`,
+            { sheet: sheet.dir, row: op.at },
+          ),
+        ],
+      };
+    }
+    if (rowCount + op.count > MAX_ROWS) {
+      return {
+        problems: [
+          problem('transaction/out-of-range', '插入后行数超出 Excel 上限。', {
+            sheet: sheet.dir,
+            row: op.at,
+          }),
+        ],
+      };
+    }
+  } else if (op.at + op.count > rowCount) {
+    return {
+      problems: [
+        problem(
+          'transaction/out-of-range',
+          `删除范围 [${op.at}, ${op.at + op.count}) 超出当前行数（${rowCount} 行）。`,
+          { sheet: sheet.dir, row: op.at },
+        ),
+      ],
+    };
+  }
+
+  const edit = rowEditOf(op);
+
+  // 1. 样式选择器（行维度重映射；纯列选择器原样不动）
+  const rules: StyleRule[] = [];
+  for (const rule of sheet.rules) {
+    const remapped = remapSelectorForRowEdit(rule.selector, edit);
+    if (!remapped.ok) {
+      problems.push(problem('transaction/bad-style', remapped.message, { sheet: sheet.dir }));
+      continue;
+    }
+    if (remapped.selector === null) continue;
+    rules.push(
+      remapped.selector === rule.selector ? rule : { selector: remapped.selector, decl: rule.decl },
+    );
+  }
+  if (problems.length > 0) return { problems };
+
+  // 2. 目标表自己的公式坐标 + 所有公式（含跨表引用）的 A1 引用重写
+  const nextFormulas: FormulaCell[] = [];
+  for (const formula of sheet.formulas) {
+    const row0 = formula.coordinate.row - 1;
+    let nextRow: number;
+    if (edit.kind === 'insert') {
+      nextRow = row0 >= edit.at ? formula.coordinate.row + edit.count : formula.coordinate.row;
+      if (nextRow > MAX_ROWS) {
+        problems.push(
+          problem('transaction/out-of-range', '公式坐标重映射后超出 Excel 行上限。', {
+            sheet: sheet.dir,
+            row: nextRow,
+          }),
+        );
+        continue;
+      }
+    } else {
+      if (row0 >= edit.at && row0 < edit.at + edit.count) continue; // 公式格随行一起删除
+      nextRow =
+        row0 >= edit.at + edit.count ? formula.coordinate.row - edit.count : formula.coordinate.row;
+    }
+    const rewritten = rewriteFormulaForRowEdit(formula.source, {
+      formulaSheet: sheet.dir,
+      targetSheet: sheet.dir,
+      edit,
+    });
+    if (!rewritten.ok) {
+      const where = `${sheet.dir}!${coordName(coordKey(formula.coordinate))}`;
+      problems.push(
+        problem(
+          'transaction/bad-formula',
+          edit.kind === 'delete'
+            ? `删除行被公式引用：${where} 的公式 ${formula.source} ${rewritten.message}。`
+            : `无法重映射公式 ${where}（${formula.source}）：${rewritten.message}。`,
+          { sheet: sheet.dir, row: formula.coordinate.row, col: formula.coordinate.col },
+        ),
+      );
+      continue;
+    }
+    nextFormulas.push({
+      coordinate: { row: nextRow, col: formula.coordinate.col },
+      source: rewritten.source,
+    });
+  }
+  if (problems.length > 0) return { problems };
+  nextFormulas.sort(byFormula);
+
+  const updates = new Map<string, SheetSnapshot>();
+
+  // 3. 其它表的公式：只有指向目标表的引用会改
+  for (const [otherDir, other] of sheets) {
+    if (otherDir === sheet.dir) continue;
+    let changed = false;
+    const formulas: FormulaCell[] = [];
+    let failed = false;
+    for (const formula of other.formulas) {
+      const rewritten = rewriteFormulaForRowEdit(formula.source, {
+        formulaSheet: otherDir,
+        targetSheet: sheet.dir,
+        edit,
+      });
+      if (!rewritten.ok) {
+        const where = `${otherDir}!${coordName(coordKey(formula.coordinate))}`;
+        problems.push(
+          problem(
+            'transaction/bad-formula',
+            edit.kind === 'delete'
+              ? `删除行被公式引用：${where} 的公式 ${formula.source} ${rewritten.message}。`
+              : `无法重映射公式 ${where}（${formula.source}）：${rewritten.message}。`,
+            { sheet: otherDir, row: formula.coordinate.row, col: formula.coordinate.col },
+          ),
+        );
+        failed = true;
+        continue;
+      }
+      if (rewritten.changed) changed = true;
+      formulas.push(
+        rewritten.changed ? { coordinate: formula.coordinate, source: rewritten.source } : formula,
+      );
+    }
+    if (failed) continue;
+    if (changed) updates.set(otherDir, { ...other, formulas });
+  }
+  if (problems.length > 0) return { problems };
+
+  // 4. 值：插行 = 原样下移 + 空行（宽度 = 当前最大列数）；删行 = 切掉 [at, at+count)
+  const width = widthOf(sheet.data);
+  let nextData: readonly (readonly Cell[])[];
+  if (edit.kind === 'insert') {
+    const blanks: Cell[][] = [];
+    for (let index = 0; index < edit.count; index += 1) blanks.push(padRow([], width));
+    nextData = [...sheet.data.slice(0, edit.at), ...blanks, ...sheet.data.slice(edit.at)];
+  } else {
+    nextData = [...sheet.data.slice(0, edit.at), ...sheet.data.slice(edit.at + edit.count)];
+  }
+  const withNewData = withData(sheet, nextData);
+
+  // 5. meta.freeze_rows：插在冻结区内跟着加；删除减去重叠并夹在合法范围
+  let metaRaw = sheet.metaRaw;
+  let meta = sheet.meta;
+  const rawFreeze = metaRaw?.freeze_rows;
+  if (typeof rawFreeze === 'number' && Number.isInteger(rawFreeze) && rawFreeze >= 0) {
+    let nextFreeze: number;
+    if (edit.kind === 'insert') {
+      nextFreeze = edit.at < rawFreeze ? rawFreeze + edit.count : rawFreeze;
+    } else {
+      const overlap = Math.max(
+        0,
+        Math.min(edit.at + edit.count, rawFreeze) - Math.min(edit.at, rawFreeze),
+      );
+      nextFreeze = rawFreeze - overlap;
+    }
+    nextFreeze = Math.max(0, Math.min(nextFreeze, withNewData.extent.rows));
+    if (nextFreeze !== rawFreeze && metaRaw !== null) {
+      metaRaw = { ...metaRaw, freeze_rows: nextFreeze };
+      meta = metaView(metaRaw);
+    }
+  }
+
+  updates.set(sheet.dir, {
+    ...withNewData,
+    rules,
+    meta,
+    metaRaw,
+    formulas: nextFormulas,
+  });
+  return { updates };
+}
+
 function validateOp(
   op: DocumentOp,
   sheets: ReadonlyMap<string, SheetSnapshot>,
@@ -744,6 +974,11 @@ function validateOp(
     }
     case 'rows.append': {
       return validateRowsAppend(op, sheet);
+    }
+    case 'rows.insert':
+    case 'rows.delete': {
+      const planned = planRowsOp(op, sheets);
+      return 'problems' in planned ? [...planned.problems] : [];
     }
     default: {
       const size = sizeProblem(op);
@@ -1190,6 +1425,16 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
         continue;
       }
 
+      if (op.op === 'rows.insert' || op.op === 'rows.delete') {
+        const planned = planRowsOp(op, scratch);
+        if ('problems' in planned) {
+          problems.push(...planned.problems);
+          continue;
+        }
+        for (const [name, next] of planned.updates) scratch.set(name, next);
+        continue;
+      }
+
       const sheet = scratch.get(op.sheet);
       if (sheet === undefined) continue;
       scratch.set(op.sheet, applyOne(sheet, op));
@@ -1440,12 +1685,22 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
       return;
     }
 
+    // 行插入 / 删除后同一批规则只是换了选择器坐标：按 baseline 与目标的规则顺序配对，
+    // 让 patch 就地替换选择器那一段（保持 decl、注释与规则顺序），而不是删一条 + 文末加一条。
+    const dataChanged =
+      baseSheet !== undefined &&
+      (baseSheet.data.length !== sheet.data.length ||
+        baseSheet.data.some((row, index) => !rowsEqual(row, sheet.data[index])));
+    const renames = dataChanged
+      ? selectorRenames(baseSheet.rules, sheet.rules)
+      : new Map<string, string>();
     const patch = planStylePatch(
       decoded.text,
       parsed.rules,
       sheet.rules,
       baseSheet?.rules ?? [],
       selectors,
+      renames,
     );
     if (patch.problems.length > 0) throw new DocumentSelfCheckError(file, patch.problems);
     writes.push({ kind: 'splice', file, base: decoded.text, splices: patch.splices });
