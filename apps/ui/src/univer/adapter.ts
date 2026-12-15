@@ -31,7 +31,10 @@ import {
 } from '@univerjs/core';
 import {
   CalculationMode,
+  IEditorBridgeService,
+  IEditorService,
   LexerTreeBuilder,
+  SheetsSelectionsService,
   UniverSheetsCorePreset,
 } from '@univerjs/preset-sheets-core';
 import UniverPresetSheetsCoreENUS from '@univerjs/preset-sheets-core/locales/en-US';
@@ -40,6 +43,7 @@ import {
   createUniver,
   defaultTheme,
   type IWorkbookData,
+  type IWorksheetData,
   LocaleType,
   mergeLocales,
 } from '@univerjs/presets';
@@ -297,6 +301,14 @@ export interface GridAdapter {
    * 正在编辑的格子）；换表 / 换 workbook / 形状变了才重建。
    */
   project(grid: Grid): void;
+  /**
+   * 公式编辑中点侧栏切表：**不重建工作簿**，把目标表按需挂进当前 Univer 工作簿并原生切过去，
+   * 让引擎保持公式编辑器打开；随后在新表上点选 / 拖选，由引擎原生插入 `Sheet2!A1` / `'My Sheet'!A1`。
+   *
+   * 只有"正在编辑公式"时返回 `true`（调用方因此不改自己的 activeSheet 状态，等提交 / Esc 后
+   * 引擎自己切回原表）；其余情况返回 `false`，调用方照旧走整份重建的换表路径。
+   */
+  pickSheetForFormula(grid: Grid): boolean;
   /** 当前选区；没有选区或还没挂表返回 `null` */
   selection(): StyleSelection | null;
   /**
@@ -440,6 +452,58 @@ function dataPart(grid: Grid, matrix: readonly (readonly string[])[]): string[][
   );
 }
 
+/**
+ * 公式跨表点选时临时挂进当前 Univer 工作簿的另一张表：只要值 / 尺寸，不注公式（不触发重算），
+ * 也不需要样式表——它的唯一职责是让用户能看见、点到那一格，引擎好把引用文本插进编辑器。
+ *
+ * 表名必须是 **sheet 目录名**（spec 05 的跨表引用按目录名匹配，`@sheetdown/check` 也按目录名归一）；
+ * 带空格等字符时引擎自己会写成 `'My Sheet'!A1`。
+ */
+function toPickSheetData(grid: Grid): Partial<IWorksheetData> {
+  const rowCount = renderedRows(grid);
+  const columnCount = renderedColumns(grid);
+  const cellData: Record<number, Record<number, WritableCell>> = {};
+  grid.rows.forEach((row, rowIndex) => {
+    const line: Record<number, WritableCell> = {};
+    row.forEach(([, text], columnIndex) => {
+      if (text === '') return;
+      line[columnIndex] = { v: text, t: CellValueType.STRING };
+    });
+    if (Object.keys(line).length > 0) cellData[rowIndex] = line;
+  });
+  const columnData: Record<number, { w?: number; hd?: BooleanNumber }> = {};
+  grid.columnWidths.forEach((width, columnIndex) => {
+    if (width === null) return;
+    columnData[columnIndex] = { w: width };
+  });
+  grid.hiddenColumns.forEach((hidden, columnIndex) => {
+    if (!hidden) return;
+    const entry = columnData[columnIndex] ?? {};
+    entry.hd = BooleanNumber.TRUE;
+    columnData[columnIndex] = entry;
+  });
+  const rowData: Record<number, { h?: number; hd?: BooleanNumber }> = {};
+  grid.rowHeights.forEach((height, rowIndex) => {
+    if (height === null) return;
+    rowData[rowIndex] = { h: height };
+  });
+  grid.hiddenRows.forEach((hidden, rowIndex) => {
+    if (!hidden) return;
+    const entry = rowData[rowIndex] ?? {};
+    entry.hd = BooleanNumber.TRUE;
+    rowData[rowIndex] = entry;
+  });
+  return {
+    rowCount,
+    columnCount,
+    cellData,
+    rowData,
+    columnData,
+    defaultColumnWidth: DEFAULT_COLUMN_WIDTH,
+    defaultRowHeight: DEFAULT_ROW_HEIGHT,
+  };
+}
+
 function toWorkbookData(grid: Grid, index: number): Partial<IWorkbookData> {
   const styles: Record<string, IStyleData> = {};
   const styleIds = new Map<string, string>();
@@ -537,7 +601,8 @@ function toWorkbookData(grid: Grid, index: number): Partial<IWorkbookData> {
     sheets: {
       [SHEET_ID]: {
         id: SHEET_ID,
-        name: grid.title,
+        // 跨表引用的表名是目录名（sheet 身份），不是 meta.name 显示名。
+        name: grid.sheet,
         rowCount,
         columnCount,
         cellData,
@@ -683,6 +748,13 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   let shown: Grid | null = null;
   /** 决定“重建还是就地同步”的那一半身份：只有换表 / 换形状 / 冻结变了才重建；样式与列宽都就地同步。 */
   let shownKey = '';
+  /**
+   * 公式编辑中临时挂进当前 Univer 工作簿的表：sheet 目录名 → Univer sheetId。
+   *
+   * 只在 `pickSheetForFormula` 这条路径上用到（切表不重建、保住引擎的公式编辑器）；
+   * 正常换表仍然整份重建，重建时这个映射重置为当前表一张。
+   */
+  const pickSheetIds = new Map<string, string>();
   /** 我们最后一次认可的文本矩阵（改前的样子）；每次动作结束后前进。 */
   let baseline: string[][] = [];
   let counter = 0;
@@ -889,14 +961,15 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       else schedule();
     }),
   ];
+  const reportSelection = (): void => {
+    // 公式跨表点选期间活动表是临时挂进去的另一张，别把那张的坐标当成当前表的选区报给公式栏。
+    if (!activeSheetIsShown()) return;
+    selectionHandler?.(activeSelectionInfo());
+  };
   const selectionSubscription = [
-    univerAPI.addEvent(univerAPI.Event.SelectionChanged, () =>
-      selectionHandler?.(activeSelectionInfo()),
-    ),
+    univerAPI.addEvent(univerAPI.Event.SelectionChanged, reportSelection),
     // 点击 / 方向键走的是 `selectionMoveEnd$`（`SelectionChanged` 不一定发），两个都听。
-    univerAPI.addEvent(univerAPI.Event.SelectionMoveEnd, () =>
-      selectionHandler?.(activeSelectionInfo()),
-    ),
+    univerAPI.addEvent(univerAPI.Event.SelectionMoveEnd, reportSelection),
   ];
   /** 引擎自带的 undo 栈保持空：任何命令执行完都把它的历史清掉（唯一栈在主进程）。 */
   const commandSubscription = univerAPI.addEvent(univerAPI.Event.CommandExecuted, () => {
@@ -911,7 +984,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
    */
   let lastSelectionKey = '';
   const selectionPoller = setInterval(() => {
-    if (selectionHandler === null) return;
+    if (selectionHandler === null || !activeSheetIsShown()) return;
     const info = activeSelectionInfo();
     const key =
       info === null ? '' : `${info.kind}|${info.row}|${info.col}|${info.rows}|${info.cols}`;
@@ -2202,6 +2275,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     // 重算窗口 / 引擎正在算 / 填充进行中：这些期间的值变都来自引擎，不是用户。
     if (muted || fillInFlight || recalcPending || calculating || shown === null || handler === null)
       return;
+    if (!activeSheetIsShown()) return;
     const engine = engineFormulas();
     const current = readRenderedValues();
 
@@ -2277,8 +2351,110 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
 
   function schedule(): void {
     if (muted || fillInFlight || calculating || flushTimer !== null) return;
+    // 公式编辑中在别的表上点选引用：Univer 的活动表暂时不是 `shown` 那张，值变事件不是这次编辑的
+    // 落点（而且按 `shown` 的形状去读活动表会越界）；等引擎提交 / 取消后切回原表再收。
+    if (!activeSheetIsShown()) return;
     // 0ms 宏任务：Univer 一个动作可能发多次值变事件（撤销会回灌多块），排到栈退完之后统一算一次。
     flushTimer = setTimeout(flush, 0);
+  }
+
+  /** 当前活动表是不是 `shown`（公式跨表点选期间活动表会临时是另一张）。 */
+  function activeSheetIsShown(): boolean {
+    const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    return sheet !== undefined && sheet !== null && sheet.getSheetId() === SHEET_ID;
+  }
+
+  /**
+   * 现在是不是正在格子里编辑一个**公式**（编辑器已打开，且正文以 `=` 开头）。
+   *
+   * 读的是引擎的编辑器状态（`IEditorBridgeService` / `IEditorService`），不猜 DOM、不看按键历史：
+   * 引擎自己决定编辑器什么时候算打开，我们只问它。普通文本编辑（`abc`）返回 `false`，
+   * 换表仍走原来的整份重建路径，不改变已有行为。
+   */
+  function isEditingFormula(): boolean {
+    const workbook = univerAPI.getActiveWorkbook();
+    if (workbook === null) return false;
+    const sheet = workbook.getActiveSheet();
+    if (sheet === undefined) return false;
+    const injector = sheet.getInject();
+    const bridge = injector.get(IEditorBridgeService);
+    if (!bridge.isVisible()?.visible) return false;
+    const location = bridge.getEditLocation();
+    if (location === null || location === undefined) return false;
+    const editor = injector.get(IEditorService).getEditor(location.editorUnitId);
+    const stream = editor?.getDocumentDataModel()?.getBody()?.dataStream ?? '';
+    return stream.trimStart().startsWith('=');
+  }
+
+  /**
+   * 公式编辑中点侧栏换表：把目标表按需挂进当前工作簿并原生切过去，**不 dispose 工作簿**。
+   *
+   * 引擎的格内公式编辑器（`isSupportAcrossSheet: true`）会在当前工作簿的活动表上监听选区变化，
+   * 于是用户在刚切过去的表上点选 / 拖选时，引用（`Sheet2!A1` / `'My Sheet'!A1:B2`）由引擎自己插进
+   * 原表的公式编辑器；提交仍走同一条 `sheet.command.set-range-values` 闸门，Esc 原生取消并切回原表。
+   * 这里不碰快照、不产生事务、不改 dirty、不进撤销栈；临时挂的表没有公式，不触发重算。
+   */
+  function pickSheetForFormula(grid: Grid): boolean {
+    const workbook = univerAPI.getActiveWorkbook();
+    if (workbook === null || shown === null || !isEditingFormula()) return false;
+    const active = workbook.getActiveSheet();
+    const injector = active?.getInject();
+    const editing = injector?.get(IEditorBridgeService).getEditLocation();
+    if (injector === undefined || editing === null || editing === undefined) return false;
+    let sheetId = pickSheetIds.get(grid.sheet);
+    if (sheetId === undefined) {
+      if (grid.sheet === shown.sheet) {
+        sheetId = SHEET_ID;
+      } else {
+        const created = workbook.create(grid.sheet, renderedRows(grid), renderedColumns(grid), {
+          sheet: toPickSheetData(grid),
+        });
+        sheetId = created.getSheetId();
+        clearEngineUndoStack();
+      }
+      pickSheetIds.set(grid.sheet, sheetId);
+    }
+    const target = workbook.getSheetBySheetId(sheetId);
+    if (!target) return false;
+    workbook.setActiveSheet(target);
+    // 新挂出来的表还没有“普通选区”（公式编辑时的点选走 RefSelectionsService），而引擎在
+    // 往格内编辑器敲字时会拿普通选区做一次权限判定：没有选区就误判成“无权限编辑”弹窗。
+    // 所以给目标表补一个 A1 普通选区（fromCurrentSelection 绕过 ref 模式；只写选区、不碰值）。
+    const selections = injector.get(SheetsSelectionsService);
+    if (
+      selections.getCurrentLastSelection() === null ||
+      selections.getCurrentLastSelection() === undefined
+    ) {
+      const range = target.getRange(0, 0, 1, 1).getRange();
+      injector.get(ICommandService).syncExecuteCommand('sheet.operation.set-selections', {
+        unitId: workbook.getId(),
+        subUnitId: target.getSheetId(),
+        fromCurrentSelection: true,
+        selections: [
+          {
+            range,
+            primary: {
+              actualRow: 0,
+              actualColumn: 0,
+              isMerged: false,
+              isMergedMainCell: false,
+              startRow: 0,
+              startColumn: 0,
+              endRow: 0,
+              endColumn: 0,
+            },
+            style: null,
+          },
+        ],
+      });
+    }
+    clearEngineUndoStack();
+    // 点侧栏按钮会把 DOM 焦点从格内编辑器带走；把编辑器的 DOM 焦点与焦点上下文都拿回来，
+    // 否则接下来敲的键会被当成“在当前表新开一个单元格编辑”。
+    const editors = injector.get(IEditorService);
+    editors.getEditor(editing.editorUnitId)?.focus();
+    editors.focus(editing.editorUnitId);
+    return true;
   }
 
   return {
@@ -2294,6 +2470,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       }
       sync(grid);
     },
+    pickSheetForFormula,
     selection(): StyleSelection | null {
       const info = activeSelectionInfo();
       if (info === null) return null;
@@ -2375,6 +2552,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       univerAPI.getActiveWorkbook()?.dispose();
       shown = null;
       shownKey = '';
+      pickSheetIds.clear();
       rowHandler = null;
       freezeHandler = null;
       historyHandler = null;
@@ -2406,6 +2584,8 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     rejectedFormulas.clear();
     shown = grid;
     shownKey = key;
+    pickSheetIds.clear();
+    pickSheetIds.set(grid.sheet, SHEET_ID);
     baseline = sized(matrixOf(grid), renderedRows(grid), renderedColumns(grid));
     clearEngineUndoStack();
 

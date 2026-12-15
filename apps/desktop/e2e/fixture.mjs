@@ -177,6 +177,53 @@ export async function createFormulaEditFixtureWorkbook(options = {}) {
 }
 
 /**
+ * 公式点选引用 e2e 夹具：三张表 `calc` / `Sheet2` / `My Sheet`。
+ *
+ * `calc` 有一行文字与三行数据（A2=100、A3=50、A4=7；B 列文字；C4=9），
+ * 另外两张表带简单的文字 / 数字，用来做同表点选、跨表点选（含带引号的表名）与拖选区间。
+ * 断言落盘字节时直接把三张表的 `data.tsv` / `formula.tsv` 原始字节读回来比。
+ */
+export async function createFormulaClickFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-formula-click-e2e-'));
+  const dir = path.join(root, 'click-book');
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'calc',
+        rows: [row('a', 'b', 'c'), row(100, 'keep', ''), row(50, 'other', ''), row(7, 8, 9)],
+      },
+      {
+        name: 'Sheet2',
+        rows: [row('x', 'y'), row(11, 22), row(33, 44), row(55, 66)],
+      },
+      {
+        name: 'My Sheet',
+        rows: [row('m', 'n'), row(5, 6), row(7, 8), row(9, 10)],
+      },
+    ],
+  });
+  const file = (sheet, name) => path.join(dir, sheet, name);
+  return {
+    dir,
+    async calcDataBytes() {
+      return readFile(file('calc', 'data.tsv'));
+    },
+    async calcFormulaBytes() {
+      return readFile(file('calc', 'formula.tsv')).catch(() => null);
+    },
+    async sheetBytes(sheet) {
+      return {
+        data: await readFile(file(sheet, 'data.tsv')),
+        formula: await readFile(file(sheet, 'formula.tsv')).catch(() => null),
+      };
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
  * 算不出值的夹具：D2 的公式调一个不存在的函数，`data.tsv` 里的缓存值是 7。
  *
  * 口径是“宁可保留磁盘原值，也不静默写一个说不清的值”：打开后 D2 还是 7、不产生脏、

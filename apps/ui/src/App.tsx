@@ -287,6 +287,8 @@ export function App(): JSX.Element {
    * 所以它不进快照、不进 dirty，重开窗口就回到默认的一格草稿列。
    */
   const [draftColumns, setDraftColumns] = useState<Record<string, number>>({});
+  const draftColumnsRef = useRef(draftColumns);
+  draftColumnsRef.current = draftColumns;
   /** 冲突面板：`null` = 没打开。面板的条目由 `conflict-panel.ts` 投影，选边状态留在这里。 */
   const [conflictPanel, setConflictPanel] = useState<ConflictPanel | null>(null);
   const [conflictChoices, setConflictChoices] = useState<ConflictChoices>({});
@@ -1217,8 +1219,22 @@ export function App(): JSX.Element {
     registry.register(COMMAND_ID.review, openReview);
     registry.register(COMMAND_ID.importXlsx, beginImport);
     registry.register(COMMAND_ID.exportXlsx, runExport);
+    const selectSheetDir = (dir: string): void => {
+      // 公式编辑中点侧栏换表：不重建工作簿（否则引擎的公式编辑器连同草稿一起没了），
+      // 由适配器把目标表原生切过去，让用户在目标表上点选 / 拖选插入跨表引用。
+      // 切表本身不产生事务、不改 activeSheet 状态；提交 / Esc 后引擎自己切回原表。
+      const snapshot = stateRef.current.snapshot;
+      const target = snapshot?.sheets.find((sheet) => sheet.dir === dir);
+      if (snapshot !== null && snapshot !== undefined && target !== undefined) {
+        const targetGrid = toGrid(snapshot, dir, {
+          columns: (draftColumnsRef.current[dir] ?? 0) + 1,
+        });
+        if (adapterRef.current?.pickSheetForFormula(targetGrid)) return;
+      }
+      setActiveSheet(dir);
+    };
     registry.register(COMMAND_ID.selectSheet, (arg) => {
-      if (arg !== undefined) setActiveSheet(arg);
+      if (arg !== undefined) selectSheetDir(arg);
     });
     registry.register(COMMAND_ID.nextSheet, () => {
       const current = stateRef.current;
@@ -1226,7 +1242,7 @@ export function App(): JSX.Element {
       if (sheets.length === 0) return;
       const index = sheets.findIndex((sheet) => sheet.dir === current.activeSheet);
       const next = sheets[(index + 1) % sheets.length];
-      if (next !== undefined) setActiveSheet(next.dir);
+      if (next !== undefined) selectSheetDir(next.dir);
     });
     registry.register(COMMAND_ID.undo, () => runHistory('undo'));
     registry.register(COMMAND_ID.redo, () => runHistory('redo'));
