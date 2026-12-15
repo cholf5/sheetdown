@@ -263,3 +263,39 @@
     审阅只描述语义改动；这是有意的。
   - 样式选择器因行 / 列重映射改名暂时呈现为"删除 + 新增"；`.trash/` 目标目录名显示到目录级。
   - 设计全文见 [`docs/design/review.md`](design/review.md)。
+
+### ADR-014：公式引用校验（warn）与诊断跳转（只读视图动作）
+
+- **状态**：已采纳（2026-12-15）
+- **决策**：
+  1. **四个新诊断码全部 warn**：`formula/ref-sheet-missing`（引用不存在的表）、`formula/ref-self`
+     （直接引用自己所在格）、`formula/ref-cycle`（公式格循环引用）、`formula/ref-unparsed`
+     （扫描器不认识的写法）。`formula/not-verified` 的语义不变：仍不验算，值以 `data.tsv` 为准。
+  2. **复用 `packages/codec/src/formula-refs.ts` 的 `scanFormulaReferences`**，校验规则作为纯函数
+     放在 `@sheetdown/check`（`checkFormulaReferences`），由 `openWorkbook` 汇总进 issue；不另写解析器。
+  3. **宁缺勿滥**：不报“引用了空格子 / 非公式格 / 合法表上的空区间”；扫描器对一条公式报出任何
+     不认识写法时，只发 `formula/ref-unparsed` 点名未验片段，不拿其余解析结果猜错。
+  4. **环：每条环一条诊断**，消息写出完整闭环路径（跨表时写 `表!格`）；自引用单列 `ref-self`，
+     不重复报环。表名匹配精确优先、其次大小写不敏感（引号与 `''` 已由扫描器还原）。
+  5. **位置复用现有 `sheet` / `row` / `col` 字段**（不改 `sd check --json` 字段形状、不升 version）：
+     `file` 仍是公式所在表的 `formula.tsv`，`sheet` / `row` / `col` 指向引用目标格（1 起算）；缺表时
+     `sheet` 是被引用表名。`ref-unparsed` 的目标是公式格本身。
+  6. **诊断跳转是纯视图动作**：`apps/ui/src/diagnostic-target.ts` 从 `CheckIssue` 取结构化坐标，
+     点击 / 键盘激活后切表 + 选中单元格（跨表引用切到目标表）；目标表不存在时不跳，状态栏说明原因。
+     不产生事务、不改 dirty、不推进 revision、不进撤销栈、不写盘。
+- **理由**：
+  - 都在 `warn` 才不破坏“表格改名 / 删表后仍可保存、改名护栏只警告”的现有口径；`formula.tsv` 文本
+    本身合法，error 会经保存闸门把用户锁死。
+  - 只报确定的错，避免数据表里大量合法的“指向待填列 / 空单元格”引用把诊断面板刷屏。
+  - 位置直接进既有 JSON 字段，不破坏 `sd check --json` v1 契约，UI 也不必解析中文消息。
+  - 跳转不写事务，是因为“看某一格”不该改变文档语义，也不该污染撤销历史。
+- **替代方案**：
+  - 把引用缺失 / 环设为 error：会阻断保存（尤其改名后旧引用），拒绝。
+  - 新增 `targetSheet` / `targetRow` 等 JSON 字段并升 contract version：字段形状是契约，现有字段已能
+    表达目标格；拒绝在本轮扩容。
+  - 在 UI 里解析 message 找坐标：文案会变且不可靠；拒绝。
+- **后果**：
+  - 环检测对单个工作簿最多报 500 条、DFS 步数有上限（病理级稠密引用图会少报而不是卡死）；正常表格无感。
+  - 含扫描器不认识写法的公式只得到 `ref-unparsed`（其余引用问题可能漏报，但会明确提示该条未验证）。
+  - 诊断面板里 `formula/ref-*` 的 `sheet` 是目标表而不是 `file` 所在的公式表；公式所属格写在消息里。
+  - 设计口径见 `spec/codes.md` 与 `apps/ui/README.md` 的「诊断面板」。

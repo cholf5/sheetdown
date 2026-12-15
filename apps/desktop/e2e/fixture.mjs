@@ -810,3 +810,117 @@ export async function createFreezeFixtureWorkbook() {
     },
   };
 }
+
+/**
+ * 公式引用校验 e2e 夹具 A：`calc!B2` 引用不存在的 `Sheet9!A1`。
+ * 诊断应点名公式与坐标；因为目标表不存在，点击不该跳转，只在状态栏说清楚。
+ */
+export async function createMissingSheetRefFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-ref-missing-e2e-'));
+  const dir = path.join(root, 'missing-ref-book');
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'calc',
+        rows: [row('a', 'b'), row(1, 2), row(3, 4)],
+        formulas: [{ coordinate: { row: 2, col: 2 }, source: '=Sheet9!A1' }],
+      },
+    ],
+  });
+  return {
+    dir,
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
+ * 公式引用校验 e2e 夹具 B：`A1 = =A1` 自引用；`B1 = =C1` / `C1 = =B1` 两格循环。
+ * 诊断面板应同时出现 ref-self 与 ref-cycle 两条；点击分别跳到 A1 / C1。
+ */
+export async function createFormulaRefCycleFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-ref-cycle-e2e-'));
+  const dir = path.join(root, 'cycle-ref-book');
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'calc',
+        rows: [row('a', 'b', 'c'), row(1, 2, 3), row(4, 5, 6)],
+        formulas: [
+          { coordinate: { row: 1, col: 1 }, source: '=A1' },
+          { coordinate: { row: 1, col: 2 }, source: '=C1' },
+          { coordinate: { row: 1, col: 3 }, source: '=B1' },
+        ],
+      },
+    ],
+  });
+  return {
+    dir,
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
+ * 公式引用校验 e2e 夹具 C：跨表两格环 `calc!A1 → items!B2 → calc!A1`。
+ * 点击循环诊断应切到被引用的 `items` 表并选中 B2。
+ */
+export async function createCrossSheetCycleFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-ref-cross-e2e-'));
+  const dir = path.join(root, 'cross-ref-book');
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'calc',
+        rows: [row('a', 'b'), row(1, 2)],
+        formulas: [{ coordinate: { row: 1, col: 1 }, source: '=items!B2' }],
+      },
+      {
+        name: 'items',
+        rows: [row('x', 'y'), row(3, 4)],
+        formulas: [{ coordinate: { row: 2, col: 2 }, source: '=calc!A1' }],
+      },
+    ],
+  });
+  return {
+    dir,
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
+ * 公式引用校验 e2e 夹具 D：一切正常的工作簿（防误报回归）。
+ * `calc` 的公式只引用本表普通格与合法区间（含 `$`、区间、跨行），另一张 `My Sheet` 存在但不被引用；
+ * 缓存值与算出来的值一致，打开时不产生重算改动。
+ */
+export async function createCleanFormulaRefsFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-ref-clean-e2e-'));
+  const dir = path.join(root, 'clean-ref-book');
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'calc',
+        rows: [row('h1', 'h2', 'h3'), row(1, 2, 3), row(4, 5, 8)],
+        formulas: [
+          { coordinate: { row: 2, col: 3 }, source: '=SUM($A$2:B2)' },
+          { coordinate: { row: 3, col: 2 }, source: '=SUM(A2:A3)' },
+          { coordinate: { row: 3, col: 3 }, source: '=A3*2' },
+        ],
+      },
+      {
+        name: 'My Sheet',
+        rows: [row('x'), row(2)],
+      },
+    ],
+  });
+  return {
+    dir,
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}

@@ -1,4 +1,5 @@
 import {
+  type CheckIssue,
   colName,
   type DiscardFeature,
   MAX_FONT_SIZE_PT,
@@ -44,6 +45,7 @@ import {
   conflictPanelOf,
   mergeChoicesOf,
 } from './conflict-panel';
+import { diagnosticCellTarget, resolveSheetDir } from './diagnostic-target';
 import {
   columnCountArgument,
   columnTargetFromSelection,
@@ -352,6 +354,30 @@ export function App(): JSX.Element {
       if (current !== null && next.sheets.some((sheet) => sheet.dir === current)) return current;
       return next.sheets[0]?.dir ?? null;
     });
+  }, []);
+
+  /**
+   * 从诊断条目跳到目标格：只切表 / 选区（视图动作），不产生事务、不改 dirty、不进撤销栈。
+   * 目标表不存在时明确说清楚、不跳。
+   */
+  const jumpToDiagnostic = useCallback((issue: CheckIssue): void => {
+    const target = diagnosticCellTarget(issue);
+    if (target === null) return;
+    const sheets = stateRef.current.snapshot?.sheets ?? [];
+    const sheetDir = resolveSheetDir(sheets, target.sheet);
+    if (sheetDir === null) {
+      setStatus(keyText('diagnostics.jumpMissingSheet', { sheet: target.sheet }));
+      return;
+    }
+    const row = target.row - 1;
+    const col = target.col - 1;
+    if (stateRef.current.activeSheet === sheetDir) {
+      adapterRef.current?.selectCell(row, col);
+    } else {
+      // 换表会让网格整份重建；选区等重建完再落，不能落在旧表上。
+      setActiveSheet(sheetDir);
+      adapterRef.current?.selectCellAfterRebuild(row, col);
+    }
   }, []);
 
   const context = useCallback((): CommandContext => {
@@ -2015,22 +2041,42 @@ export function App(): JSX.Element {
             </ul>
           )}
           <ul>
-            {issues.map((issue) => (
-              <li
-                key={`${issue.code}|${issue.file}|${issue.sheet ?? ''}|${issue.row ?? ''}|${issue.col ?? ''}|${issue.message}`}
-                data-code={issue.code}
-                data-level={issue.level}
-              >
-                <span className={`level level-${issue.level}`}>{issue.level}</span>
-                <code>{issue.code}</code>
-                <span className="where">
-                  {[issue.file, issue.sheet, issue.row, issue.col]
-                    .filter((part) => part !== undefined && part !== '')
-                    .join(':')}
-                </span>
-                <span className="message">{issue.message}</span>
-              </li>
-            ))}
+            {issues.map((issue) => {
+              const target = diagnosticCellTarget(issue);
+              const jumpable = target !== null;
+              return (
+                <li
+                  key={`${issue.code}|${issue.file}|${issue.sheet ?? ''}|${issue.row ?? ''}|${issue.col ?? ''}|${issue.message}`}
+                  data-code={issue.code}
+                  data-level={issue.level}
+                  data-jump-sheet={target?.sheet}
+                  data-jump-row={target?.row}
+                  data-jump-col={target?.col}
+                  className={jumpable ? 'diagnostic-jumpable' : undefined}
+                  role={jumpable ? 'button' : undefined}
+                  tabIndex={jumpable ? 0 : undefined}
+                  onClick={jumpable ? () => jumpToDiagnostic(issue) : undefined}
+                  onKeyDown={
+                    jumpable
+                      ? (event) => {
+                          if (event.key !== 'Enter' && event.key !== ' ') return;
+                          event.preventDefault();
+                          jumpToDiagnostic(issue);
+                        }
+                      : undefined
+                  }
+                >
+                  <span className={`level level-${issue.level}`}>{issue.level}</span>
+                  <code>{issue.code}</code>
+                  <span className="where">
+                    {[issue.file, issue.sheet, issue.row, issue.col]
+                      .filter((part) => part !== undefined && part !== '')
+                      .join(':')}
+                  </span>
+                  <span className="message">{issue.message}</span>
+                </li>
+              );
+            })}
             {issues.length === 0 && <li data-testid="no-issues">{t('diagnostics.noIssues')}</li>}
           </ul>
         </section>

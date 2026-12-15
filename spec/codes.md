@@ -26,6 +26,8 @@ workbook/no-sheets           workbook/legacy-sd-file     sheet/future-version
 sheet/unknown-key            tsv/literal-edge-space      tsv/escaped-quote
 style/empty-sheet            style/selector-out-of-range formula/empty-file
 formula/out-of-range         formula/not-verified        layout/not-canonical
+formula/ref-sheet-missing    formula/ref-self             formula/ref-cycle
+formula/ref-unparsed
 ```
 
 ## 应用层（不属于格式校验，桌面端使用）
@@ -96,7 +98,29 @@ transaction/bad-style  transaction/bad-meta  transaction/bad-formula
 | `formula/empty-file` | warn | `parseFormulaTsv` | 文件存在但没有内容，应该删掉 |
 | `formula/out-of-range` | warn | `checkFormulas` | 坐标超出 sheet 当前数据范围，已裁剪 |
 | `formula/not-verified` | warn | `parseFormulaTsv` | 只要有公式就发一条：值以 data.tsv 为准，本工具不验算 |
+| `formula/ref-sheet-missing` | warn | `checkFormulaReferences`（由 `openWorkbook` 汇总） | 公式引用了不存在的表（大小写 / 带引号表名归一后仍不存在）；点名公式所在格、公式原文与引用片段 |
+| `formula/ref-self` | warn | `checkFormulaReferences` | 公式直接引用了自己所在的格（`A1 = A1`，含区间 / 整行 / 整列 / 带表名前缀覆盖到自己） |
+| `formula/ref-cycle` | warn | `checkFormulaReferences` | 公式格之间的循环引用；每条环一条诊断，消息给出完整的 `表!格 → … → 表!格` 闭环路径 |
+| `formula/ref-unparsed` | warn | `checkFormulaReferences` | 引用扫描器（`scanFormulaReferences`）遇到确定不认识的写法；点名公式、位置与没验的片段，不猜 |
 | `layout/not-canonical` | warn | `checkWorkbook`（原语在 `@sheetdown/check`） | 字节不是规范形态但语义没问题（CRLF、行末多余制表符、TOML 重排或注释、style 多行写法、formula 乱序）；该文件已有 error 时不发 |
+
+### 公式引用校验（`formula/ref-*`）
+
+`formula/ref-*` 只看公式里写出来的 A1 引用是否指向存在的表 / 自己 / 成环，**不求值**：
+`formula/not-verified` 的含义不变——值仍以 `data.tsv` 为准，公式只是旁路记录。
+
+- **一律 warn**：`formula.tsv` 的文本本身合法，这些是语义上的坏引用，不阻断保存 / 格式化 / 导出；
+  表（sheet 目录）改名后旧引用会暂时悬空，而改名护栏本来也只给 warning。
+- **不报**“引用了空格子 / 非公式格”：数据表里指向空白列或待填单元格是常态；也引用合法表上
+  但内容为空的区间不报。
+- **位置字段**：这四类码的 `file` 仍是公式所在表的 `formula.tsv`；`sheet` / `row` / `col`
+  （1 起算）指向**引用目标格**（桌面端跳转落点）。表不存在时 `sheet` 就是那个被引用的表名，
+  消息里同时点名公式所在格与公式原文。`formula/ref-unparsed` 没有可验证的目标，落点是公式格本身。
+- **`ref-cycle`**：每条环诊断一条，消息写出环上全部格与闭环（如 `A1 → B1 → A2 → A1`）；
+  跨表环的格写成 `表!格`。`A1 = A1` 归 `ref-self`，不同时再报一条环。
+- **`ref-unparsed`**：扫描器（`packages/codec/src/formula-refs.ts` 的 `scanFormulaReferences`）
+  对命名区域、`INDIRECT`、外部工作簿 `[Book]Sheet!A1`、结构化引用、未闭合引号等给出问题；
+  该条公式只报 `ref-unparsed`（点名出错位置与片段的原文），不再拿剩下的解析结果去猜别的错。
 
 `data.tsv` 的非法转义用两个细分码：`tsv/unknown-escape`（未知序列）、`tsv/lone-escape`（结尾孤立反斜杠），
 都属于契约。`tsv/invalid` 留给"整个文件解析失败、但说不上具体哪个转义"的情形。

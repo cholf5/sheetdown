@@ -575,6 +575,16 @@ body {
   color: #374151;
 }
 
+.diagnostics li.diagnostic-jumpable {
+  cursor: pointer;
+}
+
+.diagnostics li.diagnostic-jumpable:hover,
+.diagnostics li.diagnostic-jumpable:focus-visible {
+  background: #eef2f7;
+  outline: none;
+}
+
 .level {
   min-width: 44px;
   font-size: 11px;

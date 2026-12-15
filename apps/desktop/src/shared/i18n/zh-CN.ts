@@ -448,6 +448,7 @@ export const zhCN = {
   'diagnostics.title': '诊断',
   'diagnostics.summary': '{errors} error · {warnings} warn',
   'diagnostics.noIssues': '没有诊断问题。',
+  'diagnostics.jumpMissingSheet': '引用的表「{sheet}」不存在，无法跳转。',
   'gridMenu.aria': '行 / 列',
   'gridMenu.hintSelected': '隐藏 / 取消隐藏作用于当前选中的整行 / 整列',
   'gridMenu.hintDefault': '加行 / 加列不需要选区；隐藏与取消隐藏要先点列标或行号',

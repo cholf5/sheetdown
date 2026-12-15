@@ -14,7 +14,9 @@ import type { ParsedStyle, SheetExtent } from './style.js';
 /**
  * 汇总诊断：在格式层诊断上加"哪个文件 / 哪个 sheet"。
  *
- * `file` 是相对 workbook 根的路径（如 `items/meta.toml`），`sheet` 是 sheet 目录名。
+ * `file` 是相对 workbook 根的路径（如 `items/meta.toml`），`sheet` 是 sheet 目录名；
+ * 公式引用校验（`formula/ref-*`）例外：`sheet` / `row` / `column` 指向引用目标格（跳转落点），
+ * 引用不存在的表时 `sheet` 是那个被引用的表名（无法跳转）。
  */
 export interface WorkbookIssue {
   readonly level: IssueLevel;

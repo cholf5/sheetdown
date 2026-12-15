@@ -4,6 +4,7 @@
  * 一个 sheet 出错不中断整轮读取：坏的那个进 issues，其他 sheet 照常读出来。
  */
 
+import { checkFormulaReferences } from '@sheetdown/check';
 import {
   checkFormulas,
   checkStyle,
@@ -190,6 +191,21 @@ export async function openWorkbook(storage: Storage, dir: string): Promise<Opene
   }
 
   sheets.sort(compareSheetRefs);
+
+  // 公式引用校验要看见整个 workbook 的所有 sheet，所以在全部读完之后做。
+  // 这些诊断的 file 是公式所在表的 formula.tsv；sheet/row/column 指向引用目标格
+  // （`sheet` 为不存在的表名时表示无法跳转），细节见 spec/codes.md。
+  for (const issue of checkFormulaReferences(sheets)) {
+    issues.push({
+      level: issue.level,
+      code: issue.code,
+      message: issue.message,
+      file: `${issue.sourceSheet}/${FORMULA_FILE}`,
+      sheet: issue.targetSheet,
+      row: issue.targetRow,
+      column: issue.targetCol,
+    });
+  }
 
   if (sheets.length === 0) {
     issues.push({

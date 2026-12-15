@@ -487,6 +487,7 @@ export const en = {
   'diagnostics.title': 'Diagnostics',
   'diagnostics.summary': '{errors} error · {warnings} warn',
   'diagnostics.noIssues': 'No diagnostic issues.',
+  'diagnostics.jumpMissingSheet': 'Referenced sheet "{sheet}" does not exist; cannot jump.',
   'gridMenu.aria': 'Rows / Columns',
   'gridMenu.hintSelected': 'Hide / unhide applies to the currently selected full rows / columns',
   'gridMenu.hintDefault':

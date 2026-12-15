@@ -12,4 +12,10 @@ export {
   type ManagedFileKind,
   managedFileKind,
 } from './canonical.js';
+export {
+  checkFormulaReferences,
+  type FormulaReferenceIssue,
+  type FormulaReferenceIssueCode,
+  type FormulaReferenceSheet,
+} from './formula-references.js';
 export { managedFileSemanticsEqual } from './semantics.js';
