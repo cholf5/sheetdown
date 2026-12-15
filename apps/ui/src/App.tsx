@@ -47,6 +47,13 @@ import {
 } from './conflict-panel';
 import { diagnosticCellTarget, resolveSheetDir } from './diagnostic-target';
 import {
+  type FindDirection,
+  type FindMatch,
+  findMatches,
+  planReplace,
+  stepMatchIndex,
+} from './find-replace';
+import {
   columnCountArgument,
   columnTargetFromSelection,
   columnTransaction,
@@ -222,6 +229,33 @@ const COLUMN_ITEMS: readonly CommandId[] = [
   COMMAND_ID.deleteColumns,
 ];
 
+interface FindUiState {
+  readonly open: boolean;
+  readonly mode: 'find' | 'replace';
+  readonly query: string;
+  readonly replacement: string;
+  readonly caseSensitive: boolean;
+}
+
+interface FindViewState {
+  readonly matches: readonly FindMatch[];
+  readonly cursor: number;
+}
+
+interface FindViewStore extends FindViewState {
+  readonly sourceGrid: Grid | null;
+  readonly query: string;
+  readonly caseSensitive: boolean;
+}
+
+const CLOSED_FIND_VIEW: FindViewStore = {
+  matches: [],
+  cursor: -1,
+  sourceGrid: null,
+  query: '',
+  caseSensitive: false,
+};
+
 const ALIGN_LABEL_KEYS = {
   left: 'align.left',
   center: 'align.center',
@@ -345,6 +379,20 @@ export function App(): JSX.Element {
   /** 审阅面板开着时快捷键一律不跑（Esc 关面板除外），同冲突面板的模态口径。 */
   const reviewRef = useRef<{ readonly busy: boolean } | null>(null);
   reviewRef.current = reviewModel === null ? null : { busy: reviewBusy };
+  /** 查找 / 替换浮条：纯视图状态，不进快照、不动 dirty、不写盘 */
+  const [findUi, setFindUi] = useState<FindUiState>({
+    open: false,
+    mode: 'find',
+    query: '',
+    replacement: '',
+    caseSensitive: false,
+  });
+  const findUiRef = useRef<FindUiState>(findUi);
+  const [findView, setFindView] = useState<FindViewState>({ matches: [], cursor: -1 });
+  const findViewRef = useRef<FindViewStore>(CLOSED_FIND_VIEW);
+  const findBarRef = useRef<HTMLDivElement | null>(null);
+  /** 打开浮条前网格里获得焦点的元素；Esc 关闭时把键盘焦点还回去。 */
+  const findReturnFocusRef = useRef<HTMLElement | null>(null);
 
   const applySnapshot = useCallback((next: WorkbookSnapshot | null) => {
     // 换了一个 workbook：加列拓出来的宽度不再属于新文档（D 列存不存在是每张表自己的事）。
@@ -383,6 +431,110 @@ export function App(): JSX.Element {
       adapterRef.current?.selectCellAfterRebuild(row, col);
     }
   }, []);
+
+  /* ------------------------------------------------------------ 查找 / 替换 */
+
+  const updateFindUi = useCallback((patch: Partial<FindUiState>): void => {
+    const next: FindUiState = { ...findUiRef.current, ...patch };
+    findUiRef.current = next;
+    setFindUi(next);
+  }, []);
+
+  const publishFindView = useCallback((next: FindViewStore): void => {
+    findViewRef.current = next;
+    setFindView({ matches: next.matches, cursor: next.cursor });
+  }, []);
+
+  /**
+   * 重算命中（读快照投影出来的 `grid`，不发 IPC、不读盘）。
+   * `direction` 给了就按「上一个 / 下一个」移动当前命中并把命中的格选中、滚到可见；
+   * 没给就只刷新计数与命中表（查询 / 选项 / 数据变了时把当前下标复位）。
+   */
+  const syncFind = useCallback(
+    (direction?: FindDirection): void => {
+      const ui = findUiRef.current;
+      const grid = gridRef.current;
+      if (!ui.open || grid === null) {
+        publishFindView({ ...CLOSED_FIND_VIEW, query: ui.query, caseSensitive: ui.caseSensitive });
+        return;
+      }
+      const prev = findViewRef.current;
+      const criteriaChanged =
+        prev.query !== ui.query ||
+        prev.caseSensitive !== ui.caseSensitive ||
+        prev.sourceGrid !== grid;
+      const matches = criteriaChanged
+        ? findMatches(grid, ui.query, { caseSensitive: ui.caseSensitive })
+        : prev.matches;
+      let cursor = criteriaChanged ? -1 : prev.cursor;
+      if (direction !== undefined) {
+        cursor = stepMatchIndex(cursor, matches.length, direction);
+        const match = cursor >= 0 ? matches[cursor] : undefined;
+        publishFindView({
+          matches,
+          cursor,
+          sourceGrid: grid,
+          query: ui.query,
+          caseSensitive: ui.caseSensitive,
+        });
+        if (match !== undefined) adapterRef.current?.selectCell(match.row, match.col);
+        return;
+      }
+      if (cursor >= matches.length) cursor = -1;
+      publishFindView({
+        matches,
+        cursor,
+        sourceGrid: grid,
+        query: ui.query,
+        caseSensitive: ui.caseSensitive,
+      });
+    },
+    [publishFindView],
+  );
+
+  const openFind = useCallback(
+    (mode: 'find' | 'replace'): void => {
+      const current = stateRef.current;
+      const sheets = current.snapshot?.sheets ?? [];
+      if (current.snapshot === null || sheets.length === 0) return;
+      if (!findUiRef.current.open) {
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && containerRef.current?.contains(active)) {
+          findReturnFocusRef.current = active;
+        } else {
+          findReturnFocusRef.current =
+            containerRef.current?.querySelector<HTMLElement>('[data-u-comp="render-canvas"]') ??
+            null;
+        }
+      }
+      // 不把键盘焦点从网格抢到输入框：打开后直接打字由 window 捕获阶段的路由写进查询框，
+      // 用户也可以自己点输入框（那时按普通输入框工作）。
+      updateFindUi({ open: true, mode });
+      syncFind();
+    },
+    [syncFind, updateFindUi],
+  );
+
+  const closeFind = useCallback((): void => {
+    if (!findUiRef.current.open) return;
+    updateFindUi({ open: false });
+    publishFindView({
+      ...CLOSED_FIND_VIEW,
+      query: findUiRef.current.query,
+      caseSensitive: findUiRef.current.caseSensitive,
+    });
+    const returnTo = findReturnFocusRef.current;
+    findReturnFocusRef.current = null;
+    if (returnTo?.isConnected) returnTo.focus();
+    else adapterRef.current?.focusGrid();
+  }, [publishFindView, updateFindUi]);
+
+  const navigateFind = useCallback(
+    (direction: FindDirection): void => {
+      syncFind(direction);
+    },
+    [syncFind],
+  );
 
   const context = useCallback((): CommandContext => {
     const current = stateRef.current;
@@ -633,6 +785,87 @@ export function App(): JSX.Element {
     adapterRef.current?.noteApply();
     return window.sheetdown.apply(transaction);
   }, []);
+
+  const replaceOne = useCallback(async (): Promise<void> => {
+    const ui = findUiRef.current;
+    const grid = gridRef.current;
+    if (!ui.open || grid === null || ui.query === '') return;
+    const matches = findMatches(grid, ui.query, { caseSensitive: ui.caseSensitive });
+    const prev = findViewRef.current;
+    const same =
+      prev.query === ui.query &&
+      prev.caseSensitive === ui.caseSensitive &&
+      prev.sourceGrid === grid;
+    const cursor = same && prev.cursor >= 0 && prev.cursor < matches.length ? prev.cursor : 0;
+    const target = matches[cursor];
+    publishFindView({
+      matches,
+      cursor: target === undefined ? -1 : cursor,
+      sourceGrid: grid,
+      query: ui.query,
+      caseSensitive: ui.caseSensitive,
+    });
+    if (target === undefined) {
+      setStatus(keyText('find.noMatches'));
+      return;
+    }
+    const plan = planReplace(
+      grid,
+      ui.query,
+      ui.replacement,
+      {
+        caseSensitive: ui.caseSensitive,
+      },
+      target,
+    );
+    if (plan.transaction === null) {
+      setStatus(
+        plan.skippedFormulas > 0
+          ? keyText('find.skippedFormulas', { count: plan.skippedFormulas })
+          : keyText('find.nothingReplaced'),
+      );
+      return;
+    }
+    const outcome = await applyTransaction(plan.transaction);
+    const warnings = reportApply(outcome);
+    if (warnings !== null) {
+      const parts: UiText[] = [keyText('find.replacedOne')];
+      if (plan.skippedFormulas > 0) {
+        parts.push(keyText('find.skippedFormulas', { count: plan.skippedFormulas }));
+      }
+      setStatus(withWarnings({ kind: 'list', parts }, warnings));
+    }
+  }, [applyTransaction, publishFindView, reportApply]);
+
+  const replaceAll = useCallback(async (): Promise<void> => {
+    const ui = findUiRef.current;
+    const grid = gridRef.current;
+    if (!ui.open || grid === null || ui.query === '') return;
+    const plan = planReplace(grid, ui.query, ui.replacement, {
+      caseSensitive: ui.caseSensitive,
+    });
+    if (plan.transaction === null) {
+      setStatus(
+        plan.skippedFormulas > 0
+          ? keyText('find.skippedFormulas', { count: plan.skippedFormulas })
+          : keyText('find.nothingReplaced'),
+      );
+      return;
+    }
+    const outcome = await applyTransaction(plan.transaction);
+    const warnings = reportApply(outcome);
+    if (warnings !== null) {
+      const parts: UiText[] = [
+        keyText(plan.replaced === 1 ? 'find.replacedOne' : 'find.replacedMany', {
+          count: plan.replaced,
+        }),
+      ];
+      if (plan.skippedFormulas > 0) {
+        parts.push(keyText('find.skippedFormulas', { count: plan.skippedFormulas }));
+      }
+      setStatus(withWarnings({ kind: 'list', parts }, warnings));
+    }
+  }, [applyTransaction, reportApply]);
 
   /** 目录名由用户确认后才写盘；目标是新窗口，所以这里只报结果、不换当前快照。 */
   const submitImport = useCallback(async (): Promise<void> => {
@@ -1246,6 +1479,8 @@ export function App(): JSX.Element {
     });
     registry.register(COMMAND_ID.undo, () => runHistory('undo'));
     registry.register(COMMAND_ID.redo, () => runHistory('redo'));
+    registry.register(COMMAND_ID.find, () => openFind('find'));
+    registry.register(COMMAND_ID.replace, () => openFind('replace'));
     registry.register(COMMAND_ID.styleBold, () => runStyle('bold'));
     registry.register(COMMAND_ID.styleItalic, () => runStyle('italic'));
     registry.register(COMMAND_ID.styleUnderline, () => runStyle('underline'));
@@ -1286,6 +1521,7 @@ export function App(): JSX.Element {
     runAppendColumns,
     runRowOp,
     runColumnOp,
+    openFind,
   ]);
 
   // 挂载时拉一次 + 订阅推送：推送与拉取谁先到都不会把界面留空。
@@ -1373,6 +1609,44 @@ export function App(): JSX.Element {
         }
         return;
       }
+      // 查找 / 替换浮条开着时：Esc 关闭并把焦点还回网格；焦点不在浮条里时把可打印键、
+      // Backspace 与 Enter 直接路由给查找（网格保持自己的焦点，不弹格内编辑器）。
+      const find = findUiRef.current;
+      if (find.open) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          closeFind();
+          return;
+        }
+        const printable =
+          !event.ctrlKey && !event.metaKey && !event.altKey && event.key.length === 1;
+        const inBar =
+          event.target instanceof Node && findBarRef.current?.contains(event.target) === true;
+        if (!inBar && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            navigateFind(event.shiftKey ? 'previous' : 'next');
+            return;
+          }
+          if (event.key === 'Backspace') {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            if (!event.isComposing) {
+              const trimmed = Array.from(findUiRef.current.query).slice(0, -1).join('');
+              updateFindUi({ query: trimmed });
+            }
+            return;
+          }
+          if (printable && !event.isComposing) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            updateFindUi({ query: findUiRef.current.query + event.key });
+            return;
+          }
+        }
+      }
       // 撤销 / 重做：不论栈是否为空都先吞掉按键，绝不交给引擎自己的 undo 栈。
       const historyDirection: 'undo' | 'redo' | null = matchesAccelerator('CmdOrCtrl+Z', event)
         ? 'undo'
@@ -1403,7 +1677,7 @@ export function App(): JSX.Element {
     };
     window.addEventListener('keydown', onKeyDown, { capture: true });
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
-  }, [registry, runHistory]);
+  }, [registry, runHistory, closeFind, navigateFind, updateFindUi]);
 
   // Univer 只在"真的有事要画"的时候初始化：空状态不该先付一遍网格引擎的启动成本，
   // 也不该让它的骨架屏盖在欢迎面板上抢点击。
@@ -1483,6 +1757,27 @@ export function App(): JSX.Element {
     if (adapter === null || grid === null) return;
     adapter.project(grid);
   }, [grid]);
+
+  // 查找防抖：输入停顿 120ms 后再重算命中，5000 行的表不会每敲一个字符就扫一遍。
+  // Enter / Shift+Enter / 替换动作会同步重算一次（见 syncFind / replaceOne / replaceAll），不依赖这个定时器。
+  useEffect(() => {
+    if (!findUi.open) return;
+    if (grid === null) return;
+    const pendingQuery = findUi.query;
+    const pendingCase = findUi.caseSensitive;
+    const timer = setTimeout(() => {
+      // 真正重算时从 ref 读最新值；引用闭包变量是为了在它们变化时重置防抖计时。
+      void pendingQuery;
+      void pendingCase;
+      syncFind();
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [findUi.open, findUi.query, findUi.caseSensitive, grid, syncFind]);
+
+  // 没有 workbook / 没表时浮条不再显示：同步收起，避免键盘还被一条看不见的浮条截走。
+  useEffect(() => {
+    if (findUi.open && (snapshot === null || snapshot.sheets.length === 0)) closeFind();
+  }, [snapshot, findUi.open, closeFind]);
 
   // 把选区左上格 / 当前表冻结值同步给主进程：原生「视图」菜单的 enabled 判据要用它。
   // 当前表的冻结值只读这张表自己的 meta（`snapshot` 里那张），换表自然换成另一张的值。
@@ -1922,6 +2217,125 @@ export function App(): JSX.Element {
         )}
         <div className="grid-wrap" data-testid="grid-wrap">
           <div className="grid" ref={containerRef} data-testid="grid" />
+          {findUi.open && snapshot !== null && sheets.length > 0 && (
+            <search
+              ref={findBarRef}
+              className="find-bar"
+              data-testid="find-bar"
+              aria-label={t('find.aria')}
+            >
+              <div className="find-row">
+                <input
+                  className="find-input"
+                  data-testid="find-input"
+                  aria-label={t('find.inputAria')}
+                  placeholder={t('find.placeholder')}
+                  value={findUi.query}
+                  onChange={(event) => updateFindUi({ query: event.target.value })}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing) return;
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      navigateFind(event.shiftKey ? 'previous' : 'next');
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      closeFind();
+                    }
+                  }}
+                />
+                <span className="find-count" data-testid="find-count">
+                  {`${findView.cursor >= 0 && findView.matches.length > 0 ? findView.cursor + 1 : 0}/${findView.matches.length}`}
+                </span>
+                <button
+                  type="button"
+                  className="style-btn"
+                  data-testid="find-prev"
+                  title={t('find.prev')}
+                  aria-label={t('find.prev')}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => navigateFind('previous')}
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  className="style-btn"
+                  data-testid="find-next"
+                  title={t('find.next')}
+                  aria-label={t('find.next')}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => navigateFind('next')}
+                >
+                  ↓
+                </button>
+                <label className="find-case">
+                  <input
+                    type="checkbox"
+                    data-testid="find-case"
+                    checked={findUi.caseSensitive}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onChange={(event) => updateFindUi({ caseSensitive: event.target.checked })}
+                  />
+                  <span>{t('find.case')}</span>
+                </label>
+                <button
+                  type="button"
+                  className="style-btn"
+                  data-testid="find-close"
+                  title={t('find.close')}
+                  aria-label={t('find.close')}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={closeFind}
+                >
+                  ×
+                </button>
+              </div>
+              {findUi.mode === 'replace' && (
+                <div className="find-row">
+                  <input
+                    className="find-input"
+                    data-testid="replace-input"
+                    aria-label={t('find.replacePlaceholder')}
+                    placeholder={t('find.replacePlaceholder')}
+                    value={findUi.replacement}
+                    onChange={(event) => updateFindUi({ replacement: event.target.value })}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing) return;
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        void replaceOne();
+                      } else if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        closeFind();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="style-btn"
+                    data-testid="replace-one"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => void replaceOne()}
+                  >
+                    {t('find.replaceOne')}
+                  </button>
+                  <button
+                    type="button"
+                    className="style-btn"
+                    data-testid="replace-all"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => void replaceAll()}
+                  >
+                    {t('find.replaceAll')}
+                  </button>
+                </div>
+              )}
+            </search>
+          )}
           {snapshot === null && (
             <div className="welcome" data-testid="welcome">
               <h1>Sheetdown</h1>

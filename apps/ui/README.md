@@ -20,6 +20,7 @@ apps/ui/
   src/grid-columns.ts    # 列插入 / 删除：选区 → 事务、形状重建后的选区落点
   src/grid-fill.ts       # 拖拽填充：平铺取源、公式引用偏移、目标越界拒绝、一笔事务
   src/sheet-names.ts     # 新表默认名 SheetN：跳过快照与磁盘上还占着的目录名
+  src/find-replace.ts    # 查找 / 替换：命中、绕回、替换计划（纯函数；公式格跳过、空模式串不发事务）
   src/commands.ts        # 命令注册表（run 的渲染层实现 + 快捷键匹配）
   src/ConflictDialog.tsx # 冲突面板：纯展示（三元 / 选边）
   src/conflict-panel.ts  # 冲突投影：ExternalChange → 面板条目 + 选边状态机（纯函数）
@@ -366,6 +367,34 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
   事务被接受后继续压住引擎的值变事件直到下一份快照同步落地，避免中间态变成第二笔事务。
 - **撤销**：一次拖拽 = 一笔事务 = 一步 `Ctrl/Cmd+Z`；引擎自带 undo 栈始终保持为空。
 
+## 查找 / 替换
+
+`Ctrl/Cmd+F`（`edit.find`）打开浮条，`Ctrl/Cmd+H`（`edit.replace`）打开带替换行的浮条。
+浮条浮在网格右上角，**不主动把键盘焦点从网格抢到输入框**：打开后直接打字由 window 捕获阶段
+路由进查询框，`Enter` / `Shift+Enter` 跳命中，`Backspace` 删字符；也可以自己点输入框按普通输入框
+输入（含中文 IME）。`Esc` 关闭浮条并把焦点还给网格；关闭只收起界面状态，不动文件快照、`dirty` 与磁盘。
+
+- **范围**：只搜**当前 sheet**（不跨表）的快照：**单元格文本**与**公式源原文**都参与子串匹配。
+  不读盘、不发 IPC。公式格即使缓存值为空，也能通过公式源被搜到。
+- **匹配**：默认不区分大小写，浮条上的「区分大小写」开关打开后区分；只做子串匹配，**不做正则**。
+  每个命中**格子**算一个匹配（同一格多处命中仍算一格），顺序按行优先（行 → 列）。
+- **导航**：`Enter` → 下一个，`Shift+Enter` → 上一个；命中的格子被选中并滚到可见。
+  **两端绕回**：最后一个的下一个回到第一个，第一个的上一个到最后一个；还没有当前命中时
+  `Enter` 选第一个、`Shift+Enter` 选最后一个。查询 / 选项 / 当前表内容变化后当前下标复位，
+  计数显示为 `当前/总数`（尚未导航时为 `0/总数`）。
+- **替换**：单次替换只改当前命中格（尚未导航时按第一个命中），一笔事务；
+  「全部替换」把所有改动合成**一笔**事务（一步 `Ctrl/Cmd+Z` 全部回到原样）。
+  替换文本按 `fromGrid` 的「值类型由字面量决定」规则落成 `Cell`：数字写法落 `number`、其余落 `text`、
+  空串走 `cells.clear`。同一格里的所有命中都替换，替换文本里的模式串不再递归替换。
+- **公式格不参与替换**：公式格命中时允许跳过去看，但单次 / 全部替换都**跳过**它并计数，
+  状态栏告诉用户「跳过 N 个公式格」（全部替换时 `formula.tsv` 一个字节都不动）。
+  公式格被跳过后仍是命中，所以全部替换之后计数可能剩下那些公式格。
+- **空模式串不发事务**：查询为空时计数 `0/0`，替换按钮动作直接返回，不产生任何事务。
+- **性能**：命中计算只读快照投影（`grid`）；输入停顿 120ms 后才重算（防抖），5000 行的表
+  不会每敲一个字符就卡一下。`Enter` / 替换动作会同步重算一次，不依赖防抖计时器。
+- **不接管引擎自带查找**：交互全部自己做，改动只走 `set-range-values` 那一笔事务；
+  引擎自带的查找 UI（如果未来版本有）不参与写路径。
+
 ## 新建 workbook 与 sheet 管理
 
 这一轮把"从零建一个项目"接上了：空状态就能新建 workbook，侧栏能新建 / 重命名 / 删除 sheet，
@@ -419,6 +448,8 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 | `workbook.review` | 审阅改动… | CmdOrCtrl+Shift+S | `window.sheetdown.review()` → 只读审阅面板（不写盘、不改状态） |
 | `edit.undo` | 撤销 | CmdOrCtrl+Z | `window.sheetdown.undo()`（主进程唯一快照栈） |
 | `edit.redo` | 重做 | CmdOrCtrl+Shift+Z（别名 CmdOrCtrl+Y） | `window.sheetdown.redo()` |
+| `edit.find` | 查找 | CmdOrCtrl+F | 打开查找浮条（不抢网格焦点；`Esc` 关闭并还焦点） |
+| `edit.replace` | 替换 | CmdOrCtrl+H | 打开带替换行的查找浮条，替换走一笔 `cells.set` / `cells.clear` 事务 |
 | `sheet.select` | 切换 sheet | — | 接收 sheet 目录名，切当前表 |
 | `sheet.next` | 下一张 sheet | CmdOrCtrl+PageDown | 循环切下一张 |
 | `workbook.import` | 导入 xlsx… | — | `window.sheetdown.importXlsx()` → 弹"改目录名"→ `importConfirm` |

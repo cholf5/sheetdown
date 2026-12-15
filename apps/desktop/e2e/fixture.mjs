@@ -1110,3 +1110,47 @@ export async function createSchemaFixFixtureWorkbook() {
     },
   };
 }
+
+/**
+ * 查找 / 替换 e2e 的夹具：一张 `find` 表，5 行 × 3 列。
+ *
+ * 搜索词 "cat"（不区分大小写）命中 6 格：A2 / B2 / C2 / A4 / B4 / B5；区分大小写命中 3 格：
+ * B2 / A4 / B5。C2 是公式格（`=UPPER("CAT")`，缓存值 `CAT`），独立于其它格，
+ * 用来验证「命中公式格可以跳过去看，但替换时跳过并计数，formula.tsv 不动」。
+ */
+export async function createFindReplaceFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-find-replace-e2e-'));
+  const dir = path.join(root, 'find-book');
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'find',
+        rows: [
+          row('word', 'note', 'copy'),
+          row('Cat', 'cat food', 'CAT'),
+          row('Dog', 'hotdog', 'DOG'),
+          row('cat', 'Catalog', 42),
+          row('bird', 'cat', 7),
+        ],
+        formulas: [{ coordinate: { row: 2, col: 3 }, source: '=UPPER("CAT")' }],
+      },
+    ],
+  });
+  const dataPath = path.join(dir, 'find', 'data.tsv');
+  const formulaPath = path.join(dir, 'find', 'formula.tsv');
+  return {
+    dir,
+    async dataBytes() {
+      return readFile(dataPath);
+    },
+    async dataText() {
+      return readFile(dataPath, 'utf8');
+    },
+    async formulaBytes() {
+      return readFile(formulaPath);
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}

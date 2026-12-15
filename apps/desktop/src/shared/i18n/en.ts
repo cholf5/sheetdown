@@ -28,6 +28,8 @@ export const en = {
   'cmd.review': 'Review Changes…',
   'cmd.undo': 'Undo',
   'cmd.redo': 'Redo',
+  'cmd.find': 'Find',
+  'cmd.replace': 'Replace',
   'cmd.importXlsx': 'Import xlsx…',
   'cmd.exportXlsx': 'Export xlsx…',
   'cmd.selectSheet': 'Switch Sheet',
@@ -56,6 +58,23 @@ export const en = {
   'cmd.deleteColumns': 'Delete Columns',
   'cmd.freezePanes': 'Freeze Panes',
   'cmd.unfreezePanes': 'Unfreeze Panes',
+
+  // ------------------------------------------------------------------ find / replace
+  'find.aria': 'Find and Replace',
+  'find.inputAria': 'Find',
+  'find.placeholder': 'Find',
+  'find.replacePlaceholder': 'Replace with',
+  'find.case': 'Match Case',
+  'find.prev': 'Previous',
+  'find.next': 'Next',
+  'find.close': 'Close',
+  'find.replaceOne': 'Replace',
+  'find.replaceAll': 'Replace All',
+  'find.replacedOne': 'Replaced 1 cell',
+  'find.replacedMany': 'Replaced {count} cells',
+  'find.skippedFormulas': 'Skipped {count} formula cell(s)',
+  'find.noMatches': 'No matches',
+  'find.nothingReplaced': 'Nothing to replace',
 
   // ------------------------------------------------------------------ menu
   'menu.file': 'File',

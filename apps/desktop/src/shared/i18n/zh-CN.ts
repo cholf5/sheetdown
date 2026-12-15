@@ -27,6 +27,8 @@ export const zhCN = {
   'cmd.review': '审阅改动…',
   'cmd.undo': '撤销',
   'cmd.redo': '重做',
+  'cmd.find': '查找',
+  'cmd.replace': '替换',
   'cmd.importXlsx': '导入 xlsx…',
   'cmd.exportXlsx': '导出 xlsx…',
   'cmd.selectSheet': '切换 sheet',
@@ -55,6 +57,23 @@ export const zhCN = {
   'cmd.deleteColumns': '删除列',
   'cmd.freezePanes': '冻结窗格',
   'cmd.unfreezePanes': '取消冻结',
+
+  // ------------------------------------------------------------------ find / replace
+  'find.aria': '查找与替换',
+  'find.inputAria': '查找内容',
+  'find.placeholder': '查找',
+  'find.replacePlaceholder': '替换为',
+  'find.case': '区分大小写',
+  'find.prev': '上一个',
+  'find.next': '下一个',
+  'find.close': '关闭',
+  'find.replaceOne': '替换',
+  'find.replaceAll': '全部替换',
+  'find.replacedOne': '已替换 1 格',
+  'find.replacedMany': '已替换 {count} 格',
+  'find.skippedFormulas': '跳过 {count} 个公式格',
+  'find.noMatches': '没有匹配',
+  'find.nothingReplaced': '没有可替换的命中',
 
   // ------------------------------------------------------------------ menu
   'menu.file': '文件',

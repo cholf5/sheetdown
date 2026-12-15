@@ -1042,6 +1042,9 @@ function menuTemplate(): MenuItemConstructorOptions[] {
         notice(win, ...([historyNotice(outcome).level, historyNotice(outcome).message] as const));
       },
     },
+    { type: 'separator' },
+    rendererCommandItem(commandById(COMMAND_ID.find)),
+    rendererCommandItem(commandById(COMMAND_ID.replace)),
   ];
   const viewMenu: MenuItemConstructorOptions[] = [
     COMMAND_ID.freezePanes,

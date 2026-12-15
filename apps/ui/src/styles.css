@@ -388,6 +388,60 @@ body {
   inset: 0;
 }
 
+/* 查找 / 替换浮条：浮在网格右上角，不占布局；不主动抢网格的键盘焦点。 */
+.find-bar {
+  position: absolute;
+  top: 8px;
+  right: 16px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: calc(100% - 24px);
+  padding: 6px 8px;
+  border: 1px solid #d0d5dc;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 16%);
+}
+
+.find-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.find-input {
+  width: 150px;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid #c7ccd3;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.find-count {
+  min-width: 38px;
+  color: #4b5563;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.find-case {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 2px;
+  color: #374151;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
 .welcome {
   position: absolute;
   z-index: 10;

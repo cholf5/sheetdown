@@ -346,6 +346,13 @@ export interface GridAdapter {
   /** 形状重建之后才落的选区（与 selectCell 一样记待生效，但不抢在旧形状上落） */
   selectCellAfterRebuild(row: number, col: number): void;
   /**
+   * 把键盘焦点还给网格（查找 / 替换浮条按 Esc 关闭时用）。
+   *
+   * 不自绘一套焦点系统：优先把焦点放回网格里最近一次获得焦点的元素（Univer 的 `render-canvas`），
+   * 找不到就找容器里的 `render-canvas`；两者都没有就什么都不做。
+   */
+  focusGrid(): void;
+  /**
    * 下一笔宽度 / 高度变化**丢掉**（Esc）。只标一个旗，由下一次 pointerdown 清掉，
    * 所以“按了 Esc 但没在拖”不会误伤下一笔。
    */
@@ -785,6 +792,14 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     cancelledResize = false;
   };
   window.addEventListener('pointerdown', onPointerDown, { capture: true });
+  /** 网格里最近一次获得焦点的元素：Esc 关闭查找浮条时把键盘焦点还回去。 */
+  let lastFocusedInGrid: HTMLElement | null = null;
+  const onFocusIn = (event: FocusEvent): void => {
+    if (event.target instanceof HTMLElement && container.contains(event.target)) {
+      lastFocusedInGrid = event.target;
+    }
+  };
+  container.addEventListener('focusin', onFocusIn);
 
   /* ---------------------------------------------------------------- 重算收尾 */
 
@@ -1889,6 +1904,14 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     }
     if (range === undefined) return;
     range.activate();
+    // 选中之后把命中格滚到可见（在冻结区 / 窗口之外时也要能看到它）。
+    // 刚重建的工作簿里滚动控制器可能还没挂好（applyPendingSelection 在 rebuild 里同步调用），
+    // 这时跳过滚动即可——选区已经落上了，绝不能让一个视图动作把整棵界面带崩。
+    try {
+      sheet.scrollToCell(target.row, target.col);
+    } catch {
+      // 视图滚动失败不影响选区与数据。
+    }
     pendingSelection = null;
   }
 
@@ -2489,6 +2512,12 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     selectCellAfterRebuild(row: number, col: number): void {
       pendingSelection = { row, col, rows: 1, cols: 1 };
     },
+    focusGrid(): void {
+      const target = lastFocusedInGrid?.isConnected
+        ? lastFocusedInGrid
+        : container.querySelector<HTMLElement>('[data-u-comp="render-canvas"]');
+      target?.focus();
+    },
     onLineCommand(next: LineCommandHandler): void {
       rowHandler = next;
     },
@@ -2548,6 +2577,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       commandSubscription.dispose();
       clearInterval(selectionPoller);
       window.removeEventListener('pointerdown', onPointerDown, { capture: true });
+      container.removeEventListener('focusin', onFocusIn);
       for (const dispose of listeners.splice(0)) dispose();
       univerAPI.getActiveWorkbook()?.dispose();
       shown = null;

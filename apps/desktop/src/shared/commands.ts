@@ -6,8 +6,8 @@
  * `run` 的**实现**按端分开（主进程跑原生动作，渲染层跑状态切换）——同一个 id 在一个进程里
  * 只注册一次，所以不存在"两套菜单各写一遍标题"的机会。
  *
- * 登记三十五个：新建 workbook、打开、重新加载、保存、审阅改动、导入 xlsx、导出 xlsx、切换 sheet（选一张）、
- * 下一张 sheet，十个只走我们自己的样式命令（加粗 / 斜体 / 下划线 / 删除线 / 换行 / 字号 /
+ * 登记三十七个：新建 workbook、打开、重新加载、保存、审阅改动、导入 xlsx、导出 xlsx、切换 sheet（选一张）、
+ * 下一张 sheet，查找 / 替换，十个只走我们自己的样式命令（加粗 / 斜体 / 下划线 / 删除线 / 换行 / 字号 /
  * 字体色 / 背景色 / 水平对齐 / 垂直对齐），四个隐藏 / 取消隐藏行列，
  * 末尾加行 / 加列，中间插行（上方 / 下方）与删除行，以及中间插列（左侧 / 右侧）与删除列，
  * 最后是冻结窗格 / 取消冻结（视图菜单）。
@@ -25,6 +25,8 @@ export const COMMAND_ID = {
   review: 'workbook.review',
   undo: 'edit.undo',
   redo: 'edit.redo',
+  find: 'edit.find',
+  replace: 'edit.replace',
   importXlsx: 'workbook.import',
   exportXlsx: 'workbook.export',
   selectSheet: 'sheet.select',
@@ -129,6 +131,19 @@ export const COMMANDS: readonly CommandMeta[] = [
     titleKey: 'cmd.redo',
     shortcut: 'CmdOrCtrl+Shift+Z',
     isEnabled: (context) => context.hasWorkbook && context.canRedo,
+  },
+  // 查找 / 替换：浮条只读快照、只发 set-range-values 那一笔事务；不接管引擎自带的查找 UI。
+  {
+    id: COMMAND_ID.find,
+    titleKey: 'cmd.find',
+    shortcut: 'CmdOrCtrl+F',
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  {
+    id: COMMAND_ID.replace,
+    titleKey: 'cmd.replace',
+    shortcut: 'CmdOrCtrl+H',
+    isEnabled: (context) => context.hasWorkbook,
   },
   {
     // 导入永远开新窗口，所以空状态（还没打开 workbook）也能导入。

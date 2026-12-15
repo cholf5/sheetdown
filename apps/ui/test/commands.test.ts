@@ -24,6 +24,8 @@ describe('命令注册表', () => {
       COMMAND_ID.review,
       COMMAND_ID.undo,
       COMMAND_ID.redo,
+      COMMAND_ID.find,
+      COMMAND_ID.replace,
       COMMAND_ID.importXlsx,
       COMMAND_ID.exportXlsx,
       COMMAND_ID.selectSheet,
@@ -59,6 +61,8 @@ describe('命令注册表', () => {
     expect(commandById(COMMAND_ID.review).shortcut).toBe('CmdOrCtrl+Shift+S');
     expect(commandById(COMMAND_ID.undo).shortcut).toBe('CmdOrCtrl+Z');
     expect(commandById(COMMAND_ID.redo).shortcut).toBe('CmdOrCtrl+Shift+Z');
+    expect(commandById(COMMAND_ID.find).shortcut).toBe('CmdOrCtrl+F');
+    expect(commandById(COMMAND_ID.replace).shortcut).toBe('CmdOrCtrl+H');
     expect(commandById(COMMAND_ID.styleBold).shortcut).toBe('CmdOrCtrl+B');
     expect(commandById(COMMAND_ID.styleStrike).shortcut).toBe('CmdOrCtrl+Shift+X');
     // 隐藏行列沿用 Excel 的键位；四个键位两两不同，不会互相抢活。
@@ -116,6 +120,10 @@ describe('命令注册表', () => {
     expect(commandById(COMMAND_ID.redo).isEnabled(ready)).toBe(true);
     expect(commandById(COMMAND_ID.redo).isEnabled({ ...ready, canRedo: false })).toBe(false);
     expect(commandById(COMMAND_ID.undo).isEnabled(idle)).toBe(false);
+    expect(commandById(COMMAND_ID.find).isEnabled(idle)).toBe(false);
+    expect(commandById(COMMAND_ID.find).isEnabled(ready)).toBe(true);
+    expect(commandById(COMMAND_ID.replace).isEnabled(idle)).toBe(false);
+    expect(commandById(COMMAND_ID.replace).isEnabled(ready)).toBe(true);
     expect(commandById(COMMAND_ID.selectSheet).isEnabled(idle)).toBe(false);
     // 导入永远可用（它开新窗口，空状态也能用）；导出跟 workbook 走。
     expect(commandById(COMMAND_ID.importXlsx).isEnabled(idle)).toBe(true);
