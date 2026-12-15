@@ -36,6 +36,6 @@ Windows 上可以先 `Get-FileHash <文件> -Algorithm SHA256`，再与 `SHA256S
 
 - `Sheetdown-<version>-setup-x64.exe` / `Sheetdown-<version>-win.zip`（Windows）
 - `Sheetdown-<version>-mac-arm64.dmg` / `Sheetdown-<version>-mac-x64.dmg`（macOS）
-- `Sheetdown-<version>-linux-x64.AppImage`（Linux）
+- `Sheetdown-<version>-linux-x86_64.AppImage`（Linux）
 - `latest.yml` / `latest-linux.yml` / `*.blockmap`：自动更新元数据，不是给人点的
 - `SHA256SUMS`：校验和
