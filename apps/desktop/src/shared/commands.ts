@@ -6,10 +6,11 @@
  * `run` 的**实现**按端分开（主进程跑原生动作，渲染层跑状态切换）——同一个 id 在一个进程里
  * 只注册一次，所以不存在"两套菜单各写一遍标题"的机会。
  *
- * 登记三十个：新建 workbook、打开、重新加载、保存、导入 xlsx、导出 xlsx、切换 sheet（选一张）、
+ * 登记三十四个：新建 workbook、打开、重新加载、保存、导入 xlsx、导出 xlsx、切换 sheet（选一张）、
  * 下一张 sheet，十个只走我们自己的样式命令（加粗 / 斜体 / 下划线 / 删除线 / 换行 / 字号 /
  * 字体色 / 背景色 / 水平对齐 / 垂直对齐），四个隐藏 / 取消隐藏行列，
- * 末尾加行 / 加列，中间插行（上方 / 下方）与删除行，以及中间插列（左侧 / 右侧）与删除列。
+ * 末尾加行 / 加列，中间插行（上方 / 下方）与删除行，以及中间插列（左侧 / 右侧）与删除列，
+ * 最后是冻结窗格 / 取消冻结（视图菜单）。
  * “新建”与“打开”都不要求已有 workbook；“保存”只在有 workbook 且有未保存改动时可用——
  * 没有 diff 的保存是纯粹的噪音。“导出”只跟 workbook 走。
  */
@@ -49,6 +50,8 @@ export const COMMAND_ID = {
   insertColumnsLeft: 'sheet.insert-columns-left',
   insertColumnsRight: 'sheet.insert-columns-right',
   deleteColumns: 'sheet.delete-columns',
+  freezePanes: 'view.freeze-panes',
+  unfreezePanes: 'view.unfreeze-panes',
 } as const;
 
 export type CommandId = (typeof COMMAND_ID)[keyof typeof COMMAND_ID];
@@ -64,6 +67,11 @@ export interface CommandContext {
   readonly canUndo: boolean;
   /** 主进程重做栈里有没有可重做的一步 */
   readonly canRedo: boolean;
+  /** 当前选区左上格（0 起算）；没有选区 / 没有表时为 `null` */
+  readonly selectionTopLeft: { readonly row: number; readonly col: number } | null;
+  /** 当前表 `meta.toml` 里显式写着的冻结值（`null` = 没写这个键） */
+  readonly freezeRows: number | null;
+  readonly freezeCols: number | null;
 }
 
 export interface CommandMeta {
@@ -273,6 +281,24 @@ export const COMMANDS: readonly CommandMeta[] = [
     titleKey: 'cmd.deleteColumns',
     shortcut: null,
     isEnabled: (context) => context.hasWorkbook,
+  },
+  // 冻结窗格 / 取消冻结：冻结以当前选区左上格为界（上方行 + 左侧列）；A1 没有可冻结的内容。
+  // 没有合适的通用快捷键（不抢占常用键），入口放在原生「视图」菜单与网格右键菜单。
+  {
+    id: COMMAND_ID.freezePanes,
+    titleKey: 'cmd.freezePanes',
+    shortcut: null,
+    isEnabled: (context) =>
+      context.hasWorkbook &&
+      context.selectionTopLeft !== null &&
+      (context.selectionTopLeft.row > 0 || context.selectionTopLeft.col > 0),
+  },
+  {
+    id: COMMAND_ID.unfreezePanes,
+    titleKey: 'cmd.unfreezePanes',
+    shortcut: null,
+    isEnabled: (context) =>
+      context.hasWorkbook && (context.freezeRows !== null || context.freezeCols !== null),
   },
 ];
 

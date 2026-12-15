@@ -19,6 +19,7 @@ import type {
   Transaction,
   TransactionProblem,
 } from '@sheetdown/model';
+import type { CommandId } from './commands.js';
 import type { Locale } from './i18n/index.js';
 import type { UpdateState } from './updater.js';
 
@@ -86,7 +87,27 @@ export const IPC = {
   localeGet: 'sheetdown:locale-get',
   /** 主进程推送界面语言变化（菜单切换之后，渲染层就地重渲染） */
   localeChanged: 'sheetdown:locale-changed',
+  /** 渲染层把当前视图状态（选区左上格 / 当前表冻结值）同步给主进程：原生菜单可用判据用 */
+  viewState: 'sheetdown:view-state',
+  /** 主进程把原生菜单触发的命令 id 交给渲染层的命令注册表执行 */
+  commandRun: 'sheetdown:command-run',
 } as const;
+
+/**
+ * 渲染层的视图状态（纯值）：主进程算原生菜单项的 `enabled` 时需要知道选区与当前表。
+ *
+ * `dir` 与会话目录对不上时主进程忽略它（换 workbook 的瞬间不拿旧状态判断新文档）。
+ */
+export interface ViewState {
+  readonly dir: string | null;
+  readonly sheet: string | null;
+  /** 当前选区左上格（0 起算）；没有选区时为 `null` */
+  readonly selectionRow: number | null;
+  readonly selectionCol: number | null;
+  /** 当前表 meta.toml 里显式写着的冻结值（`null` = 没写这个键） */
+  readonly freezeRows: number | null;
+  readonly freezeCols: number | null;
+}
 
 /** 主进程推给渲染层的一句话。`level` 只决定用哪种颜色，不改内容。 */
 export interface Notice {
@@ -365,6 +386,10 @@ export interface SheetdownApi {
   onImportPlan(listener: (request: ImportRequest) => void): () => void;
   /** 菜单发起的保存撞上冲突：面板由推送打开（那条路径没有调用方接返回值） */
   onSaveConflict(listener: (conflict: SaveConflict) => void): () => void;
+  /** 把当前视图状态同步给主进程（原生菜单项的 enabled 判据） */
+  setViewState(state: ViewState): void;
+  /** 原生菜单触发的命令（视图菜单等）：交给渲染层同一份命令注册表执行 */
+  onCommand(listener: (id: CommandId) => void): () => void;
 }
 
 /* ------------------------------------------------------------------ 导入 */

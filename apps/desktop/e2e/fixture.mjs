@@ -767,3 +767,46 @@ export async function createFillFixtureWorkbook() {
     },
   };
 }
+
+/**
+ * 冻结窗格 e2e 的夹具：两张表 `grid`（4×4，带一份 `version = 2` 的 meta.toml、初始不冻结）
+ * 与 `other`（3×3，没有 meta.toml）。两张表各自有自己的 meta.toml 状态，用来验证切表不串值。
+ */
+export async function createFreezeFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-freeze-e2e-'));
+  const dir = path.join(root, 'freeze-book');
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'grid',
+        rows: [row('a', 'b', 'c', 'd'), row(1, 2, 3, 4), row(5, 6, 7, 8), row(9, 10, 11, 12)],
+      },
+      {
+        name: 'other',
+        rows: [row('x', 'y', 'z'), row(1, 2, 3), row(4, 5, 6)],
+      },
+    ],
+  });
+  await writeFile(path.join(dir, 'grid', 'meta.toml'), 'version = 2\n', 'utf8');
+
+  const gridMeta = path.join(dir, 'grid', 'meta.toml');
+  const otherMeta = path.join(dir, 'other', 'meta.toml');
+  return {
+    dir,
+    gridMeta,
+    otherMeta,
+    async gridMetaBytes() {
+      return readFile(gridMeta);
+    },
+    async gridMetaText() {
+      return readFile(gridMeta, 'utf8');
+    },
+    async otherMetaText() {
+      return readFile(otherMeta, 'utf8').catch(() => null);
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}

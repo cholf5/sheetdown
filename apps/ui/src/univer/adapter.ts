@@ -94,6 +94,21 @@ const LINE_COMMANDS: ReadonlySet<string> = new Set([
   INSERT_COL_BY_RANGE_COMMAND,
   REMOVE_COL_BY_RANGE_COMMAND,
 ]);
+/**
+ * 引擎自带的冻结命令 / mutation：**接管掉**（与行列插删同一条形状）。
+ *
+ * 它们直接改 Univer 自己的冻结模型，不产生我们的 `Transaction`，保存时会被静默丢掉；
+ * 而且 sheets-ui 的「冻结行 / 列 / 首行 / 首列」命令是绕过 `sheet.command.set-frozen`
+ * 直接执行 mutation 的，所以 mutation 也要拦。接管后统一折成 `meta.set`（freezeRows / freezeCols）。
+ */
+const SET_FROZEN_COMMAND = 'sheet.command.set-frozen';
+const CANCEL_FROZEN_COMMAND = 'sheet.command.cancel-frozen';
+const SET_FROZEN_MUTATION = 'sheet.mutation.set-frozen';
+const FREEZE_COMMANDS: ReadonlySet<string> = new Set([
+  SET_FROZEN_COMMAND,
+  CANCEL_FROZEN_COMMAND,
+  SET_FROZEN_MUTATION,
+]);
 const UNDO_COMMAND = 'univer.command.undo';
 const REDO_COMMAND = 'univer.command.redo';
 /**
@@ -166,6 +181,15 @@ export type RowCommandRequest = LineCommandRequest;
 export type LineCommandHandler = (request: LineCommandRequest) => boolean | Promise<boolean>;
 export type RowCommandHandler = LineCommandHandler;
 
+/** 一次引擎冻结命令（已折成冻结行 / 列数；`null` = 不冻结 / 删键）。 */
+export interface FreezeCommandRequest {
+  readonly rows: number | null;
+  readonly cols: number | null;
+}
+
+/** 引擎冻结命令交给上层折成 meta.set 事务；返回 false = 主进程拒绝了。 */
+export type FreezeCommandHandler = (request: FreezeCommandRequest) => boolean | Promise<boolean>;
+
 /** 引擎里冒出来的撤销 / 重做（不是应用快捷键那条路）：统一转给主进程的栈。 */
 export type HistoryHandler = (direction: 'undo' | 'redo') => void;
 
@@ -233,6 +257,10 @@ export interface SheetdownProbe {
    * 那些命令只改 Univer 自己的模型，不产生我们的 Transaction。
    */
   hasNativeVisibilityCommands(): boolean;
+  /** 走引擎原生冻结命令（beforeCommandExecuted 接管成 meta.set 事务）；0 = 不冻结 */
+  nativeSetFrozen(rows: number, cols: number): boolean;
+  /** 走引擎原生取消冻结命令（同样被接管） */
+  nativeCancelFrozen(): boolean;
   /** 到目前为止向主进程交过多少笔事务（e2e 靠它断言“一次动作 = 一笔”） */
   transactions(): number;
   /** 到目前为止交给主进程的事务笔数（含样式 / 隐藏 / 宽高，不只是值编辑） */
@@ -296,6 +324,8 @@ export interface GridAdapter {
   onResize(handler: ResizeHandler): void;
   /** 引擎插行 / 删行 / 插列 / 删列的接管回调（一次动作 = 一笔 Document 事务）。重复注册替换旧的 */
   onLineCommand(handler: LineCommandHandler): void;
+  /** 引擎原生冻结命令的接管回调（同样折成一笔 meta.set 事务） */
+  onFreezeCommand(handler: FreezeCommandHandler): void;
   /** 经引擎命令入口请求插行 / 删行 / 插列 / 删列（0 起算；由 beforeCommandExecuted 统一接管） */
   requestInsertRows(at: number, count: number): boolean;
   requestDeleteRows(at: number, count: number): boolean;
@@ -636,6 +666,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   let handler: EditHandler | null = null;
   let resizeHandler: ResizeHandler | null = null;
   let rowHandler: LineCommandHandler | null = null;
+  let freezeHandler: FreezeCommandHandler | null = null;
   let historyHandler: HistoryHandler | null = null;
   /** Esc 过：下一笔宽度 / 高度变化丢掉；每个 pointerdown 清一次 */
   let cancelledResize = false;
@@ -780,6 +811,8 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       const commands = fWorksheet.getInject().get(ICommandService);
       return NATIVE_VISIBILITY_COMMANDS.some((id) => commands.hasCommand(id));
     },
+    nativeSetFrozen: (rows, cols) => requestNativeFreeze('set', rows, cols),
+    nativeCancelFrozen: () => requestNativeFreeze('cancel'),
     transactions: () => transactionCount,
     engineUndoDepth: () => currentUndoCount(),
   };
@@ -934,6 +967,15 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
           notice?.(t('adapter.rowCommandRejected'));
         }
         throw new CustomCommandExecutionError('line command handled by sheetdown');
+      }
+      if (FREEZE_COMMANDS.has(command.id)) {
+        const request = freezeRequestOf(command);
+        if (request !== null) {
+          dispatchFreezeCommand(request);
+        } else {
+          notice?.(t('adapter.freezeCommandRejected'));
+        }
+        throw new CustomCommandExecutionError('freeze command handled by sheetdown');
       }
       if (command.id === UNDO_COMMAND || command.id === REDO_COMMAND) {
         // 引擎自己的 undo 栈始终为空；任何走引擎命令入口的撤销 / 重做都转给主进程唯一的栈。
@@ -1105,6 +1147,76 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       },
       () => undefined,
     );
+  }
+
+  /** 引擎冻结命令参数 → 冻结行 / 列数（`xSplit` / `ySplit`，0 折成 `null` 表示删键）。 */
+  function freezeRequestOf(command: {
+    readonly id: string;
+    readonly params?: unknown;
+  }): FreezeCommandRequest | null {
+    if (command.id === CANCEL_FROZEN_COMMAND) return { rows: null, cols: null };
+    if (command.params === null || typeof command.params !== 'object') return null;
+    const params = command.params as { readonly xSplit?: unknown; readonly ySplit?: unknown };
+    const xSplit = params.xSplit;
+    const ySplit = params.ySplit;
+    if (
+      typeof xSplit !== 'number' ||
+      typeof ySplit !== 'number' ||
+      !Number.isInteger(xSplit) ||
+      !Number.isInteger(ySplit) ||
+      xSplit < 0 ||
+      ySplit < 0
+    ) {
+      return null;
+    }
+    return { rows: ySplit === 0 ? null : ySplit, cols: xSplit === 0 ? null : xSplit };
+  }
+
+  /** 把引擎冻结命令折成的值交给上层（唯一写路径仍是 meta.set 事务）。 */
+  function dispatchFreezeCommand(request: FreezeCommandRequest): void {
+    const dispatch = freezeHandler;
+    if (dispatch === null) {
+      notice?.(t('adapter.freezeCommandRejected'));
+      return;
+    }
+    void Promise.resolve(dispatch(request)).then(
+      (accepted) => {
+        if (accepted) clearEngineUndoStack();
+      },
+      () => undefined,
+    );
+  }
+
+  /** 菜单 / 探针发起一次引擎冻结命令：走引擎命令入口，让 beforeCommandExecuted 统一接管。 */
+  function requestNativeFreeze(kind: 'set' | 'cancel', rows?: number, cols?: number): boolean {
+    if (shown === null) return false;
+    const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (fWorksheet === undefined) return false;
+    const worksheet = fWorksheet.getSheet();
+    const commands = fWorksheet.getInject().get(ICommandService);
+    const base = { unitId: worksheet.getUnitId(), subUnitId: worksheet.getSheetId() };
+    if (kind === 'cancel') {
+      commands.syncExecuteCommand(CANCEL_FROZEN_COMMAND, base);
+      return true;
+    }
+    if (
+      rows === undefined ||
+      cols === undefined ||
+      !Number.isInteger(rows) ||
+      !Number.isInteger(cols) ||
+      rows < 0 ||
+      cols < 0
+    ) {
+      return false;
+    }
+    commands.syncExecuteCommand(SET_FROZEN_COMMAND, {
+      ...base,
+      startRow: rows,
+      startColumn: cols,
+      ySplit: rows,
+      xSplit: cols,
+    });
+    return true;
   }
 
   /** 菜单 / 探针发起一次行 / 列命令：走引擎命令入口，让 beforeCommandExecuted 统一接管。 */
@@ -2143,6 +2255,9 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     onLineCommand(next: LineCommandHandler): void {
       rowHandler = next;
     },
+    onFreezeCommand(next: FreezeCommandHandler): void {
+      freezeHandler = next;
+    },
     onHistory(next: HistoryHandler): void {
       historyHandler = next;
     },
@@ -2201,6 +2316,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       shown = null;
       shownKey = '';
       rowHandler = null;
+      freezeHandler = null;
       historyHandler = null;
     },
   };

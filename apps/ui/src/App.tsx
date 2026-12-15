@@ -51,6 +51,12 @@ import {
 } from './grid-columns';
 import { appendCount, appendedColumns, appendRowsTransaction } from './grid-extent';
 import { a1Of, recalculatedDirtyCells } from './grid-formula';
+import {
+  type FreezeCommand,
+  type FreezeOutcome,
+  freezeTransactionForCommand,
+  freezeTransactionForValues,
+} from './grid-freeze';
 import { type Grid, sheetTitle, toGrid } from './grid-projection';
 import { type ResizeRequest, resizeTransactionForCommand } from './grid-resize';
 import {
@@ -70,6 +76,7 @@ import { nextSheetDir } from './sheet-names';
 import { UpdatePanel } from './UpdatePanel';
 import {
   createGridAdapter,
+  type FreezeCommandRequest,
   type GridAdapter,
   type LineCommandRequest,
   type SheetdownSelection,
@@ -189,6 +196,9 @@ const VISIBILITY_ITEMS: readonly { command: VisibilityCommand; id: CommandId }[]
   { command: 'show-columns', id: COMMAND_ID.showColumns },
 ];
 
+/** 右键菜单末尾的冻结 / 取消冻结（放在原有四项之后，不重排它们）。 */
+const FREEZE_ITEMS: readonly CommandId[] = [COMMAND_ID.freezePanes, COMMAND_ID.unfreezePanes];
+
 /** 右键菜单最上面两项：末尾加行 / 加列（不要求选区，所以永远可用）。 */
 const EXTENT_ITEMS: readonly CommandId[] = [COMMAND_ID.appendRows, COMMAND_ID.appendColumns];
 
@@ -298,11 +308,16 @@ export function App(): JSX.Element {
   }, []);
 
   // 命令的 `enabled` 与快捷键匹配要读"现在"的状态，所以状态同时留在 ref 里。
-  const stateRef = useRef<{ snapshot: WorkbookSnapshot | null; activeSheet: string | null }>({
+  const stateRef = useRef<{
+    snapshot: WorkbookSnapshot | null;
+    activeSheet: string | null;
+    selection: SheetdownSelection | null;
+  }>({
     snapshot: null,
     activeSheet: null,
+    selection: null,
   });
-  stateRef.current = { snapshot, activeSheet };
+  stateRef.current = { snapshot, activeSheet, selection };
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const adapterRef = useRef<GridAdapter | null>(null);
@@ -334,6 +349,8 @@ export function App(): JSX.Element {
   const context = useCallback((): CommandContext => {
     const current = stateRef.current;
     const sheets = current.snapshot?.sheets ?? [];
+    const active = sheets.find((sheet) => sheet.dir === current.activeSheet);
+    const selection = current.selection;
     return {
       hasWorkbook: current.snapshot !== null,
       sheetCount: sheets.length,
@@ -341,6 +358,9 @@ export function App(): JSX.Element {
       dirty: (current.snapshot?.dirty.length ?? 0) > 0,
       canUndo: (current.snapshot?.history.undo ?? 0) > 0,
       canRedo: (current.snapshot?.history.redo ?? 0) > 0,
+      selectionTopLeft: selection === null ? null : { row: selection.row, col: selection.col },
+      freezeRows: active?.meta?.freezeRows ?? null,
+      freezeCols: active?.meta?.freezeCols ?? null,
     };
   }, []);
 
@@ -716,6 +736,67 @@ export function App(): JSX.Element {
       if (warnings !== null) setStatus(withWarnings(rawText(result.message), warnings));
     },
     [applyTransaction, reportApply],
+  );
+
+  /** 冻结 / 取消冻结的结果落到界面：复用 `applyTransaction` 与 `reportApply` 的同一条路径。 */
+  const applyFreezeOutcome = useCallback(
+    async (result: FreezeOutcome): Promise<boolean> => {
+      if (!result.ok) {
+        setStatus(rawText(result.message));
+        return false;
+      }
+      if (!result.changed) {
+        setStatus(rawText(result.message));
+        return true;
+      }
+      const outcome = await applyTransaction(result.transaction);
+      const warnings = reportApply(outcome);
+      if (warnings !== null) setStatus(withWarnings(rawText(result.message), warnings));
+      return outcome.status === 'ok';
+    },
+    [applyTransaction, reportApply],
+  );
+
+  /**
+   * 冻结窗格 / 取消冻结：一笔 `meta.set` 事务（冻结值 / 删键），进 dirty、进撤销栈，
+   * `Ctrl/Cmd+S` 才落盘。当前表的冻结值只从这张表自己的 `meta.toml` 来。
+   */
+  const runFreeze = useCallback(
+    async (command: FreezeCommand): Promise<void> => {
+      const current = stateRef.current;
+      const sheet = current.activeSheet;
+      if (sheet === null) return;
+      const active = current.snapshot?.sheets.find((candidate) => candidate.dir === sheet);
+      const selection = adapterRef.current?.selection() ?? null;
+      const result = freezeTransactionForCommand({
+        sheet,
+        command,
+        selection: selection === null ? null : { row: selection.row, col: selection.col },
+        freezeRows: active?.meta?.freezeRows ?? null,
+        freezeCols: active?.meta?.freezeCols ?? null,
+      });
+      await applyFreezeOutcome(result);
+    },
+    [applyFreezeOutcome],
+  );
+
+  /** 引擎原生冻结命令（已接管）→ 同样走一笔 `meta.set`。 */
+  const runFreezeValues = useCallback(
+    async (request: FreezeCommandRequest): Promise<boolean> => {
+      const current = stateRef.current;
+      const sheet = current.activeSheet;
+      if (sheet === null) return false;
+      const active = current.snapshot?.sheets.find((candidate) => candidate.dir === sheet);
+      const result = freezeTransactionForValues({
+        sheet,
+        rows: request.rows,
+        cols: request.cols,
+        currentRows: active?.meta?.freezeRows ?? null,
+        currentCols: active?.meta?.freezeCols ?? null,
+      });
+      return applyFreezeOutcome(result);
+    },
+    [applyFreezeOutcome],
   );
 
   /**
@@ -1103,6 +1184,8 @@ export function App(): JSX.Element {
     registry.register(COMMAND_ID.insertColumnsLeft, (arg) => runColumnOp('insert-left', arg));
     registry.register(COMMAND_ID.insertColumnsRight, (arg) => runColumnOp('insert-right', arg));
     registry.register(COMMAND_ID.deleteColumns, (arg) => runColumnOp('delete', arg));
+    registry.register(COMMAND_ID.freezePanes, () => runFreeze('freeze'));
+    registry.register(COMMAND_ID.unfreezePanes, () => runFreeze('unfreeze'));
   }, [
     registry,
     reportOutcome,
@@ -1114,6 +1197,7 @@ export function App(): JSX.Element {
     beginImport,
     runExport,
     runVisibility,
+    runFreeze,
     runAppendRows,
     runAppendColumns,
     runRowOp,
@@ -1146,6 +1230,11 @@ export function App(): JSX.Element {
       if (!alive) return;
       openConflict(conflict, stateRef.current.snapshot?.sheets ?? []);
     });
+    // 原生「视图」菜单里的命令：走渲染层同一份注册表（同一套 enabled / 事务路径）。
+    const unsubscribeCommand = window.sheetdown.onCommand((id) => {
+      if (!alive || conflictRef.current !== null) return;
+      void registry.run(id);
+    });
     // 这个窗口是导入出来的：取一次丢弃报告（取完主进程就删，不会跟着目录长期留着）。
     void window.sheetdown.getImportReport().then((report) => {
       if (alive && report !== null) setImportReport(report);
@@ -1163,8 +1252,9 @@ export function App(): JSX.Element {
       unsubscribeNotice();
       unsubscribePlan();
       unsubscribeConflict();
+      unsubscribeCommand();
     };
-  }, [applySnapshot, openConflict]);
+  }, [applySnapshot, openConflict, registry]);
 
   useEffect(() => {
     // **捕获阶段**拦下我们的快捷键：网格引擎自己也有一批同名的键位（Ctrl+R 是"向右填充"、
@@ -1251,6 +1341,7 @@ export function App(): JSX.Element {
       void runResize(request);
     });
     adapter.onLineCommand((request) => handleLineCommand(request));
+    adapter.onFreezeCommand((request) => runFreezeValues(request));
     adapter.onHistory((direction) => void runHistory(direction));
     adapter.onNotice((text) => setStatus(rawText(text)));
     // 重算收尾：只说“变了几个公式格”。它不落在盘上——保存时才写（值以 data.tsv 为准）。
@@ -1270,7 +1361,15 @@ export function App(): JSX.Element {
       adapter.dispose();
       adapterRef.current = null;
     };
-  }, [hasWorkbook, reportApply, applyTransaction, runResize, handleLineCommand, runHistory]);
+  }, [
+    hasWorkbook,
+    reportApply,
+    applyTransaction,
+    runResize,
+    handleLineCommand,
+    runFreezeValues,
+    runHistory,
+  ]);
 
   const draftOfActive = activeSheet === null ? 0 : (draftColumns[activeSheet] ?? 0);
   const grid = useMemo(
@@ -1287,6 +1386,20 @@ export function App(): JSX.Element {
     if (adapter === null || grid === null) return;
     adapter.project(grid);
   }, [grid]);
+
+  // 把选区左上格 / 当前表冻结值同步给主进程：原生「视图」菜单的 enabled 判据要用它。
+  // 当前表的冻结值只读这张表自己的 meta（`snapshot` 里那张），换表自然换成另一张的值。
+  useEffect(() => {
+    const active = snapshot?.sheets.find((sheet) => sheet.dir === activeSheet);
+    window.sheetdown.setViewState({
+      dir: snapshot?.dir ?? null,
+      sheet: activeSheet,
+      selectionRow: selection?.row ?? null,
+      selectionCol: selection?.col ?? null,
+      freezeRows: active?.meta?.freezeRows ?? null,
+      freezeCols: active?.meta?.freezeCols ?? null,
+    });
+  }, [snapshot, activeSheet, selection]);
 
   // 菜单开着的时候，点别处 / 按 Esc / 窗口变化都关掉它。
   useEffect(() => {
@@ -1963,6 +2076,27 @@ export function App(): JSX.Element {
                     {meta.shortcut.replace('CmdOrCtrl', 'Ctrl')}
                   </span>
                 )}
+              </button>
+            );
+          })}
+          <hr className="grid-menu-sep" />
+          {FREEZE_ITEMS.map((id) => {
+            const meta = commandById(id);
+            return (
+              <button
+                key={id}
+                type="button"
+                role="menuitem"
+                className="grid-menu-item"
+                data-testid={`menu-${id}`}
+                disabled={!registry.isEnabled(id)}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  setGridMenu(null);
+                  void registry.run(id);
+                }}
+              >
+                <span>{t(meta.titleKey)}</span>
               </button>
             );
           })}

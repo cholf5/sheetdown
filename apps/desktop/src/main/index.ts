@@ -22,7 +22,13 @@ import {
   unitKey,
 } from '@sheetdown/workbook';
 import { app, BrowserWindow, ipcMain, Menu, type MenuItemConstructorOptions } from 'electron';
-import { COMMAND_ID, COMMANDS, type CommandContext, commandById } from '../shared/commands.js';
+import {
+  COMMAND_ID,
+  COMMANDS,
+  type CommandContext,
+  type CommandMeta,
+  commandById,
+} from '../shared/commands.js';
 import { getLocale, type Locale, resolveLocale, setLocale, t } from '../shared/i18n/index.js';
 import {
   type ApplyOutcome,
@@ -43,6 +49,7 @@ import {
   type SaveConflict,
   type SaveOutcome,
   type SaveSummary,
+  type ViewState,
   type WorkbookSnapshot,
 } from '../shared/ipc.js';
 import { createDialogs, type Dialogs } from './dialogs.js';
@@ -84,6 +91,8 @@ const settings = createSettingsStore(path.join(app.getPath('userData'), SETTINGS
 
 /** 窗口 id → 会话。窗口关掉就随之消失（没有全局"当前 workbook"）。 */
 const sessions = new Map<number, WorkbookSession>();
+/** 窗口 id → 渲染层同步来的视图状态（选区左上格 / 当前表冻结值）。 */
+const viewStates = new Map<number, ViewState>();
 const windowByDir = new Map<string, BrowserWindow>();
 const windows = new Set<BrowserWindow>();
 
@@ -167,7 +176,9 @@ async function clearRecentList(): Promise<void> {
   if (win !== null) notice(win, 'info', t('notice.recentCleared'));
 }
 
-function contextOf(session: WorkbookSession | null): CommandContext {
+function contextOf(session: WorkbookSession | null, view?: ViewState): CommandContext {
+  const matched =
+    session !== null && view !== undefined && view.dir === session.dir ? view : undefined;
   return {
     hasWorkbook: session !== null,
     sheetCount: session?.payload.sheets.length ?? 0,
@@ -175,6 +186,12 @@ function contextOf(session: WorkbookSession | null): CommandContext {
     dirty: (session?.payload.dirty.length ?? 0) > 0,
     canUndo: (session?.payload.history.undo ?? 0) > 0,
     canRedo: (session?.payload.history.redo ?? 0) > 0,
+    selectionTopLeft:
+      matched !== undefined && matched.selectionRow !== null && matched.selectionCol !== null
+        ? { row: matched.selectionRow, col: matched.selectionCol }
+        : null,
+    freezeRows: matched?.freezeRows ?? null,
+    freezeCols: matched?.freezeCols ?? null,
   };
 }
 
@@ -239,6 +256,7 @@ function createWindow(): BrowserWindow {
     const session = sessions.get(win.id);
     if (session !== undefined) windowByDir.delete(dirKey(session.dir));
     sessions.delete(win.id);
+    viewStates.delete(win.id);
     windows.delete(win);
     refreshMenuState();
   });
@@ -836,6 +854,24 @@ function recentSubmenu(): MenuItemConstructorOptions {
   return { label: t('menu.recent'), submenu: items };
 }
 
+/** 只依赖渲染层状态（选区等）的命令菜单项：点击把命令 id 交回渲染层的同一份注册表。 */
+function rendererCommandItem(command: CommandMeta): MenuItemConstructorOptions {
+  return {
+    id: command.id,
+    label: t(command.titleKey),
+    ...(command.shortcut === null ? {} : { accelerator: command.shortcut }),
+    enabled: false,
+    click: (_item, window) => {
+      const win =
+        window instanceof BrowserWindow && !window.isDestroyed()
+          ? window
+          : BrowserWindow.getFocusedWindow();
+      if (win === null || win.isDestroyed()) return;
+      win.webContents.send(IPC.commandRun, command.id);
+    },
+  };
+}
+
 function menuTemplate(): MenuItemConstructorOptions[] {
   const newWorkbook = commandById(COMMAND_ID.newWorkbook);
   const open = commandById(COMMAND_ID.open);
@@ -1003,9 +1039,14 @@ function menuTemplate(): MenuItemConstructorOptions[] {
       },
     },
   ];
+  const viewMenu: MenuItemConstructorOptions[] = [
+    COMMAND_ID.freezePanes,
+    COMMAND_ID.unfreezePanes,
+  ].map((id) => rendererCommandItem(commandById(id)));
   const template: MenuItemConstructorOptions[] = [
     { label: t('menu.file'), submenu: fileMenu },
     { label: t('menu.edit'), submenu: editMenu },
+    { label: t('menu.view'), submenu: viewMenu },
   ];
   if (isMac) template.unshift({ role: 'appMenu' });
   return template;
@@ -1055,7 +1096,11 @@ function installApplicationMenu(): void {
 function refreshMenuState(): void {
   const menu = Menu.getApplicationMenu();
   if (menu === null) return;
-  const context = contextOf(sessionOf(BrowserWindow.getFocusedWindow()));
+  const focused = BrowserWindow.getFocusedWindow();
+  const context = contextOf(
+    sessionOf(focused),
+    focused === null ? undefined : viewStates.get(focused.id),
+  );
   for (const command of COMMANDS) {
     const item = menu.getMenuItemById(command.id);
     if (item !== null) item.enabled = command.isEnabled(context);
@@ -1068,6 +1113,32 @@ function isTransaction(value: unknown): value is Transaction {
   const record = value as { ops?: unknown };
   return Array.isArray(record.ops);
 }
+
+/** 渲染层同步来的视图状态只做形状校验：不认识的值直接丢掉（菜单保持保守的不可用）。 */
+function isViewState(value: unknown): value is ViewState {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  const nullableString = (input: unknown): boolean => input === null || typeof input === 'string';
+  const nullableInteger = (input: unknown): boolean =>
+    input === null || (typeof input === 'number' && Number.isInteger(input));
+  const nullableCount = (input: unknown): boolean =>
+    input === null || (typeof input === 'number' && Number.isInteger(input) && input >= 0);
+  return (
+    nullableString(record.dir) &&
+    nullableString(record.sheet) &&
+    nullableInteger(record.selectionRow) &&
+    nullableInteger(record.selectionCol) &&
+    nullableCount(record.freezeRows) &&
+    nullableCount(record.freezeCols)
+  );
+}
+
+ipcMain.on(IPC.viewState, (event, state: unknown) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (win === null || !isViewState(state)) return;
+  viewStates.set(win.id, state);
+  refreshMenuState();
+});
 
 ipcMain.handle(IPC.getSnapshot, (event) => {
   const session = sessionOf(BrowserWindow.fromWebContents(event.sender));

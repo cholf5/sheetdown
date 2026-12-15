@@ -8,6 +8,7 @@
 
 import type { MergeSide, Transaction } from '@sheetdown/model';
 import { contextBridge, ipcRenderer } from 'electron';
+import type { CommandId } from '../shared/commands.js';
 import type { Locale } from '../shared/i18n/index.js';
 import {
   type ApplyOutcome,
@@ -112,6 +113,16 @@ const api: SheetdownApi = {
     ipcRenderer.on(IPC.updateStateChanged, handler);
     return () => {
       ipcRenderer.removeListener(IPC.updateStateChanged, handler);
+    };
+  },
+  setViewState: (state) => {
+    ipcRenderer.send(IPC.viewState, state);
+  },
+  onCommand: (listener) => {
+    const handler = (_event: unknown, id: CommandId): void => listener(id);
+    ipcRenderer.on(IPC.commandRun, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.commandRun, handler);
     };
   },
 };

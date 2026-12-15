@@ -49,6 +49,8 @@ describe('命令注册表', () => {
       COMMAND_ID.insertColumnsLeft,
       COMMAND_ID.insertColumnsRight,
       COMMAND_ID.deleteColumns,
+      COMMAND_ID.freezePanes,
+      COMMAND_ID.unfreezePanes,
     ]);
     expect(new Set(COMMANDS.map((command) => command.id)).size).toBe(COMMANDS.length);
     expect(commandById(COMMAND_ID.newWorkbook).shortcut).toBe('CmdOrCtrl+N');
@@ -62,6 +64,9 @@ describe('命令注册表', () => {
     expect(commandById(COMMAND_ID.showRows).shortcut).toBe('CmdOrCtrl+Shift+9');
     expect(commandById(COMMAND_ID.hideColumns).shortcut).toBe('CmdOrCtrl+0');
     expect(commandById(COMMAND_ID.showColumns).shortcut).toBe('CmdOrCtrl+Shift+0');
+    // 冻结窗格没有合适的通用键位：不给快捷键，免得抢占常用键。
+    expect(commandById(COMMAND_ID.freezePanes).shortcut).toBeNull();
+    expect(commandById(COMMAND_ID.unfreezePanes).shortcut).toBeNull();
     const shortcuts = COMMANDS.flatMap((command) =>
       command.shortcut === null ? [] : [command.shortcut],
     );
@@ -76,6 +81,9 @@ describe('命令注册表', () => {
       dirty: false,
       canUndo: false,
       canRedo: false,
+      selectionTopLeft: null,
+      freezeRows: null,
+      freezeCols: null,
     };
     const ready = {
       hasWorkbook: true,
@@ -84,6 +92,9 @@ describe('命令注册表', () => {
       dirty: false,
       canUndo: true,
       canRedo: true,
+      selectionTopLeft: { row: 2, col: 1 },
+      freezeRows: null,
+      freezeCols: null,
     };
     expect(commandById(COMMAND_ID.newWorkbook).isEnabled(idle)).toBe(true);
     expect(commandById(COMMAND_ID.open).isEnabled(idle)).toBe(true);
@@ -105,6 +116,61 @@ describe('命令注册表', () => {
     expect(commandById(COMMAND_ID.exportXlsx).isEnabled(idle)).toBe(false);
     expect(commandById(COMMAND_ID.exportXlsx).isEnabled(ready)).toBe(true);
     expect(commandById(COMMAND_ID.nextSheet).isEnabled({ ...ready, sheetCount: 1 })).toBe(false);
+  });
+
+  it('冻结窗格：无选区 / A1 时禁用；取消冻结只在当前表有显式冻结值时可用', () => {
+    const base = {
+      hasWorkbook: true,
+      sheetCount: 1,
+      sheetIndex: 0,
+      dirty: false,
+      canUndo: false,
+      canRedo: false,
+      selectionTopLeft: { row: 2, col: 1 },
+      freezeRows: null,
+      freezeCols: null,
+    };
+    expect(commandById(COMMAND_ID.freezePanes).isEnabled(base)).toBe(true);
+    // B1 / A2 只有一个方向可冻，仍然可以冻结
+    expect(
+      commandById(COMMAND_ID.freezePanes).isEnabled({
+        ...base,
+        selectionTopLeft: { row: 0, col: 1 },
+      }),
+    ).toBe(true);
+    expect(
+      commandById(COMMAND_ID.freezePanes).isEnabled({
+        ...base,
+        selectionTopLeft: { row: 1, col: 0 },
+      }),
+    ).toBe(true);
+    // A1 没有上方行 / 左侧列：禁用
+    expect(
+      commandById(COMMAND_ID.freezePanes).isEnabled({
+        ...base,
+        selectionTopLeft: { row: 0, col: 0 },
+      }),
+    ).toBe(false);
+    // 无选区 / 没有 workbook：禁用
+    expect(commandById(COMMAND_ID.freezePanes).isEnabled({ ...base, selectionTopLeft: null })).toBe(
+      false,
+    );
+    expect(commandById(COMMAND_ID.freezePanes).isEnabled({ ...base, hasWorkbook: false })).toBe(
+      false,
+    );
+
+    // 取消冻结：当前表没有显式冻结值就禁用；freeze_rows=0（手改文件）也算显式值（需要删键）
+    expect(commandById(COMMAND_ID.unfreezePanes).isEnabled(base)).toBe(false);
+    expect(commandById(COMMAND_ID.unfreezePanes).isEnabled({ ...base, freezeRows: 2 })).toBe(true);
+    expect(commandById(COMMAND_ID.unfreezePanes).isEnabled({ ...base, freezeCols: 1 })).toBe(true);
+    expect(commandById(COMMAND_ID.unfreezePanes).isEnabled({ ...base, freezeRows: 0 })).toBe(true);
+    expect(
+      commandById(COMMAND_ID.unfreezePanes).isEnabled({
+        ...base,
+        hasWorkbook: false,
+        freezeRows: 2,
+      }),
+    ).toBe(false);
   });
 });
 
