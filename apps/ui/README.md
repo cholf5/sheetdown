@@ -18,6 +18,7 @@ apps/ui/
   src/grid-extent.ts     # 末尾加行（rows.append）/ 加列（视图宽度）：两者为什么不对称
   src/grid-rows.ts       # 行插入 / 删除：选区 → 事务、形状重建后的选区落点
   src/grid-columns.ts    # 列插入 / 删除：选区 → 事务、形状重建后的选区落点
+  src/grid-fill.ts       # 拖拽填充：平铺取源、公式引用偏移、目标越界拒绝、一笔事务
   src/sheet-names.ts     # 新表默认名 SheetN：跳过快照与磁盘上还占着的目录名
   src/commands.ts        # 命令注册表（run 的渲染层实现 + 快捷键匹配）
   src/univer/adapter.ts  # 唯一 import @univerjs/* 的地方（两个方向 + 就地样式同步）
@@ -28,7 +29,8 @@ apps/ui/
 
 1. **不碰 fs、不 import `node:*`**。所有文件操作走 `window.sheetdown`（preload 暴露的方法）。
 2. **不解析格式**。不 import `@sheetdown/codec` 的任何 parse / serialize，不拼 `data.tsv`，
-   不读 `style.css`。进来的只有快照类型（`@sheetdown/model` 的 `SheetSnapshot`）与主进程算好的
+   不读 `style.css`。唯一的例外是 `@sheetdown/codec` 的纯函数 `rewriteFormulaForFill`（公式引用按偏移重写，
+   不碰任何受管文件）；它和行列编辑重映射共用同一套引用扫描。进来的只有快照类型（`@sheetdown/model` 的 `SheetSnapshot`）与主进程算好的
    层叠样式结果（`ResolvedSheetStyle`）。
 3. **不写文件**。编辑只产生 `Transaction`（`@sheetdown/model` 的纯值类型），`apply` / `save` 都在主进程。
 
@@ -273,6 +275,37 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 `draftColumns` 按 sheet 记，换 workbook 就清空；`rows.append` 走的是 `Document.apply`，
 与其它事务同一条校验（`count` 是 ≥ 1 的整数、行数不越 Excel 上限）。
 
+## 公式 / 值的拖拽填充
+
+拖选区右下角的小方块往下 / 右 / 左 / 上拖，填值与公式。引擎在松手时只丢出一条命令
+`sheet.command.auto-fill`（参数形如
+`{unitId, subUnitId, sourceRange, targetRange}`，四个角都是 0 起算闭区间；`targetRange` 是拖拽覆盖的
+并集矩形，含源选区）。适配器在 `beforeCommandExecuted` 里接管它、取消引擎自己的填充
+（不做序列推断、不复制样式、不进引擎 undo），改由 `grid-fill.ts` 构建**一笔** Document 事务：
+
+- **值**逐格复制，不做序列推断（`1,2` 拖下去还是 `1,2`，日期不递增）；源矩形比目标小就按源矩形
+  循环平铺取源，值保留源格的文本 / 数字类型。
+- **公式**复制源原文，并用 `@sheetdown/codec` 的 `rewriteFormulaForFill` 按「源格 → 目标格」的偏移
+  重写相对引用：`$A$1` 这类绝对引用不动，`$A1` / `A$1` 只动相对的那一半，区间两端各自判断，
+  整行 / 整列只动对应轴；跨表前缀（`Sheet2!` / `'My Sheet'!`）原样保留、引用本身按同一规则偏移。
+  认不出的写法（外部工作簿、命名区域、INDIRECT……）或偏移越界 → 整笔拒绝并说明是哪个公式。
+- **语法闸门**：偏移后的公式交给引擎自己的 `LexerTreeBuilder` 判（与公式输入闸门同一个语法），
+  过不了就整笔拒绝。
+- **目标格原有公式条目被清掉**：`cells.set` 自己不会删 `formula.tsv` 条目（只改值保留条目），
+  所以对「目标格以前是公式、这次不是」显式发 `formula.set null`；空源覆盖走 `cells.clear`。
+- **一笔事务内的顺序**：先 `formula.set`（新增 / 改源 / 清旧条目），再 `cells.set` / `cells.clear`
+  （目标值）。公式目标格的值先由引擎预写公式、等重算静默后读回；因这次填充而变化的其它既有公式格
+  的值也一起收进同一笔，避免下一次快照同步把中间态写坏。
+- **不复制样式**：填充只带值与公式，`style.css` 一个字节都不动。样式是规则式的，复制「生效样式」
+  会把它压成一条条新规则、甚至覆盖目标原有的规则——要带样式得单独设计，这一轮不做。
+- **越界整笔拒绝**：目标超出当前数据范围的行数 / 列数 → 不发事务、不自动扩行 / 扩列，状态栏提示
+  先「在末尾加行 / 加列」（空列 / 空行不走填充的旁路，仍只由 `rows.append` / 末尾加列承担）。
+- **只作用于当前表**：`unitId` / `subUnitId` 不是当前挂着的 sheet 时不处理。向内拖拽缩小、
+  斜向拖动也不做（保守拒绝并提示）。
+- **选区**：填充后选区落在源 ∪ 目标区（与引擎自身的填充后选区口径一致），不回到 A1；
+  事务被接受后继续压住引擎的值变事件直到下一份快照同步落地，避免中间态变成第二笔事务。
+- **撤销**：一次拖拽 = 一笔事务 = 一步 `Ctrl/Cmd+Z`；引擎自带 undo 栈始终保持为空。
+
 ## 新建 workbook 与 sheet 管理
 
 这一轮把"从零建一个项目"接上了：空状态就能新建 workbook，侧栏能新建 / 重命名 / 删除 sheet，
@@ -428,7 +461,8 @@ Univer 侧只拆了两道闸：`workbook.setEditable(true)`，以及不渲染工
    等真的填了内容才随内容落盘。插入 / 删除行列与其它动作一样都在统一撤销栈里。
 4. **新敲一个公式通常是两笔事务**（源、值各一笔；见上）。两笔的含义都说得清，但"一次动作 = 一笔事务"
    在这条路径上不成立。
-5. 跨表引用的 UI（`Sheet2!A1` 这种选择器）、公式拖拽填充、共享公式展开都不做。
+5. 跨表引用的 UI（`Sheet2!A1` 这种选择器）、共享公式展开都不做；拖拽填充这一轮只做值与公式
+   复制（不做序列推断、不复制样式，向内缩小与斜向拖拽拒绝），见上面的「公式 / 值的拖拽填充」。
 6. **sheet 的新建 / 改名 / 删除都在统一撤销栈里**：删除要 `Ctrl/Cmd+S` 之后才真的进 `.trash/`，
    `Ctrl/Cmd+Z` 可以把表及内容恢复（已保存的删除撤销后再保存会把目录与文件建回来）；改名 / 删除
    之后，引用旧目录名的公式只收到一条警告，不会自动改。重载 / 换 workbook / 冲突解决 / 外部改动

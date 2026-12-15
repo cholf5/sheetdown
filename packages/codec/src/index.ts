@@ -20,6 +20,8 @@ export {
 export {
   type FormulaColEdit,
   type FormulaColumnSpan,
+  type FormulaFillOffset,
+  type FormulaFillRewriteResult,
   type FormulaReference,
   type FormulaReferenceScan,
   type FormulaRewriteResult,
@@ -27,6 +29,7 @@ export {
   type FormulaRowSpan,
   type FormulaScanProblem,
   rewriteFormulaForColEdit,
+  rewriteFormulaForFill,
   rewriteFormulaForRowEdit,
   scanFormulaReferences,
 } from './formula-refs.js';

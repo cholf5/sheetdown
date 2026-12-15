@@ -280,6 +280,15 @@ export const zhCN = {
   'formula.inputSyntax': '这个公式算不了（语法不成立），没有写入。',
   'adapter.resizeCanceled': '这次拖拽已取消，宽度没有变化。',
   'adapter.rowCommandRejected': '无法识别这条行插入 / 删除命令。',
+  'adapter.fillOutOfRows': '填充目标超出了当前行数：请先「在末尾加行」。',
+  'adapter.fillOutOfCols': '填充目标超出了当前列数：请先「在末尾加列」。',
+  'adapter.fillUnsupported': '这次拖拽填充不支持（只支持单方向拖拽；向内缩小、斜向拖动不做）。',
+  'adapter.fillBusy': '请等当前的重算 / 填充完成再操作。',
+  'adapter.fillRejectedGeneric': '这次填充没有写入。',
+  'adapter.fillValuePending': '填充后的公式 {a1} 没有算出可写入的值，这次填充没有写入。',
+  'adapter.fillFormulaUnsupported': '公式 {coord} 认不出来，整笔填充没有写入：{reason}',
+  'adapter.fillFormulaOutOfRange': '公式 {coord} 偏移后越界（{reference}），整笔填充没有写入。',
+  'adapter.fillFormulaSyntax': '偏移后的公式 {coord} 语法不成立，整笔填充没有写入。',
 
   // ------------------------------------------------------------------ App chrome
   'discard.none': '已导入 {sheets} 张表，没有丢弃任何东西。',

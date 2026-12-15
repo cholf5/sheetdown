@@ -307,6 +307,21 @@ export const en = {
     'This formula cannot be evaluated (syntax is invalid), so it was not written.',
   'adapter.resizeCanceled': 'This drag was canceled; width was not changed.',
   'adapter.rowCommandRejected': 'Could not interpret this row insert/delete command.',
+  'adapter.fillOutOfRows': 'Fill target is past the current row count: add rows at the end first.',
+  'adapter.fillOutOfCols':
+    'Fill target is past the current column count: add columns at the end first.',
+  'adapter.fillUnsupported':
+    'This fill drag is not supported (one direction only; shrinking and diagonal drags are not done).',
+  'adapter.fillBusy': 'Wait for the current recalculation / fill to finish first.',
+  'adapter.fillRejectedGeneric': 'This fill was not written.',
+  'adapter.fillValuePending':
+    'The filled formula {a1} produced no value to write, so this fill was not written.',
+  'adapter.fillFormulaUnsupported':
+    'Cannot rewrite formula at {coord}, so the whole fill was not written: {reason}',
+  'adapter.fillFormulaOutOfRange':
+    'Formula at {coord} would go out of range after shifting ({reference}), so the whole fill was not written.',
+  'adapter.fillFormulaSyntax':
+    'The shifted formula at {coord} has invalid syntax, so the whole fill was not written.',
 
   // ------------------------------------------------------------------ App chrome
   'discard.none': 'Imported {sheets} sheet(s), nothing discarded.',

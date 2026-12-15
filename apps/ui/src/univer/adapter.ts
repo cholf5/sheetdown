@@ -48,7 +48,13 @@ import '@univerjs/preset-sheets-core/lib/index.css';
 import type { ResolvedCellStyle, Transaction } from '@sheetdown/model';
 import { selectorForColumns, selectorForRows } from '@sheetdown/model';
 import { fromGrid, type GridEdit } from '../grid-edit';
-import { formulaEdits, type RecalcResult, recalcResult } from '../grid-formula';
+import { a1Of, type CellRect, type FillProblem, fillTransaction, planFill } from '../grid-fill';
+import {
+  formulaEdits,
+  isFormulaErrorValue,
+  type RecalcResult,
+  recalcResult,
+} from '../grid-formula';
 import {
   type FormulaInputProblem,
   formulaInputProblem,
@@ -72,6 +78,11 @@ const SET_RANGE_VALUES_MUTATION = 'sheet.mutation.set-range-values';
 const SET_RANGE_VALUES_COMMAND = 'sheet.command.set-range-values';
 /** `Delete` / 清空走的命令：它没有 `value`，意图只能从 ranges 来。 */
 const CLEAR_SELECTION_CONTENT_COMMAND = 'sheet.command.clear-selection-content';
+/**
+ * 拖拽填充落点命令：`{unitId, subUnitId, sourceRange, targetRange}`（targetRange 是拖拽覆盖的并集，含源）。
+ * 在 beforeCommandExecuted 里接管：取消引擎自己的填充 / 序列推断 / 样式复制，改由我们提交一笔事务。
+ */
+const AUTO_FILL_COMMAND = 'sheet.command.auto-fill';
 /** 引擎的插行 / 删行 / 插列 / 删列落点命令（所有入口最终都汇到这四条）。在 beforeCommandExecuted 里接管。 */
 const INSERT_ROW_BY_RANGE_COMMAND = 'sheet.command.insert-row-by-range';
 const REMOVE_ROW_BY_RANGE_COMMAND = 'sheet.command.remove-row-by-range';
@@ -234,6 +245,8 @@ export interface SheetdownProbe {
   columnBoundary(columnIndex: number): { x: number; y: number } | null;
   /** 某行**下边界**的页面坐标（行头里那个拉伸手柄的圆心） */
   rowBoundary(rowIndex: number): { x: number; y: number } | null;
+  /** 某格（A1）右下角的页面坐标——e2e 拖拽填充手柄就抓在这里 */
+  cellCorner(a1: string): { x: number; y: number } | null;
   /**
    * 网格是否**真的画出来了**（容器里有尺寸不为 0 的 canvas）。
    *
@@ -608,8 +621,18 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   let applyCount = 0;
   let muted = false;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
-  /** 待生效的选区（形状重建之后才落得上）：只有一个来源——末尾加行。 */
-  let pendingSelection: { row: number; col: number } | null = null;
+  /** 待生效的选区（形状重建 / 快照同步之后才落得上）：可以是单格，也可以是填充后的矩形。 */
+  let pendingSelection: {
+    row: number;
+    col: number;
+    rows: number;
+    cols: number;
+  } | null = null;
+  /** 一次填充正在算值 / 交事务 / 等快照落地：期间引擎值变不折成任何其它事务。 */
+  let fillInFlight = false;
+  let fillAwaitingProject = false;
+  /** 刚被填充写进引擎的公式格键（row:col）：下一份快照同步时引擎里已经是这个源，不再重写一遍。 */
+  let fillFormulaKeys: ReadonlySet<string> | null = null;
   let handler: EditHandler | null = null;
   let resizeHandler: ResizeHandler | null = null;
   let rowHandler: LineCommandHandler | null = null;
@@ -739,6 +762,11 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     applies: () => applyCount,
     columnBoundary: (columnIndex) => boundaryOf('columns', columnIndex),
     rowBoundary: (rowIndex) => boundaryOf('rows', rowIndex),
+    cellCorner(a1) {
+      const range = univerAPI.getActiveWorkbook()?.getActiveSheet()?.getRange(a1);
+      if (range === undefined) return null;
+      return cellCornerOf(range.getRow(), range.getColumn());
+    },
     rendered() {
       // 引擎会在容器里放好几块 canvas（含一块 0×0 的离屏池）；真正画表的那块有尺寸。
       return [...container.querySelectorAll('canvas')].some((canvas) => {
@@ -887,6 +915,17 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       }
       // 引擎的插行 / 删行：取消引擎自己的 mutation（避免它改模型再回流成 cells.set 双写），
       // 改由 Document 做唯一的事务重映射；非法事务由上层拒单，引擎模型与磁盘都不动。
+      // 拖拽填充：取消引擎自己的 auto-fill（它会序列推断、复制样式、走引擎自己的写入与 undo），
+      // 改由我们按「只复制值与公式、相对引用按偏移重写」提交一笔 Document 事务。
+      if (command.id === AUTO_FILL_COMMAND) {
+        const request = autoFillRequestOf(command);
+        if (request === null) {
+          notice?.(t('adapter.fillUnsupported'));
+        } else {
+          void runAutoFill(request.source, request.target);
+        }
+        throw new CustomCommandExecutionError('auto fill handled by sheetdown');
+      }
       if (LINE_COMMANDS.has(command.id)) {
         const request = lineRequestOf(command);
         if (request !== null) {
@@ -1117,6 +1156,291 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     return true;
   }
 
+  /* ------------------------------------------------------------ 公式拖拽填充 */
+
+  interface AutoFillRequest {
+    readonly source: CellRect;
+    readonly target: CellRect;
+  }
+
+  function rectOf(value: unknown): CellRect | null {
+    if (value === null || typeof value !== 'object') return null;
+    const range = value as {
+      readonly startRow?: unknown;
+      readonly endRow?: unknown;
+      readonly startColumn?: unknown;
+      readonly endColumn?: unknown;
+    };
+    const startRow = Number(range.startRow);
+    const endRow = Number(range.endRow);
+    const startColumn = Number(range.startColumn);
+    const endColumn = Number(range.endColumn);
+    if (
+      !Number.isInteger(startRow) ||
+      !Number.isInteger(endRow) ||
+      !Number.isInteger(startColumn) ||
+      !Number.isInteger(endColumn)
+    ) {
+      return null;
+    }
+    if (startRow < 0 || startColumn < 0 || endRow < startRow || endColumn < startColumn) {
+      return null;
+    }
+    return { startRow, endRow, startColumn, endColumn };
+  }
+
+  /** 引擎的 auto-fill 命令参数 → 本表上的源 / 目标矩形；不是当前表 / 形状不对返回 null。 */
+  function autoFillRequestOf(command: {
+    readonly id: string;
+    readonly params?: unknown;
+  }): AutoFillRequest | null {
+    if (shown === null) return null;
+    const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (fWorksheet === undefined) return null;
+    const worksheet = fWorksheet.getSheet();
+    const params = (command.params ?? {}) as {
+      readonly unitId?: unknown;
+      readonly subUnitId?: unknown;
+      readonly sourceRange?: unknown;
+      readonly targetRange?: unknown;
+    };
+    if (params.unitId !== undefined && params.unitId !== worksheet.getUnitId()) return null;
+    if (params.subUnitId !== undefined && params.subUnitId !== worksheet.getSheetId()) return null;
+    const source = rectOf(params.sourceRange);
+    const target = rectOf(params.targetRange);
+    if (source === null || target === null) return null;
+    return { source, target };
+  }
+
+  function fillProblemMessage(problem: FillProblem): string {
+    switch (problem.code) {
+      case 'out-of-rows':
+        return t('adapter.fillOutOfRows');
+      case 'out-of-cols':
+        return t('adapter.fillOutOfCols');
+      case 'shrink':
+      case 'misaligned':
+      case 'invalid-source':
+      case 'invalid-target':
+      case 'no-target':
+        return t('adapter.fillUnsupported');
+      case 'formula-unsupported':
+        return t('adapter.fillFormulaUnsupported', {
+          coord: problem.coord,
+          reason: problem.reason,
+        });
+      case 'formula-out-of-range':
+        return t('adapter.fillFormulaOutOfRange', {
+          coord: problem.coord,
+          reference: problem.reference,
+        });
+      case 'formula-syntax':
+        return t('adapter.fillFormulaSyntax', { coord: problem.coord });
+    }
+  }
+
+  /**
+   * 等引擎这一轮重算静下来：最后一次「结果已应用 / 算完」之后 `RECALC_QUIET_MS` 没有新事件，
+   * 或到了兜底期限（返回 false）。填充期间 `fillInFlight` 让所有值变事件都不折成事务。
+   */
+  function waitForFillCalculation(trigger: () => void): Promise<boolean> {
+    return new Promise((resolve) => {
+      let settled = false;
+      let quietTimer: ReturnType<typeof setTimeout> | null = null;
+      let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+      const disposables: { dispose(): void }[] = [];
+      const finish = (timedOut: boolean): void => {
+        if (settled) return;
+        settled = true;
+        if (quietTimer !== null) clearTimeout(quietTimer);
+        if (deadlineTimer !== null) clearTimeout(deadlineTimer);
+        for (const disposable of disposables) disposable.dispose();
+        resolve(!timedOut);
+      };
+      const bump = (): void => {
+        if (settled) return;
+        if (quietTimer !== null) clearTimeout(quietTimer);
+        quietTimer = setTimeout(() => finish(false), RECALC_QUIET_MS);
+      };
+      disposables.push(formulaEngine.calculationResultApplied(() => bump()));
+      disposables.push(formulaEngine.calculationEnd(() => bump()));
+      deadlineTimer = setTimeout(() => finish(true), RECALC_DEADLINE_MS);
+      trigger();
+    });
+  }
+
+  class FillNotWritten extends Error {}
+
+  /** 把这次填充预写到目标格的引擎内容退回原样（主进程拒单 / 算不出值时）。 */
+  function restoreEngineCells(
+    cells: readonly {
+      readonly row: number;
+      readonly col: number;
+      readonly formula: string;
+      readonly value: string;
+    }[],
+  ): void {
+    if (cells.length === 0) return;
+    // 先清掉原本不是公式的格子上被填充写进去的 f，再写回原值 / 原公式。
+    const noFormula = cells.filter((cell) => cell.formula === '');
+    if (noFormula.length > 0) {
+      writeCells(noFormula.map((cell) => ({ row: cell.row, col: cell.col, formula: null })));
+    }
+    const values = cells
+      .filter((cell) => cell.formula === '')
+      .map((cell) => ({ row: cell.row, col: cell.col, text: cell.value }));
+    if (values.length > 0) writeCells(values);
+    const formulas = cells
+      .filter((cell) => cell.formula !== '')
+      .map((cell) => ({ row: cell.row, col: cell.col, formula: cell.formula }));
+    if (formulas.length > 0) writeCells(formulas);
+  }
+
+  /**
+   * 一次拖拽填充：校验 → 把目标公式预写进引擎算出值 → 构建**一笔**事务交给 Document。
+   *
+   * 预写与算值期间 `fillInFlight` 压住所有值变事件（不产生第二笔事务、不触发收尾吸收）；
+   * 事务被接受后继续压到下一份快照投影（`sync`）落地，随后选区落在源 ∪ 目标区。
+   */
+  async function runAutoFill(source: CellRect, commandTarget: CellRect): Promise<void> {
+    const grid = shown;
+    const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (grid === null || fWorksheet === undefined) return;
+    if (fillInFlight) {
+      notice?.(t('adapter.fillBusy'));
+      return;
+    }
+    if (recalcPending || calculating) {
+      notice?.(t('adapter.fillBusy'));
+      return;
+    }
+    const planned = planFill({
+      grid: { sheet: grid.sheet, rows: grid.rows, formulas: grid.formulas },
+      source,
+      commandTarget,
+      extent: { rows: dataRows(grid), columns: dataColumns(grid) },
+      isValidFormula: isFormulaSourceValid,
+    });
+    if (!planned.ok) {
+      notice?.(fillProblemMessage(planned.problem));
+      return;
+    }
+    const plan = planned.plan;
+
+    fillInFlight = true;
+    const sheet = fWorksheet;
+    const previousCells: {
+      readonly row: number;
+      readonly col: number;
+      readonly formula: string;
+      readonly value: string;
+    }[] = [];
+    for (const cell of plan.cells) {
+      const range = sheet.getRange(cell.row, cell.col, 1, 1);
+      previousCells.push({
+        row: cell.row,
+        col: cell.col,
+        formula: range.getFormula() ?? '',
+        value: literalOf(range.getValue()),
+      });
+    }
+
+    try {
+      const cellValue: Record<number, Record<number, Record<string, unknown>>> = {};
+      for (const cell of plan.cells) {
+        const line = cellValue[cell.row] ?? {};
+        if (cell.kind === 'formula') {
+          line[cell.col] = { f: cell.formula };
+        } else if (cell.kind === 'value') {
+          line[cell.col] = { v: cell.text, t: CellValueType.STRING, f: null };
+        } else {
+          line[cell.col] = { v: '', t: CellValueType.STRING, f: null };
+        }
+        cellValue[cell.row] = line;
+      }
+
+      if (plan.hasFormulas) {
+        await waitForFillCalculation(() => {
+          executeMutation(SET_RANGE_VALUES_MUTATION, { cellValue });
+        });
+      } else {
+        executeMutation(SET_RANGE_VALUES_MUTATION, { cellValue });
+      }
+
+      const computed = new Map<string, string>();
+      for (const cell of plan.cells) {
+        if (cell.kind !== 'formula') continue;
+        const range = sheet.getRange(cell.row, cell.col, 1, 1);
+        const text = literalOf(range.getValue());
+        if (text.trim() === '' || text.trimStart().startsWith('=') || isFormulaErrorValue(text)) {
+          throw new FillNotWritten(t('adapter.fillValuePending', { a1: a1Of(cell.row, cell.col) }));
+        }
+        computed.set(`${cell.row}:${cell.col}`, text);
+      }
+
+      const targetKeys = new Set(plan.cells.map((cell) => `${cell.row}:${cell.col}`));
+      const recalculated: { readonly row: number; readonly col: number; readonly value: string }[] =
+        [];
+      if (plan.hasFormulas && Object.keys(grid.formulas).length > 0) {
+        const matrix = readValues();
+        for (const key of Object.keys(grid.formulas)) {
+          if (targetKeys.has(key)) continue;
+          const [rowText = '-1', colText = '-1'] = key.split(':');
+          const row = Number(rowText);
+          const col = Number(colText);
+          if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || col < 0) continue;
+          const before = grid.rows[row]?.[col]?.[1] ?? '';
+          const after = matrix[row]?.[col] ?? '';
+          if (after === before) continue;
+          if (
+            after.trim() === '' ||
+            after.trimStart().startsWith('=') ||
+            isFormulaErrorValue(after)
+          ) {
+            continue;
+          }
+          recalculated.push({ row, col, value: after });
+        }
+      }
+
+      const transaction = fillTransaction(plan, {
+        computed,
+        previousFormulas: grid.formulas,
+        recalculated,
+      });
+      const submit = handler;
+      if (submit === null) throw new FillNotWritten(t('adapter.fillRejectedGeneric'));
+
+      pendingSelection = {
+        row: plan.selection.startRow,
+        col: plan.selection.startColumn,
+        rows: plan.selection.endRow - plan.selection.startRow + 1,
+        cols: plan.selection.endColumn - plan.selection.startColumn + 1,
+      };
+      fillFormulaKeys = new Set(
+        plan.cells
+          .filter((cell) => cell.kind === 'formula')
+          .map((cell) => `${cell.row}:${cell.col}`),
+      );
+      transactionCount += 1;
+      const accepted = await Promise.resolve(submit(transaction)).catch(() => false);
+      if (!accepted) {
+        pendingSelection = null;
+        fillFormulaKeys = null;
+        restoreEngineCells(previousCells);
+        fillInFlight = false;
+        return;
+      }
+      fillAwaitingProject = true;
+    } catch (error) {
+      pendingSelection = null;
+      fillFormulaKeys = null;
+      restoreEngineCells(previousCells);
+      fillInFlight = false;
+      notice?.(error instanceof FillNotWritten ? error.message : t('adapter.fillRejectedGeneric'));
+    }
+  }
+
   function invalidFormulaIn(params: unknown): FormulaInputProblem | null {
     if (params === null || typeof params !== 'object') return null;
     const looked = params as { value?: unknown };
@@ -1329,7 +1653,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     const target = pendingSelection;
     let range: { activate(): void } | undefined;
     try {
-      range = sheet.getRange(target.row, target.col, 1, 1);
+      range = sheet.getRange(target.row, target.col, target.rows, target.cols);
     } catch {
       return;
     }
@@ -1472,6 +1796,25 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     let offset = columnHeaderHeight;
     for (let row = 0; row <= index; row += 1) offset += worksheet.getRowHeight(row);
     return { x: rect.left + rowHeaderWidth / 2, y: rect.top + offset };
+  }
+
+  /** 某格右下角的页面坐标（填充手柄就画在这个角上）。 */
+  function cellCornerOf(row: number, col: number): { x: number; y: number } | null {
+    const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (fWorksheet === undefined) return null;
+    const worksheet = fWorksheet.getSheet();
+    const config = worksheet.getConfig();
+    const rowHeaderWidth = Math.max(
+      config.rowHeader.width,
+      `${worksheet.getRowCount()}`.length * 8,
+    );
+    const columnHeaderHeight = config.columnHeader.height;
+    const rect = container.getBoundingClientRect();
+    let offsetX = rowHeaderWidth;
+    for (let column = 0; column <= col; column += 1) offsetX += worksheet.getColumnWidth(column);
+    let offsetY = columnHeaderHeight;
+    for (let index = 0; index <= row; index += 1) offsetY += worksheet.getRowHeight(index);
+    return { x: rect.left + offsetX, y: rect.top + offsetY };
   }
 
   /** 一条行 / 列区间的 mutation 参数（宽高与隐藏都只认一个轴）。 */
@@ -1699,8 +2042,9 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
 
   function flush(): void {
     flushTimer = null;
-    // 重算窗口 / 引擎正在算：这两种期间的值变都来自引擎，不是用户；收尾会吸收成一笔。
-    if (muted || recalcPending || calculating || shown === null || handler === null) return;
+    // 重算窗口 / 引擎正在算 / 填充进行中：这些期间的值变都来自引擎，不是用户。
+    if (muted || fillInFlight || recalcPending || calculating || shown === null || handler === null)
+      return;
     const engine = engineFormulas();
     const current = readRenderedValues();
 
@@ -1757,19 +2101,26 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   }
 
   function schedule(): void {
-    if (muted || calculating || flushTimer !== null) return;
+    if (muted || fillInFlight || calculating || flushTimer !== null) return;
     // 0ms 宏任务：Univer 一个动作可能发多次值变事件（撤销会回灌多块），排到栈退完之后统一算一次。
     flushTimer = setTimeout(flush, 0);
   }
 
   return {
     project(grid: Grid): void {
+      let skipFormulas: ReadonlySet<string> | null = null;
+      if (fillAwaitingProject) {
+        fillAwaitingProject = false;
+        fillInFlight = false;
+        skipFormulas = fillFormulaKeys;
+        fillFormulaKeys = null;
+      }
       const key = projectionKey(grid);
       if (shown === null || key !== shownKey) {
         rebuild(grid, key);
         return;
       }
-      sync(grid);
+      sync(grid, skipFormulas);
     },
     selection(): StyleSelection | null {
       const info = activeSelectionInfo();
@@ -1783,11 +2134,11 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       };
     },
     selectCell(row: number, col: number): void {
-      pendingSelection = { row, col };
+      pendingSelection = { row, col, rows: 1, cols: 1 };
       applyPendingSelection();
     },
     selectCellAfterRebuild(row: number, col: number): void {
-      pendingSelection = { row, col };
+      pendingSelection = { row, col, rows: 1, cols: 1 };
     },
     onLineCommand(next: LineCommandHandler): void {
       rowHandler = next;
@@ -1893,7 +2244,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   }
 
   /** 同一张表、同一形状：只推变了的值与样式（含隐藏 / 宽高），不 dispose 工作表。 */
-  function sync(grid: Grid): void {
+  function sync(grid: Grid, skipFormulas: ReadonlySet<string> | null = null): void {
     const previous = shown;
     shown = grid;
     const next = sized(matrixOf(grid), renderedRows(grid), renderedColumns(grid));
@@ -1918,6 +2269,17 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         const row = Number(rowText);
         const col = Number(colText);
         if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || col < 0) continue;
+        // 填充已经把这些公式预写进引擎并算完值了：再写一遍 {f} 会让引擎清掉缓存值再重算，
+        // 双份快照推送里的第二次 sync 正好落在重算中间，会把算好的数字值写成文本。
+        if (skipFormulas?.has(key) && after !== null) {
+          const engineFormula =
+            univerAPI
+              .getActiveWorkbook()
+              ?.getActiveSheet()
+              ?.getRange(row, col, 1, 1)
+              .getFormula() ?? '';
+          if (engineFormula === after) continue;
+        }
         formulaCells.push({ row, col, formula: after });
       }
       if (formulaCells.length > 0) writeCells(formulaCells);

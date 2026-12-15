@@ -823,3 +823,95 @@ export function rewriteFormulaForColEdit(
 ): FormulaRewriteResult {
   return rewriteFormulaForAxisEdit(source, { ...options, axis: 'col' });
 }
+
+export interface FormulaFillOffset {
+  /** 目标格相对源格的偏移（0 = 不动这个轴；正数向下 / 向右） */
+  readonly rowOffset: number;
+  readonly colOffset: number;
+}
+
+export type FormulaFillRewriteResult =
+  | { readonly ok: true; readonly source: string; readonly changed: boolean }
+  | {
+      readonly ok: false;
+      readonly code: 'unsupported' | 'out-of-range';
+      readonly message: string;
+      readonly reference?: string;
+    };
+
+/**
+ * 拖拽填充：把公式源里的相对引用按「源格 → 目标格」的偏移重写。
+ *
+ * - 绝对引用（`$A$1`、`$A1` 的列、`A$1` 的行）不动；混合引用只动相对的那一半；
+ * - 区间两端各自按自己的 `$` 判断；整行（`2:4`）/ 整列（`A:C`）只动对应轴；
+ * - 跨表前缀（`Sheet2!`、`'My Sheet'!`）原样保留，引用本身与同表引用同一套偏移规则；
+ * - 字符串字面量、函数名、数字、TRUE/FALSE、错误值不碰；
+ * - 认不出的写法（外部工作簿、命名区域、INDIRECT……）→ `unsupported`；
+ * - 偏移后越出 Excel 行列上限 → `out-of-range`（不生成 `#REF!`，由调用方整笔拒绝）。
+ */
+export function rewriteFormulaForFill(
+  source: string,
+  offset: FormulaFillOffset,
+): FormulaFillRewriteResult {
+  const scanned = scanFormulaReferences(source);
+  if (scanned.problems.length > 0) {
+    const first = scanned.problems[0] as FormulaScanProblem;
+    return {
+      ok: false,
+      code: 'unsupported',
+      message: `无法安全重写公式引用：${first.message}`,
+    };
+  }
+
+  const replacements: { start: number; end: number; text: string }[] = [];
+  const { rowOffset, colOffset } = offset;
+
+  for (const reference of scanned.references) {
+    if (rowOffset !== 0) {
+      for (const span of reference.rowSpans) {
+        if (source[span.start - 1] === '$') continue;
+        const nextRow = span.row + rowOffset;
+        if (nextRow < 1 || nextRow > MAX_ROWS) {
+          return {
+            ok: false,
+            code: 'out-of-range',
+            message: `引用偏移后超出 Excel 行上限：${reference.text}`,
+            reference: reference.text,
+          };
+        }
+        if (nextRow !== span.row) {
+          replacements.push({ start: span.start, end: span.end, text: String(nextRow) });
+        }
+      }
+    }
+    if (colOffset !== 0) {
+      for (const span of reference.colSpans) {
+        if (source[span.start - 1] === '$') continue;
+        const nextCol = span.col + colOffset;
+        if (nextCol < 1 || nextCol > MAX_COLUMNS) {
+          return {
+            ok: false,
+            code: 'out-of-range',
+            message: `引用偏移后超出 Excel 列上限：${reference.text}`,
+            reference: reference.text,
+          };
+        }
+        if (nextCol !== span.col) {
+          replacements.push({
+            start: span.start,
+            end: span.end,
+            text: columnNameFor(nextCol, source.slice(span.start, span.end)),
+          });
+        }
+      }
+    }
+  }
+
+  if (replacements.length === 0) return { ok: true, source, changed: false };
+  replacements.sort((a, b) => b.start - a.start);
+  let out = source;
+  for (const replacement of replacements) {
+    out = out.slice(0, replacement.start) + replacement.text + out.slice(replacement.end);
+  }
+  return { ok: true, source: out, changed: out !== source };
+}

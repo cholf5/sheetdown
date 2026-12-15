@@ -700,3 +700,70 @@ export async function createColumnEditFixtureWorkbook(options = {}) {
     },
   };
 }
+
+/**
+ * 公式拖拽填充 e2e 的夹具：一张 5 行的 `fill` 表 + 一份 `style.css`。
+ *
+ * ```
+ *     A   B   C              D
+ * 1   v   5   double         scaled
+ * 2   10  2   =A2*2          =$B$1*A2   （缓存值 20 / 50）
+ * 3   20  3
+ * 4   30  4
+ * 5   40  5
+ * ```
+ * C 列 / D 列的公式各自带相对与绝对引用；style.css 用来做撤销后的三件套字节比对。
+ */
+export async function createFillFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-fill-e2e-'));
+  const dir = path.join(root, 'fill-book');
+  const style = '/* 填充夹具 */\nA1:D1 { bold }\n';
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'fill',
+        rows: [
+          row('v', 5, 'double', 'scaled'),
+          [numberCell('10'), numberCell('2'), numberCell('20'), numberCell('50')],
+          [numberCell('20'), numberCell('3')],
+          [numberCell('30'), numberCell('4')],
+          [numberCell('40'), numberCell('5')],
+        ],
+        formulas: [
+          { coordinate: { row: 2, col: 3 }, source: '=A2*2' },
+          { coordinate: { row: 2, col: 4 }, source: '=$B$1*A2' },
+        ],
+      },
+    ],
+  });
+  await writeFile(path.join(dir, 'fill', 'style.css'), style, 'utf8');
+
+  const files = {
+    data: path.join(dir, 'fill', 'data.tsv'),
+    style: path.join(dir, 'fill', 'style.css'),
+    formula: path.join(dir, 'fill', 'formula.tsv'),
+  };
+  return {
+    dir,
+    files,
+    async dataBytes() {
+      return readFile(files.data);
+    },
+    async styleBytes() {
+      return readFile(files.style);
+    },
+    async formulaBytes() {
+      return readFile(files.formula);
+    },
+    async dataText() {
+      return readFile(files.data, 'utf8');
+    },
+    async formulaText() {
+      return readFile(files.formula, 'utf8').catch(() => null);
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
