@@ -9,13 +9,11 @@ import {
   formulaBarCell,
   formulaBarInputText,
   formulaBarText,
+  insertReference,
   isUnchangedCommit,
-  sameCell,
-  selectionChanged,
 } from '../src/formula-bar';
 
 const B2: FormulaBarCell = { sheet: 'calc', row: 1, col: 1 };
-const C2: FormulaBarCell = { sheet: 'calc', row: 1, col: 2 };
 
 /** 一次「点进公式栏开始编辑」：目标 B2，显示 `100`。 */
 function editingB2(draft = '100') {
@@ -89,13 +87,6 @@ describe('编辑状态机', () => {
     expect(commitEdit(editingB2('123'))?.text).toBe('123');
   });
 
-  it('编辑中重复报同一格不算变化，草稿保留', () => {
-    const editing = editingB2('hello');
-    const outcome = selectionChanged(editing, { ...B2 });
-    expect(outcome.discarded).toBe(false);
-    expect(outcome.state).toBe(editing);
-  });
-
   it('空回车（草稿 == 显示文本）识别出来：不能交给引擎重新解析', () => {
     // 文本 `'abc` 被引擎的输入解析剥成 `abc`、文本 `=A2*2` 会被当成公式算成 200。
     expect(isUnchangedCommit(editingB2("'abc"), "'abc")).toBe(true);
@@ -103,28 +94,31 @@ describe('编辑状态机', () => {
     expect(isUnchangedCommit(editingB2('hello'), 'keep')).toBe(false);
     expect(isUnchangedCommit(FORMULA_BAR_DISPLAY, '')).toBe(false);
   });
+});
 
-  it('切到别的格 → 放弃草稿，不自动提交', () => {
-    const outcome = selectionChanged(editingB2('hello'), C2);
-    expect(outcome.discarded).toBe(true);
-    expect(outcome.state).toBe(FORMULA_BAR_DISPLAY);
-    // 放弃之后没有可提交的草稿（不产生任何事务）。
-    expect(commitEdit(outcome.state)).toBeNull();
+describe('插入引用（点选）', () => {
+  it('在光标处插入，光标停在引用后面', () => {
+    expect(insertReference('=SUM()', 5, 5, 'A2:B3')).toEqual({ text: '=SUM(A2:B3)', caret: 10 });
+    expect(insertReference('=', 1, 1, 'A2')).toEqual({ text: '=A2', caret: 3 });
+    expect(insertReference('+A2', 0, 0, 'B1')).toEqual({ text: 'B1+A2', caret: 2 });
   });
 
-  it('选区变成多选 / 整行整列 / 整表（目标为 null）也放弃', () => {
-    expect(selectionChanged(editingB2('hello'), null).discarded).toBe(true);
+  it('选中一段文本时替换它（与输入框的普通插入一致）', () => {
+    expect(insertReference('=A2*2', 1, 3, 'B2')).toEqual({ text: '=B2*2', caret: 3 });
   });
 
-  it('换表：坐标相同也是另一格', () => {
-    const other = { sheet: 'Sheet2', row: B2.row, col: B2.col };
-    expect(sameCell(B2, other)).toBe(false);
-    expect(selectionChanged(editingB2('hello'), other).discarded).toBe(true);
+  it('只拼接引用串：草稿的其它部分一个字不改（提交时仍由引擎解释）', () => {
+    const draft = "=SUM('My Sheet'!A1, ";
+    const result = insertReference(draft, draft.length, draft.length, 'Sheet2!B2:C3');
+    expect(result.text).toBe("=SUM('My Sheet'!A1, Sheet2!B2:C3");
+    // 不是 AST 重写：其它引用、空白、标点原样保留。
+    expect(result.text.startsWith("=SUM('My Sheet'!A1, ")).toBe(true);
   });
 
-  it('显示模式下选区变化什么也不做', () => {
-    const outcome = selectionChanged(FORMULA_BAR_DISPLAY, C2);
-    expect(outcome.discarded).toBe(false);
-    expect(outcome.state).toBe(FORMULA_BAR_DISPLAY);
+  it('越界的 caret 夹到草稿范围内（输入框失焦后可能读到旧位置）', () => {
+    expect(insertReference('=A', 99, 99, 'B2')).toEqual({ text: '=AB2', caret: 4 });
+    // 起止都越界 = 整段替换（输入框里的选区本来就是这个范围）。
+    expect(insertReference('=A', -3, 99, 'B2')).toEqual({ text: 'B2', caret: 2 });
+    expect(insertReference('', 0, 0, 'A2')).toEqual({ text: 'A2', caret: 2 });
   });
 });

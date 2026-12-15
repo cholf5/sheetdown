@@ -1,13 +1,16 @@
 /**
- * 公式栏编辑 e2e：**栏里能输入 / 改 / 提交**，并且与格内输入走同一条路径。
+ * 公式栏编辑 e2e：**栏里能输入 / 点选插入引用 / 提交**，并且与格内输入走同一条路径。
  *
- * 六条用例：
+ * 九条用例：
  * 1. 栏里敲 `hello` → Enter → 保存：`data.tsv` 字节对（停两拍再敲，钉住 150ms 轮询不会盖掉草稿）；
  * 2. 栏里敲 `=A2*2` → 保存：`formula.tsv` 有条目、值算对、事务笔数与格内输入一致；
  * 3. 编辑后 `Esc`：磁盘零变化、`dirty` 不变、一笔事务都没有；
- * 4. 编辑中切到另一格：草稿被放弃（不自动提交），原格字节不变，状态栏说一句；
+ * 4. 编辑中点栏外（状态栏）：失焦 = 放弃草稿（这是"点网格插入引用"之后仍保留的放弃口径）；
  * 5. IME：组合期间的 Enter 不提交（事件级），组合结束再按 Enter 才落盘；
- * 6. 前导 `'`：栏里敲 `'=A2*2` 落成**文本**（`FORCE_STRING` 来自引擎的格内提交路径）。
+ * 6. 前导 `'`：栏里敲 `'=A2*2` 落成**文本**（`FORCE_STRING` 来自引擎的格内提交路径）；
+ * 7. 同表点选：`=` 之后点 A2 → 光标处插入 `A2`，草稿与光标都在；提交后字节对；
+ * 8. 拖选区间：`=SUM(` 之后拖 A2:B3 → 插入 `A2:B3`；提交后值算对、字节对；
+ * 9. 跨表点选：点侧栏 Sheet2 / `My Sheet` → 点 A2 → 插入 `Sheet2!A2` / `'My Sheet'!A2`。
  */
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -16,7 +19,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkWorkbook, createFileSystemStorage } from '@sheetdown/workbook';
 import { _electron as electron } from 'playwright';
-import { createFormulaEditFixtureWorkbook } from './fixture.mjs';
+import { createFormulaClickFixtureWorkbook, createFormulaEditFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -84,9 +87,12 @@ async function waitForFormula(page, coord, source) {
     page,
     async (at) => {
       const snapshot = await window.sheetdown.getSnapshot();
-      const found = snapshot.sheets?.[0]?.formulas?.find(
-        (formula) => formula.coordinate.row === at.row + 1 && formula.coordinate.col === at.col + 1,
-      );
+      const found = snapshot.sheets
+        ?.find((sheet) => sheet.dir === 'calc')
+        ?.formulas?.find(
+          (formula) =>
+            formula.coordinate.row === at.row + 1 && formula.coordinate.col === at.col + 1,
+        );
       return (found?.source ?? null) === at.source;
     },
     { row: Number(row) - 1, col, source },
@@ -99,12 +105,24 @@ async function openWorkbook(app, page, dir) {
   }, dir);
   await page.getByTestId('welcome-open').click();
   await page.getByTestId('sheet-list').waitFor({ timeout: 40_000 });
+  // 多表夹具里初始表不一定是 calc（侧栏按 order / 目录名排），而且快照到达比侧栏元素晚：
+  // 等 calc 这一项真的出现，再点过去。
+  const calcItem = page.getByTestId('sheet-calc');
+  await calcItem.waitFor({ timeout: 40_000 }).catch(() => undefined);
+  if ((await calcItem.count()) > 0) await calcItem.click();
   await page.waitForFunction(() => window.sheetdownProbe?.sheet() === 'calc', null, {
     timeout: 40_000,
   });
   await page.waitForFunction(() => window.sheetdownProbe?.recalc()?.pending === false, null, {
     timeout: 40_000,
   });
+  // Univer 启动时的骨架遮罩会盖在画布上（最开始一两秒里 pointer 事件打不到网格）：
+  // 等它退场再开始交互，否则点选 / 拖选的鼠标事件会被它吃掉。
+  await page.waitForFunction(
+    () => document.querySelector('[data-u-comp="workbench-skeleton-content"]') === null,
+    null,
+    { timeout: 40_000 },
+  );
   // 点一下网格：键盘事件要落在网格上（卸载焦点时引擎不接输入）。
   await page.getByTestId('grid').click({ position: { x: 40, y: 40 } });
   await page.waitForFunction(() => document.activeElement?.tagName === 'DIV', null, {
@@ -134,6 +152,43 @@ async function typeInBar(page, text) {
 /** 栏里当前的文本。 */
 function barValue(page) {
   return page.getByTestId('formula-bar-input').inputValue();
+}
+
+/** 真实鼠标点某个格子的中心（坐标由探针按引擎布局算，不依赖固定像素）。 */
+async function clickCell(page, a1) {
+  const corner = await page.evaluate((target) => window.sheetdownProbe.cellCorner(target), a1);
+  assert.ok(corner !== null, `应该能算出 ${a1} 的坐标`);
+  await page.mouse.click(corner.x - 24, corner.y - 10);
+  await page.waitForTimeout(150);
+}
+
+/** 真实鼠标从 a1 格拖到 b1 格（选区矩形）。 */
+async function dragCells(page, a1, b1) {
+  const start = await page.evaluate((target) => window.sheetdownProbe.cellCorner(target), a1);
+  const end = await page.evaluate((target) => window.sheetdownProbe.cellCorner(target), b1);
+  assert.ok(start !== null && end !== null, `应该能算出 ${a1}:${b1} 的坐标`);
+  const from = { x: start.x - 48, y: start.y - 13 };
+  const to = { x: end.x - 24, y: end.y - 13 };
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  for (let step = 1; step <= 12; step += 1) {
+    await page.mouse.move(
+      from.x + ((to.x - from.x) * step) / 12,
+      from.y + ((to.y - from.y) * step) / 12,
+    );
+    await page.waitForTimeout(20);
+  }
+  await page.mouse.up();
+  await page.waitForTimeout(150);
+}
+
+/** 等栏里的草稿变成期望文本（点选插入是下一个宏任务 + 一次渲染，别抢跑）。 */
+async function waitForBar(page, value) {
+  await page.waitForFunction(
+    (expected) => document.querySelector('[data-testid="formula-bar-input"]')?.value === expected,
+    value,
+    { timeout: 10_000 },
+  );
 }
 
 function closeGuard(app) {
@@ -267,7 +322,7 @@ test('编辑后 Esc：磁盘零变化、dirty 不变、没有事务', async (t) 
   assert.equal(await fixture.formulaText(), null);
 });
 
-test('编辑中切到另一格：草稿被放弃，原格字节不变', async (t) => {
+test('编辑中点栏外（状态栏）：失焦仍放弃草稿，原格字节不变', async (t) => {
   const fixture = await createFormulaEditFixtureWorkbook();
   t.after(async () => {
     await fixture.cleanup();
@@ -284,10 +339,10 @@ test('编辑中切到另一格：草稿被放弃，原格字节不变', async (t
   const before = await page.evaluate(() => window.sheetdownProbe.transactions());
 
   await typeInBar(page, 'zzz');
-  // 程序化选中另一格：引擎不发 selectionChanged，靠 150ms 轮询发现（这正是要测的那条路径）。
-  await selectCell(page, 'C2');
+  // 点状态栏 = 离开公式栏（不是点网格 / 侧栏）：草稿放弃，不自动提交。
+  await page.getByTestId('statusbar').click();
   await page.waitForFunction(
-    () => document.querySelector('[data-testid="formula-bar-input"]')?.value === '',
+    () => document.querySelector('[data-testid="formula-bar-input"]')?.value === 'keep',
     null,
     { timeout: 10_000 },
   );
@@ -403,5 +458,168 @@ test("前导 '：栏里敲 '=A2*2 落成文本（FORCE_STRING 来自引擎的格
   assert.equal(await fixture.formulaText(), null);
   const report = await checkWorkbook(createFileSystemStorage(), fixture.dir);
   assert.equal(report.summary.errors, 0, JSON.stringify(report.issues));
+  assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
+});
+
+test('同表点选：= 之后点 A2 插入引用，草稿与光标都在；提交后字节对', async (t) => {
+  const fixture = await createFormulaEditFixtureWorkbook();
+  t.after(async () => {
+    await fixture.cleanup();
+  });
+  const { app, page, pageErrors } = await launch();
+  t.after(async () => {
+    await closeGuard(app);
+    await app.close();
+  });
+
+  await openWorkbook(app, page, fixture.dir);
+  await selectCell(page, 'C2');
+  const before = await page.evaluate(() => window.sheetdownProbe.transactions());
+  await typeInBar(page, '=');
+
+  await clickCell(page, 'A2');
+  await waitForBar(page, '=A2');
+  // 草稿没丢；插入不抢焦点（焦点与光标都在栏里）；坐标仍显示正在编辑的 C2。
+  assert.equal(await barValue(page), '=A2');
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.getAttribute('data-testid')),
+    'formula-bar-input',
+  );
+  assert.equal(await page.getByTestId('formula-bar-ref').innerText(), 'C2');
+  // 点选本身不产生事务、不改 dirty。
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.transactions()), before);
+  assert.equal(
+    await page.evaluate(async () => (await window.sheetdown.getSnapshot()).dirty.length),
+    0,
+  );
+
+  // 接着打字就在引用后面 —— 光标位置被保住了。
+  await page.keyboard.type('*2');
+  assert.equal(await barValue(page), '=A2*2');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => window.sheetdownProbe.cell('C2') === 200, null, {
+    timeout: 40_000,
+  });
+  await waitForFormula(page, 'C2', '=A2*2');
+
+  await save(page);
+  assert.equal(await fixture.dataText(), 'v\tw\tnote\n100\tkeep\t200\n50\tother\n');
+  assert.equal(await fixture.formulaText(), 'C2\t=A2*2\n');
+  const report = await checkWorkbook(createFileSystemStorage(), fixture.dir);
+  assert.equal(report.summary.errors, 0, JSON.stringify(report.issues));
+  assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
+});
+
+test('拖选区间：=SUM( 之后拖 A2:B3 插入区间；提交后值算对、字节对', async (t) => {
+  const fixture = await createFormulaEditFixtureWorkbook();
+  t.after(async () => {
+    await fixture.cleanup();
+  });
+  const { app, page, pageErrors } = await launch();
+  t.after(async () => {
+    await closeGuard(app);
+    await app.close();
+  });
+
+  await openWorkbook(app, page, fixture.dir);
+  await selectCell(page, 'C2');
+  await typeInBar(page, '=SUM(');
+
+  await dragCells(page, 'A2', 'B3');
+  await waitForBar(page, '=SUM(A2:B3');
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.getAttribute('data-testid')),
+    'formula-bar-input',
+  );
+  await page.keyboard.type(')');
+  await page.keyboard.press('Enter');
+  // 投影到引擎的 A2/B2/A3/B3 都是**字符串**（`toWorkbookData` 一律 `t: STRING`），
+  // SUM 对区间里的文本视而不见 —— 所以和格内点选一样算出来是 0（既有用例同口径）。
+  await page.waitForFunction(() => window.sheetdownProbe.cell('C2') === 0, null, {
+    timeout: 40_000,
+  });
+  await waitForFormula(page, 'C2', '=SUM(A2:B3)');
+
+  await save(page);
+  assert.equal(await fixture.dataText(), 'v\tw\tnote\n100\tkeep\t0\n50\tother\n');
+  assert.equal(await fixture.formulaText(), 'C2\t=SUM(A2:B3)\n');
+  const report = await checkWorkbook(createFileSystemStorage(), fixture.dir);
+  assert.equal(report.summary.errors, 0, JSON.stringify(report.issues));
+  assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
+});
+
+test("跨表点选：点侧栏后点格插入 Sheet2!A2 / 'My Sheet'!A2，草稿不丢", async (t) => {
+  const fixture = await createFormulaClickFixtureWorkbook();
+  t.after(async () => {
+    await fixture.cleanup();
+  });
+  const sheet2Before = await fixture.sheetBytes('Sheet2');
+  const mySheetBefore = await fixture.sheetBytes('My Sheet');
+  const { app, page, pageErrors } = await launch();
+  t.after(async () => {
+    await closeGuard(app);
+    await app.close();
+  });
+
+  await openWorkbook(app, page, fixture.dir);
+  await selectCell(page, 'C2');
+  const before = await page.evaluate(() => window.sheetdownProbe.transactions());
+  await typeInBar(page, '=');
+
+  // 点侧栏切到 Sheet2：草稿不丢、不脏、不发事务；侧栏状态（shown）仍是 calc。
+  await page.getByTestId('sheet-Sheet2').click();
+  await page.waitForFunction(() => window.sheetdownProbe.cell('A1') === 'x', null, {
+    timeout: 10_000,
+  });
+  assert.equal(await barValue(page), '=');
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.sheet()), 'calc', '投影仍是 calc');
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.transactions()), before);
+
+  await clickCell(page, 'A2');
+  await waitForBar(page, '=Sheet2!A2');
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.getAttribute('data-testid')),
+    'formula-bar-input',
+  );
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.transactions()), before);
+  await page.keyboard.type('*2');
+  await page.keyboard.press('Enter');
+  await waitForFormula(page, 'C2', '=Sheet2!A2*2');
+  await page.waitForFunction(() => window.sheetdownProbe.cell('C2') === 22, null, {
+    timeout: 40_000,
+  });
+  await page.waitForFunction(() => window.sheetdownProbe.sheet() === 'calc', null, {
+    timeout: 10_000,
+  });
+
+  // 第二张跨表：带空格的表名自动加引号。
+  await selectCell(page, 'C3');
+  await typeInBar(page, '=');
+  await page.getByTestId('sheet-My Sheet').click();
+  await page.waitForFunction(() => window.sheetdownProbe.cell('A1') === 'm', null, {
+    timeout: 10_000,
+  });
+  assert.equal(await barValue(page), '=');
+  await clickCell(page, 'A2');
+  await waitForBar(page, "='My Sheet'!A2");
+  await page.keyboard.type('*2');
+  await page.keyboard.press('Enter');
+  await waitForFormula(page, 'C3', "='My Sheet'!A2*2");
+  await page.waitForFunction(() => window.sheetdownProbe.cell('C3') === 10, null, {
+    timeout: 40_000,
+  });
+
+  await save(page);
+  assert.deepEqual(
+    await fixture.calcDataBytes(),
+    Buffer.from('a\tb\tc\n100\tkeep\t22\n50\tother\t10\n7\t8\t9\n', 'utf8'),
+  );
+  assert.deepEqual(
+    await fixture.calcFormulaBytes(),
+    Buffer.from("C2\t=Sheet2!A2*2\nC3\t='My Sheet'!A2*2\n", 'utf8'),
+  );
+  // 别的表一个字节都不动（只写了 calc 的两个文件）。
+  assert.deepEqual(await fixture.sheetBytes('Sheet2'), sheet2Before);
+  assert.deepEqual(await fixture.sheetBytes('My Sheet'), mySheetBefore);
   assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
 });

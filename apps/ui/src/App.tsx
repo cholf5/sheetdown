@@ -63,8 +63,8 @@ import {
   formulaBarCell,
   formulaBarInputText,
   formulaBarText,
+  insertReference,
   isUnchangedCommit,
-  selectionChanged,
 } from './formula-bar';
 import {
   columnCountArgument,
@@ -336,6 +336,17 @@ export function App(): JSX.Element {
   /** 提交过程中的一次「焦点被引擎拿走」不算离开公式栏（别把正在提交的草稿判成放弃）。 */
   const barCommittingRef = useRef(false);
   const barInputRef = useRef<HTMLInputElement | null>(null);
+  /**
+   * 这一次按下是**点选**（点网格 / 点侧栏表），不是"离开公式栏"。
+   *
+   * 点网格：在 pointerup 之后把引擎选区的 A1 引用插到草稿光标处；点侧栏：切引擎的活动表给
+   * 跨表点选用。两种情况都**不能**在失焦时把草稿丢掉。
+   */
+  const barPickRef = useRef<
+    | { readonly kind: 'grid'; readonly start: number; readonly end: number }
+    | { readonly kind: 'sheet' }
+    | null
+  >(null);
   /**
    * 每张表"加列"拓出来的列数（key = sheet 目录名）。
    *
@@ -819,6 +830,8 @@ export function App(): JSX.Element {
     if (barRef.current.target === null) return;
     barRef.current = FORMULA_BAR_DISPLAY;
     setBar(FORMULA_BAR_DISPLAY);
+    // 跨表点选可能把引擎的活动表切到了临时挂进来的那张：放弃草稿时一起切回来。
+    adapterRef.current?.endSheetPick();
     setStatus(keyText('formula.draftDiscarded'));
   }, []);
 
@@ -1557,6 +1570,21 @@ export function App(): JSX.Element {
       const snapshot = stateRef.current.snapshot;
       const target = snapshot?.sheets.find((sheet) => sheet.dir === dir);
       if (snapshot !== null && snapshot !== undefined && target !== undefined) {
+        // 公式栏编辑中：同样不重建——只把引擎的活动表切过去给点选用。
+        const barTarget = barRef.current.target;
+        if (barTarget !== null) {
+          if (dir === barTarget.sheet) {
+            adapterRef.current?.endSheetPick();
+          } else {
+            const targetGrid = toGrid(snapshot, dir, {
+              columns: (draftColumnsRef.current[dir] ?? 0) + 1,
+            });
+            adapterRef.current?.showSheetForPick(targetGrid);
+          }
+          // 点侧栏把焦点带走了：还回公式栏（草稿与光标都在，接着点格 / 打字）。
+          barInputRef.current?.focus();
+          return;
+        }
         const targetGrid = toGrid(snapshot, dir, {
           columns: (draftColumnsRef.current[dir] ?? 0) + 1,
         });
@@ -1985,11 +2013,75 @@ export function App(): JSX.Element {
   // 编辑中永远显示草稿：跟随选区的 150ms 轮询与快照推送不能盖掉用户正在敲的字。
   const barText = formulaBarInputText(bar, barDisplayText);
   const barEditing = bar.target !== null;
-  // 编辑中切到别的格 / 选区变成多选 / 换表：放弃草稿（不自动提交、不偷偷写入）。
-  // 150ms 轮询重复报同一格不算变化（`selectionChanged` 里按 sheet + 坐标比）。
+  // 点选期间网格选区会移到被点的格上；坐标仍显示**正在编辑**的那一格（Excel 同口径）。
+  const barRefCell = barEditing ? bar.target : activeCell;
+  // 点选：编辑中点网格 = 在光标处插入引用；点侧栏 = 切到那张表接着点（跨表引用）。
+  // 这里只标记"这一下是点选"：失焦因此不放弃草稿；插入在 pointerup 之后做。
   useEffect(() => {
-    if (selectionChanged(barRef.current, activeCell).discarded) discardFormulaBarDraft();
-  }, [activeCell, discardFormulaBarDraft]);
+    const onPointerDown = (event: PointerEvent): void => {
+      if (event.button !== 0 || barRef.current.target === null) return;
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (containerRef.current?.contains(target) === true) {
+        const input = barInputRef.current;
+        const draft = barRef.current.draft;
+        barPickRef.current = {
+          kind: 'grid',
+          start: input?.selectionStart ?? draft.length,
+          end: input?.selectionEnd ?? draft.length,
+        };
+        return;
+      }
+      if (target instanceof Element && target.closest('[data-testid="sheet-list"]') !== null) {
+        barPickRef.current = { kind: 'sheet' };
+      }
+    };
+    const onPointerUp = (): void => {
+      const pick = barPickRef.current;
+      if (pick === null) return;
+      // 到下一个宏任务再清：blur 可能排在 pointerup 之后，窗口里都算"还在点选"。
+      const clear = (): void => {
+        if (barPickRef.current === pick) barPickRef.current = null;
+      };
+      if (pick.kind !== 'grid') {
+        window.setTimeout(clear, 0);
+        return;
+      }
+      // 让引擎的 pointerup / click 把选区落定之后再读（同一宏任务里可能还是拖动中的矩形）。
+      window.setTimeout(() => {
+        clear();
+        const adapter = adapterRef.current;
+        const state = barRef.current;
+        if (adapter === null || state.target === null) return;
+        const input = barInputRef.current;
+        const reference = adapter.pickReference();
+        if (reference === null) {
+          // 没有可插入的选区（例如点到了表头）：草稿一个字不动，焦点与光标还给输入框。
+          input?.focus();
+          if (input !== null) input.setSelectionRange(pick.start, pick.end);
+          return;
+        }
+        const inserted = insertReference(state.draft, pick.start, pick.end, reference);
+        const next: FormulaBarState = { target: state.target, draft: inserted.text };
+        barRef.current = next;
+        setBar(next);
+        // 下一个宏任务里 React 已经把这版草稿画进输入框：把焦点与光标放回去。
+        window.setTimeout(() => {
+          const focused = barInputRef.current;
+          if (focused === null) return;
+          focused.focus();
+          focused.setSelectionRange(inserted.caret, inserted.caret);
+        }, 0);
+      }, 0);
+    };
+    window.addEventListener('pointerdown', onPointerDown, { capture: true });
+    window.addEventListener('pointerup', onPointerUp, { capture: true });
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, { capture: true });
+      window.removeEventListener('pointerup', onPointerUp, { capture: true });
+    };
+  }, []);
+
   const deletingSheet =
     deleting === null ? undefined : sheets.find((sheet) => sheet.dir === deleting);
   const deletingTitle = deletingSheet === undefined ? (deleting ?? '') : sheetTitle(deletingSheet);
@@ -2321,7 +2413,7 @@ export function App(): JSX.Element {
         {snapshot !== null && sheets.length > 0 && (
           <div className="formula-bar" data-testid="formula-bar">
             <span className="formula-bar-ref" data-testid="formula-bar-ref">
-              {activeCell === null ? '' : a1Of(activeCell.row, activeCell.col)}
+              {barRefCell === null ? '' : a1Of(barRefCell.row, barRefCell.col)}
             </span>
             <input
               ref={barInputRef}
@@ -2357,11 +2449,15 @@ export function App(): JSX.Element {
                 if (barRef.current.target === null) return;
                 barRef.current = cancelEdit();
                 setBar(FORMULA_BAR_DISPLAY);
+                // 跨表点选可能把引擎的活动表切走了：取消时一起切回来。
+                adapterRef.current?.endSheetPick();
                 adapterRef.current?.focusGrid();
               }}
               onBlur={() => {
                 // 提交期间引擎的格内编辑器会短暂拿走焦点：那不是"离开公式栏"。
                 if (barCommittingRef.current) return;
+                // 点网格 / 点侧栏是**点选**，焦点一会儿就还回来，草稿不能丢。
+                if (barPickRef.current !== null) return;
                 const state = barRef.current;
                 if (state.target === null) return;
                 // 没改过（草稿 == 显示文本）：悄悄回到显示，不打扰用户。

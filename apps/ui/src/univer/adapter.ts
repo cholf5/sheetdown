@@ -36,6 +36,8 @@ import {
   IEditorService,
   LexerTreeBuilder,
   SheetsSelectionsService,
+  serializeRange,
+  serializeRangeWithSheet,
   UniverSheetsCorePreset,
 } from '@univerjs/preset-sheets-core';
 import UniverPresetSheetsCoreENUS from '@univerjs/preset-sheets-core/locales/en-US';
@@ -366,6 +368,18 @@ export interface GridAdapter {
    * 调用方负责把草稿还给用户并说一句。
    */
   commitFormulaBar(row: number, col: number, text: string): Promise<boolean>;
+  /**
+   * 公式栏编辑中点侧栏换表：只把引擎的活动表切过去（点选 / 拖选要用它），不重建工作簿、
+   * 不改当前投影、不碰快照。提交 / `Esc` 时由 `endSheetPick()` 切回原表。
+   */
+  showSheetForPick(grid: Grid): boolean;
+  /** 公式栏点选结束 / 提交 / 取消：引擎切回当前投影的那张表（幂等）。 */
+  endSheetPick(): void;
+  /**
+   * 把引擎当前选区序列化成 A1 引用串（同表 `A2` / `A2:B3`，跨表 `Sheet2!A2`、
+   * `'My Sheet'!A2:B3`）。只生成引用，不碰草稿。
+   */
+  pickReference(): string | null;
   /**
    * 下一笔宽度 / 高度变化**丢掉**（Esc）。只标一个旗，由下一次 pointerdown 清掉，
    * 所以“按了 Esc 但没在拖”不会误伤下一笔。
@@ -2444,7 +2458,10 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
    */
   async function commitFormulaBar(row: number, col: number, text: string): Promise<boolean> {
     const workbook = univerAPI.getActiveWorkbook();
-    if (workbook === null || shown === null || !activeSheetIsShown()) return false;
+    if (workbook === null || shown === null) return false;
+    // 跨表点选之后引擎的活动表是临时挂进来的那张：先切回当前投影的表，提交才落在原格上。
+    endSheetPick();
+    if (!activeSheetIsShown()) return false;
     const sheet = workbook.getActiveSheet();
     if (sheet === undefined) return false;
     const injector = sheet.getInject();
@@ -2479,13 +2496,13 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
    * 原表的公式编辑器；提交仍走同一条 `sheet.command.set-range-values` 闸门，Esc 原生取消并切回原表。
    * 这里不碰快照、不产生事务、不改 dirty、不进撤销栈；临时挂的表没有公式，不触发重算。
    */
-  function pickSheetForFormula(grid: Grid): boolean {
+  /**
+   * 跨表点选：把目标表按需挂进当前工作簿（不 dispose、不碰快照），并切过去。
+   * 返回挂好的 sheetId；`null` = 当前没有工作簿。
+   */
+  function mountPickSheet(grid: Grid): string | null {
     const workbook = univerAPI.getActiveWorkbook();
-    if (workbook === null || shown === null || !isEditingFormula()) return false;
-    const active = workbook.getActiveSheet();
-    const injector = active?.getInject();
-    const editing = injector?.get(IEditorBridgeService).getEditLocation();
-    if (injector === undefined || editing === null || editing === undefined) return false;
+    if (workbook === null || shown === null) return null;
     let sheetId = pickSheetIds.get(grid.sheet);
     if (sheetId === undefined) {
       if (grid.sheet === shown.sheet) {
@@ -2499,8 +2516,17 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       }
       pickSheetIds.set(grid.sheet, sheetId);
     }
-    const target = workbook.getSheetBySheetId(sheetId);
-    if (!target) return false;
+    return sheetId;
+  }
+
+  /** 切到挂好的点选表，并保证它有一个普通选区（引擎的权限判定要读它）。 */
+  function activatePickSheet(sheetId: string): boolean {
+    const workbook = univerAPI.getActiveWorkbook();
+    const injector = workbook?.getActiveSheet()?.getInject();
+    const target = workbook?.getSheetBySheetId(sheetId);
+    if (workbook === null || injector === undefined || target === null || target === undefined) {
+      return false;
+    }
     workbook.setActiveSheet(target);
     // 新挂出来的表还没有“普通选区”（公式编辑时的点选走 RefSelectionsService），而引擎在
     // 往格内编辑器敲字时会拿普通选区做一次权限判定：没有选区就误判成“无权限编辑”弹窗。
@@ -2534,12 +2560,63 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       });
     }
     clearEngineUndoStack();
+    return true;
+  }
+
+  function pickSheetForFormula(grid: Grid): boolean {
+    const workbook = univerAPI.getActiveWorkbook();
+    if (workbook === null || shown === null || !isEditingFormula()) return false;
+    const active = workbook.getActiveSheet();
+    const injector = active?.getInject();
+    const editing = injector?.get(IEditorBridgeService).getEditLocation();
+    if (injector === undefined || editing === null || editing === undefined) return false;
+    const sheetId = mountPickSheet(grid);
+    if (sheetId === null || !activatePickSheet(sheetId)) return false;
     // 点侧栏按钮会把 DOM 焦点从格内编辑器带走；把编辑器的 DOM 焦点与焦点上下文都拿回来，
     // 否则接下来敲的键会被当成“在当前表新开一个单元格编辑”。
     const editors = injector.get(IEditorService);
     editors.getEditor(editing.editorUnitId)?.focus();
     editors.focus(editing.editorUnitId);
     return true;
+  }
+
+  /**
+   * 公式栏编辑中点侧栏换表：只把引擎的活动表切过去（点选要用它），**不改 `shown`、不重建**。
+   * 提交 / Esc 时 `endSheetPick()` 切回原表，原表一直在这个工作簿里。
+   */
+  function showSheetForPick(grid: Grid): boolean {
+    const sheetId = mountPickSheet(grid);
+    return sheetId !== null && activatePickSheet(sheetId);
+  }
+
+  /** 公式栏点选结束：引擎切回当前投影的那张表（幂等）。 */
+  function endSheetPick(): void {
+    const workbook = univerAPI.getActiveWorkbook();
+    if (workbook === null) return;
+    const active = workbook.getActiveSheet();
+    if (active === undefined || active.getSheetId() === SHEET_ID) return;
+    const original = workbook.getSheetBySheetId(SHEET_ID);
+    if (original !== null && original !== undefined) workbook.setActiveSheet(original);
+  }
+
+  /**
+   * 公式栏点选：把引擎当前选区序列化成 A1 引用串。
+   *
+   * 同表是 `A2` / `A2:B3`；跨表是 `Sheet2!A2`，需要引号时按引擎的 Excel 规则写成
+   * `'My Sheet'!A2:B3`（`serializeRangeWithSheet` 里的 `needsQuoting`，不另写一套判定）。
+   * 只生成引用，不改草稿——拼进草稿与光标位置由 `App`/`insertReference` 做。
+   */
+  function pickReference(): string | null {
+    const workbook = univerAPI.getActiveWorkbook();
+    const sheet = workbook?.getActiveSheet();
+    if (workbook === null || sheet === undefined || shown === null) return null;
+    const selected = sheet.getSelection()?.getActiveRange() ?? sheet.getActiveRange();
+    const range = selected?.getRange();
+    if (range === undefined) return null;
+    const sheetName = sheet.getSheetName();
+    return sheetName === shown.sheet
+      ? serializeRange(range)
+      : serializeRangeWithSheet(sheetName, range);
   }
 
   return {
@@ -2586,6 +2663,9 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       target?.focus();
     },
     commitFormulaBar,
+    showSheetForPick,
+    endSheetPick,
+    pickReference,
     onLineCommand(next: LineCommandHandler): void {
       rowHandler = next;
     },

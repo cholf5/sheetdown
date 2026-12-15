@@ -1,5 +1,5 @@
 /**
- * 公式栏的状态机：**显示 / 编辑 / 提交 / 取消 / 选区变化放弃**。
+ * 公式栏的状态机：**显示 / 编辑 / 提交 / 取消 / 点选插入引用**。
  *
  * 纯函数，不碰 DOM、不碰 Univer：`App` 把事件喂进来、把返回值写回自己的 state。
  * 三条边界都在这个文件里说清：
@@ -11,6 +11,9 @@
  *    `t = FORCE_STRING` 标记；我们只信那个标记（见 `grid-formula-input.ts`）。
  * 3. **栏的编辑状态是视图状态**：不进快照、不进 `dirty`、不进撤销栈；只有提交后引擎落下的
  *    那笔事务才算改动。
+ *
+ * 点选插入只做文本拼接（`insertReference`）：引用串由适配器用引擎自己的 A1 序列化生成，
+ * 草稿的其它部分一个字不改——提交时整段原文仍交给引擎解释。
  */
 
 /** 公式栏的目标格。矩形选区取左上格；整行 / 整列 / 整表 / 没有选区时没有目标。 */
@@ -96,30 +99,31 @@ export function isUnchangedCommit(state: FormulaBarState, display: string): bool
   return state.target !== null && state.draft === display;
 }
 
-/** 两格是不是同一格（sheet + 坐标）。 */
-export function sameCell(a: FormulaBarCell, b: FormulaBarCell): boolean {
-  return a.sheet === b.sheet && a.row === b.row && a.col === b.col;
-}
-
-export interface SelectionOutcome {
-  readonly state: FormulaBarState;
-  /** 这一下丢掉了未提交的草稿（要给用户说一句） */
-  readonly discarded: boolean;
+/** 一次点选插入的结果：新草稿 + 新光标位置（插在引用后面，接着就能打字）。 */
+export interface ReferenceInsertion {
+  readonly text: string;
+  readonly caret: number;
 }
 
 /**
- * 选区变了。
+ * 在草稿的 `[start, end)` 处插入一段引用串。
  *
- * 编辑中切到**别的格**（或选区变成多选 / 整行整列 / 整表、或换了表）→ **放弃草稿**：
- * 不自动提交、不偷偷写入。切回同一格不算变化，草稿保留（例如 150ms 轮询重复报同一格）。
+ * 只做**文本拼接**：`A2` / `A2:B3` / `Sheet2!A2` / `'My Sheet'!A2` 由适配器按引擎的 A1 序列化
+ * 与 Excel 的引号规则生成；这里不解析、不改写公式的其它部分——提交时整段原文仍交给引擎解释。
+ * 越界的 `start` / `end` 夹到草稿范围内（输入框失焦后 caret 可能读到旧值）。
  */
-export function selectionChanged(
-  state: FormulaBarState,
-  cell: FormulaBarCell | null,
-): SelectionOutcome {
-  if (state.target === null) return { state, discarded: false };
-  if (cell !== null && sameCell(state.target, cell)) return { state, discarded: false };
-  return { state: FORMULA_BAR_DISPLAY, discarded: true };
+export function insertReference(
+  draft: string,
+  start: number,
+  end: number,
+  reference: string,
+): ReferenceInsertion {
+  const from = Math.max(0, Math.min(Math.trunc(start), draft.length));
+  const to = Math.max(from, Math.min(Math.trunc(end), draft.length));
+  return {
+    text: draft.slice(0, from) + reference + draft.slice(to),
+    caret: from + reference.length,
+  };
 }
 
 /**
