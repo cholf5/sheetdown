@@ -35,8 +35,15 @@ export interface GridEdit {
 }
 
 /** 一个字面量 → `Cell`。空串不是 Cell（它表达"清空"，由调用方走 `cells.clear`）。 */
-export function cellFromLiteral(text: string): Cell {
-  return isNumberLiteral(text) ? numberCell(text) : textCell(text);
+export function cellFromLiteral(text: string, forceText = false): Cell {
+  // 前导 `'` 的键盘转义要求"原样存成文本"：`'123` / `'+1` 虽然是数字写法，也不能落成 number。
+  return !forceText && isNumberLiteral(text) ? numberCell(text) : textCell(text);
+}
+
+/** `fromGrid` 的附加口径（不影响粘贴 / 填充 / 重算这些普通路径）。 */
+export interface GridEditOptions {
+  /** `row:col`（0 起算）→ 这一格来自前导 `'` 的强制文本，必须落成 `text`。 */
+  readonly forcedText?: ReadonlySet<string>;
 }
 
 interface Placed {
@@ -129,9 +136,14 @@ function blocksOf(placed: readonly Placed[]): Block[] {
  * 为准。空矩形走 `cells.clear`（它连带删 `formula.tsv` 的条目，`cells.set` 写空文本不会），
  * 非空矩形走 `cells.set`，单元格类型由 `cellFromLiteral` 那一处判定。
  */
-export function fromGrid(sheet: string, edits: readonly GridEdit[]): Transaction {
+export function fromGrid(
+  sheet: string,
+  edits: readonly GridEdit[],
+  options: GridEditOptions = {},
+): Transaction {
   const placed = place(edits);
-  const byCell = new Map(placed.map((cell) => [`${cell.row}:${cell.col}`, cell] as const));
+  const byCell = new Map<string, Placed>(placed.map((cell) => [`${cell.row}:${cell.col}`, cell]));
+  const forcedText = options.forcedText;
   const ops: Transaction['ops'][number][] = [];
 
   for (const block of blocksOf(placed)) {
@@ -151,8 +163,9 @@ export function fromGrid(sheet: string, edits: readonly GridEdit[]): Transaction
     for (let offset = 0; offset < block.rows; offset += 1) {
       const line: Cell[] = [];
       for (let column = 0; column < block.cols; column += 1) {
-        const cell = byCell.get(`${block.row + offset}:${block.col + column}`);
-        line.push(cellFromLiteral(cell?.text ?? ''));
+        const key: string = `${block.row + offset}:${block.col + column}`;
+        const cell = byCell.get(key);
+        line.push(cellFromLiteral(cell?.text ?? '', forcedText?.has(key) === true));
       }
       rows.push(line);
     }

@@ -123,4 +123,18 @@ describe('fromGrid：一次动作一个事务', () => {
   it('没有改动就是一笔空事务（不产生 no-op 写）', () => {
     expect(fromGrid('items', [])).toEqual({ ops: [] });
   });
+
+  it('前导 apostrophe 的强制文本：数字 / `=` 写法也落成 text，不是 number', () => {
+    const transaction = fromGrid('items', [edit(0, 0, ['=A2*2', '123', '+1', "'abc"])], {
+      forcedText: new Set(['0:0', '0:1', '0:2', '0:3']),
+    });
+    const [op] = transaction.ops;
+    if (op?.op !== 'cells.set') throw new Error('应该是一条 cells.set');
+    expect(op.rows[0]).toEqual([
+      { kind: 'text', value: '=A2*2' },
+      { kind: 'text', value: '123' },
+      { kind: 'text', value: '+1' },
+      { kind: 'text', value: "'abc" },
+    ]);
+  });
 });

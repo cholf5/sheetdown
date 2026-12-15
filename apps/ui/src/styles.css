@@ -302,6 +302,19 @@ body {
   border-color: #e4e7eb;
 }
 
+.formula-bar-hint {
+  flex: 0 0 auto;
+  color: #8a94a6;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .formula-bar-hint {
+    display: none;
+  }
+}
+
 /* 网格的右键菜单（Univer 的 contextMenu 关掉了，这份是我们自己的）。 */
 .grid-menu {
   position: fixed;

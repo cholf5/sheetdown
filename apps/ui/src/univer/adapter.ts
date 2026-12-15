@@ -56,10 +56,10 @@ import {
   recalcResult,
 } from '../grid-formula';
 import {
+  cellInputProblem,
   type FormulaInputProblem,
-  formulaInputProblem,
   formulaProblemMessage,
-  isFormulaInput,
+  isForcedTextInput,
 } from '../grid-formula-input';
 import type { Grid } from '../grid-projection';
 import type { ResizeAxis, ResizeRequest } from '../grid-resize';
@@ -721,6 +721,14 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
    * 靠推断会漏掉删除，最后留下一个没人管的 `=A2*2`。用完即清。
    */
   const userIntents = new Map<string, 'value' | 'formula'>();
+  /**
+   * 这一笔键盘输入里，引擎按前导 `'` 转义出来的强制文本格（`row:col`）。
+   *
+   * 引擎在 `getCellDataByInput` 里剥掉引号并给出 `t = FORCE_STRING`；值本身已经不带引号，
+   * 所以需要在能拿到这个标记的命令层把坐标记下来，交给 `flush` 决定"落成 text 而不是 number"。
+   * 与 `userIntents` 一样用完即清；粘贴走 mutation，不经过这里（粘贴的 `'abc` 是字面值）。
+   */
+  const userForcedText = new Set<string>();
 
   const probe: SheetdownProbe = {
     cell(a1) {
@@ -1020,6 +1028,13 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     return typeof cell.f === 'string' && cell.f.startsWith('=') ? 'formula' : 'value';
   }
 
+  /** 记下这一格的用户意图；强制文本（前导 `'`）同时记进 `userForcedText`。 */
+  function markIntent(key: string, cell: Record<string, unknown>): void {
+    userIntents.set(key, intentOf(cell));
+    if (isForcedTextInput(cell)) userForcedText.add(key);
+    else userForcedText.delete(key);
+  }
+
   function intentRange(range: Record<string, unknown> | undefined): void {
     if (range === undefined) return;
     const startRow = Number(range.startRow ?? 0);
@@ -1027,8 +1042,11 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     const startColumn = Number(range.startColumn ?? 0);
     const endColumn = Number(range.endColumn ?? startColumn);
     for (let row = startRow; row <= endRow; row += 1) {
-      for (let col = startColumn; col <= endColumn; col += 1)
-        userIntents.set(`${row}:${col}`, 'value');
+      for (let col = startColumn; col <= endColumn; col += 1) {
+        const key = `${row}:${col}`;
+        userIntents.set(key, 'value');
+        userForcedText.delete(key);
+      }
     }
   }
 
@@ -1039,7 +1057,6 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     const value = looked.value;
     if (value === null || typeof value !== 'object') return;
     if (isCellLike(value)) {
-      const kind = intentOf(value);
       const range = looked.range;
       if (range === undefined) return;
       const startRow = Number(range.startRow ?? 0);
@@ -1047,15 +1064,16 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       const startColumn = Number(range.startColumn ?? 0);
       const endColumn = Number(range.endColumn ?? startColumn);
       for (let row = startRow; row <= endRow; row += 1) {
-        for (let col = startColumn; col <= endColumn; col += 1)
-          userIntents.set(`${row}:${col}`, kind);
+        for (let col = startColumn; col <= endColumn; col += 1) {
+          markIntent(`${row}:${col}`, value);
+        }
       }
       return;
     }
     for (const [row, line] of Object.entries(value as Record<string, unknown>)) {
       if (line === null || typeof line !== 'object' || Array.isArray(line)) continue;
       for (const [col, cell] of Object.entries(line as Record<string, unknown>)) {
-        if (isCellLike(cell)) userIntents.set(`${row}:${col}`, intentOf(cell));
+        if (isCellLike(cell)) markIntent(`${row}:${col}`, cell);
       }
     }
   }
@@ -1560,11 +1578,8 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     const found: FormulaInputProblem[] = [];
     walkCells(looked.value, (cell) => {
       if (found.length > 0) return;
-      for (const candidate of [cell.f, cell.v]) {
-        if (typeof candidate !== 'string' || !isFormulaInput(candidate)) continue;
-        const problem = formulaInputProblem(candidate, isFormulaSourceValid);
-        if (problem !== null) found.push(problem);
-      }
+      const problem = cellInputProblem(cell, isFormulaSourceValid);
+      if (problem !== null) found.push(problem);
     });
     return found[0] ?? null;
   }
@@ -2170,6 +2185,19 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     });
 
     const edits = diffEdits(baseline, current);
+    // 强制文本可能和基线"看起来一样"但类型不同（`5` 数字 → `'5` 文本）：值没变也要交 cells.set，
+    // 否则文档不会把 `5` 写成 `"5"`。类型看快照里的判别式，不看字面量。
+    for (const key of userForcedText) {
+      const [rowText = '', colText = ''] = key.split(':');
+      const row = Number(rowText);
+      const col = Number(colText);
+      if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || col < 0) continue;
+      const text = current[row]?.[col] ?? '';
+      if (text !== (baseline[row]?.[col] ?? '')) continue;
+      const existing = shown.rows[row]?.[col];
+      if (existing === undefined || existing[0] === 'text') continue;
+      edits.push({ row, col, values: [[text]] });
+    }
 
     // 值变了 → `cells.set` / `cells.clear`；源变了 → `formula.set`（同一条动作、同一笔事务）。
     // 两条分开算的理由见 `grid-formula.ts` 的 `formulaEdits`：值不等于源（spec 05 §3）。
@@ -2190,11 +2218,16 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       intents: userIntents,
       valueChanged: deletable,
     });
+    const forcedText = new Set(userForcedText);
     userIntents.clear();
+    userForcedText.clear();
     if (edits.length === 0 && formulaOps.length === 0) return;
 
     const transaction: Transaction = {
-      ops: [...(edits.length === 0 ? [] : fromGrid(shown.sheet, edits).ops), ...formulaOps],
+      ops: [
+        ...(edits.length === 0 ? [] : fromGrid(shown.sheet, edits, { forcedText }).ops),
+        ...formulaOps,
+      ],
     };
     transactionCount += 1;
     const previous = baseline;

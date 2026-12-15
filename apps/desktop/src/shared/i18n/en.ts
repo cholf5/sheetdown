@@ -315,6 +315,7 @@ export const en = {
   'formula.inputEmpty': 'There is nothing after `=`, so this formula was not written.',
   'formula.inputSyntax':
     'This formula cannot be evaluated (syntax is invalid), so it was not written.',
+  'formula.escapeHint': "Leading ' enters text (e.g. '=A1+1)",
   'adapter.resizeCanceled': 'This drag was canceled; width was not changed.',
   'adapter.rowCommandRejected': 'Could not interpret this row insert/delete command.',
   'adapter.freezeCommandRejected': 'Could not interpret this freeze panes command.',

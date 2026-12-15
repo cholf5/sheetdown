@@ -1818,6 +1818,9 @@ export function App(): JSX.Element {
               value={barText}
               title={formulaSource === null ? t('formula.valueTitle') : t('formula.sourceTitle')}
             />
+            <span className="formula-bar-hint" data-testid="formula-bar-hint">
+              {t('formula.escapeHint')}
+            </span>
           </div>
         )}
         <div className="grid-wrap" data-testid="grid-wrap">

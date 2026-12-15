@@ -288,6 +288,7 @@ export const zhCN = {
   'formula.beforeEmpty': '（空）',
   'formula.inputEmpty': '`=` 后面没有内容，这个公式没有写入。',
   'formula.inputSyntax': '这个公式算不了（语法不成立），没有写入。',
+  'formula.escapeHint': "前导 ' 按文本输入（如 '=A1+1）",
   'adapter.resizeCanceled': '这次拖拽已取消，宽度没有变化。',
   'adapter.rowCommandRejected': '无法识别这条行插入 / 删除命令。',
   'adapter.freezeCommandRejected': '无法识别这条冻结窗格命令。',
