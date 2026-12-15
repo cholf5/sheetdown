@@ -16,6 +16,7 @@ apps/ui/
   src/grid-style.ts      # 样式命令 → style.set Transaction（含取消值与选区边界）
   src/grid-visibility.ts # 隐藏 / 取消隐藏行列 → style.set（行 / 列选择器 + 幂等）
   src/grid-filter.ts     # 筛选（视图层）：条件 → 被筛掉的行；与手动隐藏互不相干，永不写盘
+  src/grid-sort.ts       # 按列排序：选区 → rows.sort 事务、范围外公式引用预检（纯函数）
   src/grid-resize.ts     # 列宽 / 行高拖拽松手 → style.set（钳位 + 无变化不发）
   src/grid-extent.ts     # 末尾加行（rows.append）/ 加列（视图宽度）：两者为什么不对称
   src/grid-rows.ts       # 行插入 / 删除：选区 → 事务、形状重建后的选区落点
@@ -38,8 +39,9 @@ apps/ui/
 
 1. **不碰 fs、不 import `node:*`**。所有文件操作走 `window.sheetdown`（preload 暴露的方法）。
 2. **不解析格式**。不 import `@sheetdown/codec` 的任何 parse / serialize，不拼 `data.tsv`，
-   不读 `style.css`。唯一的例外是 `@sheetdown/codec` 的纯函数 `rewriteFormulaForFill`（公式引用按偏移重写，
-   不碰任何受管文件）；它和行列编辑重映射共用同一套引用扫描。进来的只有快照类型（`@sheetdown/model` 的 `SheetSnapshot`）与主进程算好的
+   不读 `style.css`。例外只有 `@sheetdown/codec` 的纯函数：`rewriteFormulaForFill`（公式引用按偏移重写）
+   与 `scanFormulaReferences`（排序前扫出引用了被排序行的公式）；它们都不碰任何受管文件，
+   和行列编辑重映射共用同一套引用扫描。进来的只有快照类型（`@sheetdown/model` 的 `SheetSnapshot`）与主进程算好的
    层叠样式结果（`ResolvedSheetStyle`）。
 3. **不写文件**。编辑只产生 `Transaction`（`@sheetdown/model` 的纯值类型），`apply` / `save` 都在主进程。
 
@@ -384,6 +386,34 @@ Univer 自带的隐藏 / 显示行列命令（`sheet.command.set-rows-hidden`、
 清除只恢复筛选行 / 列号映射），e2e 在 `apps/desktop/e2e/filter.test.mjs`（磁盘零变化、筛选下改一格、
 手动隐藏与筛选互不影响、切表与重建后仍在、选区落点、表头仍可见 + 多列 AND + 插列后列号重映射），
 全部直读磁盘字节。
+
+## 按列排序（文档动作）
+
+入口是工具栏「升序 / 降序」、网格右键菜单与原生「编辑」菜单（命令 `data.sort-ascending` /
+`data.sort-descending`）。选中某一列的单元格或整列，执行后：
+
+- **只排数据行**：第 0 行是表头，永远不动；至少要两行数据；
+- **整行随数据走**：值、`formula.tsv` 条目、行高 / 隐藏 / 单元格规则一起换位；
+- **一笔 `rows.sort` 事务**（进 dirty、进撤销栈，`Ctrl/Cmd+Z` 直接换回旧快照）；
+- 完成后选区落到排序列的**第一个数据行**。
+
+**引用语义：不重写，但不静默。** 排序和 Excel 一样不改公式里的 A1 引用；范围之外的公式
+（表头 `=SUM(A2:A4)`、别的表 `=items!A2`）排序后仍指向原行号。所以发事务之前
+`grid-sort.ts` 会扫一遍所有公式：命中的公式格汇总成确认框（数量 + 最多 5 个
+`表!坐标 + 公式片段`），确认才排序，取消则一个字节都不写。公式格自己就在被排序的行里时不弹
+（它跟着行走）；整列引用 `A:A` 不报；解析不了的写法单独提示"无法判断"。
+
+**有筛选时禁用**：筛选只改视图、排序改磁盘行序，两者混在一起用户会误以为只排了可见行。
+状态栏提示先清除筛选（`sort.filterActive`）。
+
+比较规则（与引擎共用 `@sheetdown/model` 的 `sortRowRange`）：两边都能解析为数字时按数值，
+否则按不区分大小写的字符串；**空白永远最后**；相等保持原顺序（稳定）。跨行样式在置换后若
+覆盖的行集合变了，会被拆成连续段并**留在原规则的位置**（保存时就地插入，保持层叠顺序）；
+规则数超过 1000 条时给警告。完整口径见 [`docs/design/sort.md`](../docs/design/sort.md)。
+
+单测在 `test/grid-sort.test.ts`（选区 → op、引用预检 / 整列 / 跨表 / 无法解析），e2e 在
+`apps/desktop/e2e/sort.test.mjs`（升序行序、降序空白、公式坐标与重开值、样式拆分、撤销字节、
+筛选拒绝、确认框取消、选区落点）。
 
 ## 列宽 / 行高拖拽
 

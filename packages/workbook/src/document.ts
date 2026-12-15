@@ -42,9 +42,11 @@ import {
   parseTsv,
   remapSelectorForColEdit,
   remapSelectorForRowEdit,
+  remapSelectorsForRowSort,
   rewriteFormulaForColEdit,
   rewriteFormulaForRowEdit,
   saveMetaTable,
+  scanFormulaReferences,
   serializeFormulaTsv,
   serializeStyleCss,
   serializeTsv,
@@ -76,6 +78,7 @@ import type {
   RowsAppendOp,
   RowsDeleteOp,
   RowsInsertOp,
+  RowsSortOp,
   SavePlan,
   SaveResult,
   SaveStep,
@@ -93,7 +96,14 @@ import type {
   TransactionProblem,
   WorkbookIssue,
 } from '@sheetdown/model';
-import { EMPTY_CELL, isNumberLiteral, MAX_COLUMNS, MAX_ROWS } from '@sheetdown/model';
+import {
+  colName,
+  EMPTY_CELL,
+  isNumberLiteral,
+  MAX_COLUMNS,
+  MAX_ROWS,
+  sortRowRange,
+} from '@sheetdown/model';
 import { checkWorkbook } from './check-workbook.js';
 import { cellsEqual, dirtyRows, planDataPatch, rowsEqual, trimRow } from './data-patch.js';
 import { conflictsOf, diffSnapshots } from './external-diff.js';
@@ -669,7 +679,11 @@ function validateCellsSet(op: CellsSetOp, sheet: SheetSnapshot): TransactionProb
 
 type RowsEditOp = RowsInsertOp | RowsDeleteOp;
 type RowsPlan =
-  | { readonly updates: ReadonlyMap<string, SheetSnapshot> }
+  | {
+      readonly updates: ReadonlyMap<string, SheetSnapshot>;
+      /** 成功计划附带的人话提醒（排序的引用提示）；不阻断事务 */
+      readonly warnings?: readonly string[];
+    }
   | { readonly problems: readonly TransactionProblem[] };
 
 function rowEditOf(op: RowsEditOp): {
@@ -888,6 +902,230 @@ function planRowsOp(op: RowsEditOp, sheets: ReadonlyMap<string, SheetSnapshot>):
     formulas: nextFormulas,
   });
   return { updates };
+}
+
+/* ------------------------------------------------------------------ 按列排序 */
+
+/**
+ * 排序把跨行样式拆成多条之后，规则数超过这个值就在 `ApplyResult.warnings` 里提示。
+ *
+ * 拆分本身是线性的、语义上不可避免（一条 `A2:C10` 只覆盖被排序行的一部分时，拆不开就搬错）；
+ * 代价是 `style.css` 的规则数最多涨到"每条被拆的规则 × 覆盖行数"。这里不硬性拦截——
+ * 1000 条仍然可读、可 diff；超过就说明这张表的样式写法该换一种（整行单一样式 / 列选择器），
+ * 用一句人话提出来，而不是替用户拒绝一次合法的排序。
+ */
+const SORT_RULE_WARN_LIMIT = 1000;
+
+/**
+ * 排序前扫一遍公式：**排序范围之外**的公式有引用落在被排序的行里时，返回一句人话。
+ *
+ * 排序和 Excel 一样**不重写引用**，所以这些公式会继续指向原来的行号——数据一换位，
+ * 指向的就不是原来那行了。这里只报告，不阻断；确认框由渲染层在发事务之前弹。
+ *
+ * 公式格自己就在被排序的行里时不报：它跟着行走（引用同样不重写，但那是"公式随行走"的
+ * Excel 口径，不属于这里要提示的"范围外公式被悄悄改指"）。整列引用（`A:A`）也不报：
+ * 它引用整列，换行不改变它指向哪一列。
+ */
+function sortReferenceWarning(
+  sheets: ReadonlyMap<string, SheetSnapshot>,
+  sheetDir: string,
+  at: number,
+  count: number,
+): string | null {
+  const from = at + 1; // 1 起算、闭区间
+  const to = at + count;
+  let count0 = 0;
+  const examples: string[] = [];
+  for (const [dir, sheet] of sheets) {
+    for (const formula of sheet.formulas) {
+      const row0 = formula.coordinate.row - 1;
+      if (dir === sheetDir && row0 >= at && row0 < at + count) continue;
+      const scanned = scanFormulaReferences(formula.source);
+      let hit = false;
+      for (const reference of scanned.references) {
+        if ((reference.sheet ?? dir) !== sheetDir) continue;
+        if (reference.rowFrom === null || reference.rowTo === null) continue;
+        if (reference.rowTo >= from && reference.rowFrom <= to) {
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) continue;
+      count0 += 1;
+      if (examples.length < 3) {
+        examples.push(
+          `${dir}!${colName(formula.coordinate.col)}${formula.coordinate.row} ${formula.source}`,
+        );
+      }
+    }
+  }
+  if (count0 === 0) return null;
+  const more = count0 > examples.length ? ' 等' : '';
+  return `排序没有重写公式引用：${count0} 个公式引用了被排序的行（${examples.join('，')}${more}），排序后仍指向原行号。`;
+}
+
+/**
+ * `rows.sort` 的完整计划：校验比较依据与实际顺序，然后重排值 / 公式条目 / 样式选择器。
+ *
+ * - 第 0 行（表头）永远不动：`at` 必须 ≥ 1；
+ * - `sequence` 必须恰好是 `[at, at + count)` 的一个排列，并且与用快照值重算的结果逐项相同
+ *   （渲染层与引擎对同一批数据只能有一种顺序）；
+ * - 值整行搬、公式条目随行搬（源不重写）、行维度样式按行置换重映射；
+ * - `meta.freeze_rows` / `freeze_cols` 不动：冻结的是屏幕上的前 N 行，不是某几行数据。
+ */
+function planSortOp(op: RowsSortOp, sheets: ReadonlyMap<string, SheetSnapshot>): RowsPlan {
+  const sheet = sheets.get(op.sheet);
+  if (sheet === undefined) {
+    return {
+      problems: [
+        problem('transaction/sheet-not-found', `没有名为 ${op.sheet} 的 sheet。`, {
+          sheet: op.sheet,
+        }),
+      ],
+    };
+  }
+  const problems: TransactionProblem[] = [];
+  if (
+    !Number.isInteger(op.at) ||
+    !Number.isInteger(op.count) ||
+    !Number.isInteger(op.col) ||
+    op.count < 2 ||
+    op.at < 1
+  ) {
+    return {
+      problems: [
+        problem(
+          'transaction/bad-op',
+          'rows.sort 要求 at 是 ≥ 1 的整数（第 0 行是表头，永远不参与排序）、count 是 ≥ 2 的整数、col 是非负整数。',
+          { sheet: sheet.dir, row: op.at },
+        ),
+      ],
+    };
+  }
+  if (op.col >= MAX_COLUMNS) {
+    return {
+      problems: [
+        problem('transaction/out-of-range', `排序列 ${op.col} 超出 Excel 列上限。`, {
+          sheet: sheet.dir,
+          row: op.at,
+          col: op.col,
+        }),
+      ],
+    };
+  }
+  const rowCount = sheet.extent.rows;
+  if (op.at + op.count > rowCount) {
+    return {
+      problems: [
+        problem(
+          'transaction/out-of-range',
+          `排序范围 [${op.at}, ${op.at + op.count}) 超出当前行数（${rowCount} 行）。`,
+          { sheet: sheet.dir, row: op.at },
+        ),
+      ],
+    };
+  }
+  if (op.direction !== 'asc' && op.direction !== 'desc') {
+    return {
+      problems: [
+        problem('transaction/bad-op', `未知的排序方向：${String(op.direction)}。`, {
+          sheet: sheet.dir,
+          row: op.at,
+        }),
+      ],
+    };
+  }
+
+  const expected = sortRowRange(sheet.data, op.at, op.count, op.col, op.direction);
+  const sequence = op.sequence;
+  if (!Array.isArray(sequence) || sequence.length !== op.count) {
+    return {
+      problems: [
+        problem('transaction/bad-sort', 'rows.sort 的 sequence 长度必须等于 count。', {
+          sheet: sheet.dir,
+          row: op.at,
+        }),
+      ],
+    };
+  }
+  const seen = new Set<number>();
+  for (const row of sequence) {
+    if (!Number.isInteger(row) || row < op.at || row >= op.at + op.count || seen.has(row)) {
+      return {
+        problems: [
+          problem(
+            'transaction/bad-sort',
+            'rows.sort 的 sequence 必须是排序范围的一个排列（不能重复、不能越界）。',
+            { sheet: sheet.dir, row: op.at },
+          ),
+        ],
+      };
+    }
+    seen.add(row);
+  }
+  const sameOrder =
+    expected.order.length === sequence.length &&
+    expected.order.every((row, index) => row === sequence[index]);
+  if (!sameOrder || expected.basis !== op.basis) {
+    return {
+      problems: [
+        problem(
+          'transaction/bad-sort',
+          '排序请求与快照数据不一致（比较依据或顺序对不上），未执行。请重新发起排序。',
+          { sheet: sheet.dir, row: op.at },
+        ),
+      ],
+    };
+  }
+
+  // 1. 样式：行维度按置换重映射；跨行规则被拆成连续段（最坏一行一条）。
+  const mapping = { at: op.at, count: op.count, order: op.sequence };
+  const rules: StyleRule[] = [];
+  for (const rule of sheet.rules) {
+    const remapped = remapSelectorsForRowSort(rule.selector, mapping);
+    if (!remapped.ok) {
+      problems.push(problem('transaction/bad-style', remapped.message, { sheet: sheet.dir }));
+      continue;
+    }
+    for (const selector of remapped.selectors) {
+      rules.push(selector === rule.selector ? rule : { selector, decl: rule.decl });
+    }
+  }
+  if (problems.length > 0) return { problems };
+
+  // 2. 值：整行搬（范围外的行原样）。
+  const reordered = op.sequence.map((sourceRow) => sheet.data[sourceRow] as Cell[]);
+  const before = sheet.data.slice(0, op.at) as Cell[][];
+  const after = sheet.data.slice(op.at + op.count) as Cell[][];
+  const withNewData = withData(sheet, [...before, ...reordered, ...after]);
+
+  // 3. 公式条目随行搬：坐标换到新行，源一个字节不动。
+  const targetRow = new Map<number, number>();
+  for (let position = 0; position < op.sequence.length; position += 1) {
+    targetRow.set(op.sequence[position] as number, op.at + position);
+  }
+  const formulas: FormulaCell[] = sheet.formulas.map((formula) => {
+    const nextRow = targetRow.get(formula.coordinate.row - 1);
+    if (nextRow === undefined) return formula;
+    return {
+      coordinate: { row: nextRow + 1, col: formula.coordinate.col },
+      source: formula.source,
+    };
+  });
+  formulas.sort(byFormula);
+
+  const warnings: string[] = [];
+  const referenceWarning = sortReferenceWarning(sheets, sheet.dir, op.at, op.count);
+  if (referenceWarning !== null) warnings.push(referenceWarning);
+  if (rules.length > SORT_RULE_WARN_LIMIT && rules.length > sheet.rules.length) {
+    warnings.push(
+      `排序把样式规则从 ${sheet.rules.length} 条拆成了 ${rules.length} 条；规则太多会让 style.css 变得难读，建议改用整行样式或列选择器。`,
+    );
+  }
+  return {
+    updates: new Map([[sheet.dir, { ...withNewData, rules, formulas }]]),
+    warnings,
+  };
 }
 
 /* ------------------------------------------------------------------ 列插入 / 删除 */
@@ -1180,6 +1418,10 @@ function validateOp(
     case 'rows.insert':
     case 'rows.delete': {
       const planned = planRowsOp(op, sheets);
+      return 'problems' in planned ? [...planned.problems] : [];
+    }
+    case 'rows.sort': {
+      const planned = planSortOp(op, sheets);
       return 'problems' in planned ? [...planned.problems] : [];
     }
     case 'cols.insert':
@@ -1632,12 +1874,13 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
         continue;
       }
 
-      if (op.op === 'rows.insert' || op.op === 'rows.delete') {
-        const planned = planRowsOp(op, scratch);
+      if (op.op === 'rows.insert' || op.op === 'rows.delete' || op.op === 'rows.sort') {
+        const planned = op.op === 'rows.sort' ? planSortOp(op, scratch) : planRowsOp(op, scratch);
         if ('problems' in planned) {
           problems.push(...planned.problems);
           continue;
         }
+        warnings.push(...(planned.warnings ?? []));
         for (const [name, next] of planned.updates) scratch.set(name, next);
         continue;
       }

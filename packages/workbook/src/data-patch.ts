@@ -174,9 +174,14 @@ export function alignRowSequences(
 }
 
 /**
- * 行级对齐（Myers 最短编辑脚本）。只用于"按行段搬"：
- * 插行 / 删行会让后面所有行整体平移，逐行改会把没变过的行的字节全部重写；
- * 对齐之后匹配上的行原样保留，只有插入 / 删除 / 改写的行段进 splice。
+ * 行级对齐：**未碰过的行按同一个下标钉死**，其余（dirty）行在钉子之间的空隙里做 Myers 对齐。
+ *
+ * 为什么钉死：`dirtyRows` 只比较同一行号下的内容。普通的格编辑 / 插删行里，没碰过的行
+ * 要么在本次保存中逐字节原样保留（外部改动吸收也靠它），要么整段平移；这两种都能用
+ * "同下标 == 未碰过" 表达。**排序不一样**：整行换位之后，第 i 行还是我们碰过的（值来自别的行号），
+ * 而某个下标恰好内容相同不代表它没参与换位。所以先把未碰过的下标钉成 `(i, i)` 锚点，
+ * 再把锚点之间的 dirty 行单独对齐；这样无论行怎么置换，锚点外的字节不动、锚点内的行按目标
+ * 重写，不会出现"保留了一条磁盘行、又漏掉一条目标行"的错位。
  */
 function alignedRows(
   baseRows: SheetData,
@@ -184,16 +189,35 @@ function alignedRows(
   dirty: ReadonlySet<number>,
 ): Match[] {
   const baseKeys = baseRows.map((row) => rowKey(row));
-  // 磁盘上没被我们碰过的行（含外部改动、随后会被吸收的行）按磁盘值对齐：
-  // 它们不进 splice，也不该因为快照里还是旧值而被当成"要改写的行"。
-  const targetKeys = targetRows.map((row, index) => {
-    if (!dirty.has(index)) {
-      if (baseRows[index] !== undefined) return baseKeys[index] as string;
-      return `\u0000drop:${index}`;
+  const targetKeys = targetRows.map((row) => rowKey(row));
+  const matches: Match[] = [];
+  const shared = Math.min(baseRows.length, targetRows.length);
+
+  const alignGap = (
+    baseFrom: number,
+    baseTo: number,
+    targetFrom: number,
+    targetTo: number,
+  ): void => {
+    if (baseFrom >= baseTo || targetFrom >= targetTo) return;
+    for (const match of myersMatches(
+      baseKeys.slice(baseFrom, baseTo),
+      targetKeys.slice(targetFrom, targetTo),
+    )) {
+      matches.push({ base: baseFrom + match.base, target: targetFrom + match.target });
     }
-    return rowKey(row);
-  });
-  return alignKeys(baseKeys, targetKeys);
+  };
+
+  // 未碰过的下标：同一个下标既是基准行、也是目标行，钉死。
+  let cursor = 0;
+  for (let index = 0; index < shared; index += 1) {
+    if (dirty.has(index)) continue;
+    alignGap(cursor, index, cursor, index);
+    matches.push({ base: index, target: index });
+    cursor = index + 1;
+  }
+  alignGap(cursor, baseRows.length, cursor, targetRows.length);
+  return matches;
 }
 
 /**

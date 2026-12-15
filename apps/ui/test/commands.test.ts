@@ -45,6 +45,8 @@ describe('命令注册表', () => {
       COMMAND_ID.showRows,
       COMMAND_ID.showColumns,
       COMMAND_ID.filter,
+      COMMAND_ID.sortAscending,
+      COMMAND_ID.sortDescending,
       COMMAND_ID.appendRows,
       COMMAND_ID.appendColumns,
       COMMAND_ID.insertRowsAbove,
@@ -72,6 +74,8 @@ describe('命令注册表', () => {
     expect(commandById(COMMAND_ID.hideColumns).shortcut).toBe('CmdOrCtrl+0');
     expect(commandById(COMMAND_ID.showColumns).shortcut).toBe('CmdOrCtrl+Shift+0');
     // 冻结窗格没有合适的通用键位：不给快捷键，免得抢占常用键。
+    expect(commandById(COMMAND_ID.sortAscending).shortcut).toBeNull();
+    expect(commandById(COMMAND_ID.sortDescending).shortcut).toBeNull();
     expect(commandById(COMMAND_ID.freezePanes).shortcut).toBeNull();
     expect(commandById(COMMAND_ID.unfreezePanes).shortcut).toBeNull();
     const shortcuts = COMMANDS.flatMap((command) =>

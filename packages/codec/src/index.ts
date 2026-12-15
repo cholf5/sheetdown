@@ -39,12 +39,15 @@ export { parseTsv } from './parse.js';
 export {
   type RowEdit,
   type RowInterval,
+  type RowSortMapping,
   remapRowInterval,
   remapRowIntervalOnDelete,
   remapRowIntervalOnInsert,
   remapSelectorForColEdit,
   remapSelectorForRowEdit,
+  remapSelectorsForRowSort,
   type SelectorRemapResult,
+  type SelectorSortResult,
   serializeSelector,
 } from './row-remap.js';
 export { colIndex, colName, parseSelector, selectorKind } from './selector.js';

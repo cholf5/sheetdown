@@ -7,6 +7,7 @@ import {
   MIN_FONT_SIZE_PT,
   type ReviewModel,
   type SheetSnapshot,
+  type SortDirection,
   type Transaction,
 } from '@sheetdown/model';
 import { type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -101,6 +102,13 @@ import {
   rowTransaction,
   selectionAfterRowEdit,
 } from './grid-rows';
+import {
+  type SortReferenceReport,
+  type SortTarget,
+  sortReferenceReport,
+  sortTargetFor,
+  sortTransaction,
+} from './grid-sort';
 import { type SelectionKind, type StyleCommand, styleTransactionForCommand } from './grid-style';
 import {
   type HiddenSpan,
@@ -254,6 +262,9 @@ const COLUMN_ITEMS: readonly CommandId[] = [
   COMMAND_ID.insertColumnsRight,
   COMMAND_ID.deleteColumns,
 ];
+
+/** 按列排序：取当前选区所在的列，排序整张表的数据行（表头不动）。 */
+const SORT_ITEMS: readonly CommandId[] = [COMMAND_ID.sortAscending, COMMAND_ID.sortDescending];
 
 interface FindUiState {
   readonly open: boolean;
@@ -425,6 +436,13 @@ export function App(): JSX.Element {
   const [filterOpen, setFilterOpen] = useState(false);
   const filterRef = useRef<{ readonly open: true } | null>(null);
   filterRef.current = filterOpen ? { open: true } : null;
+  /** 待确认的排序：范围外有公式引用了被排序的行时，先把事实摊开，确认后才发事务。 */
+  const [pendingSort, setPendingSort] = useState<{
+    readonly target: SortTarget;
+    readonly report: SortReferenceReport;
+  } | null>(null);
+  const sortRef = useRef<{ readonly open: true } | null>(null);
+  sortRef.current = pendingSort === null ? null : { open: true };
   /** 冲突面板：`null` = 没打开。面板的条目由 `conflict-panel.ts` 投影，选边状态留在这里。 */
   const [conflictPanel, setConflictPanel] = useState<ConflictPanel | null>(null);
   const [conflictChoices, setConflictChoices] = useState<ConflictChoices>({});
@@ -1374,6 +1392,94 @@ export function App(): JSX.Element {
 
   const closeFilter = useCallback((): void => setFilterOpen(false), []);
 
+  /* ------------------------------------------------------------ 按列排序（文档动作） */
+
+  /**
+   * 真正发事务：一笔 `rows.sort`。比较依据与实际顺序都在 op 里，Document 会重算核对。
+   *
+   * 排序之后把选区落到排序列的**第一个数据行**（第 1 行；表头第 0 行永远不动）：
+   * 不悬空、也不停在用户原来点的那一格（那里现在是另一条数据）。
+   */
+  const performSort = useCallback(
+    async (target: SortTarget): Promise<void> => {
+      const outcome = await applyTransaction(sortTransaction(target));
+      const warnings = reportApply(outcome);
+      if (warnings === null) return;
+      adapterRef.current?.selectCellAfterRebuild(1, target.col);
+      setStatus(
+        withWarnings(
+          keyText('sort.done', {
+            letter: colName(target.col + 1),
+            direction: t(target.direction === 'asc' ? 'sort.directionAsc' : 'sort.directionDesc'),
+            rows: target.count,
+          }),
+          warnings,
+        ),
+      );
+    },
+    [applyTransaction, reportApply],
+  );
+
+  /**
+   * 按当前列排序。四条闸门按顺序：
+   * 1. 要有能确定"哪一列"的选区（整行 / 整表选区没有列）；
+   * 2. **有筛选时禁用**：筛选是视图层隐藏，排序 + 隐藏行混在一起会对不上；先清除筛选；
+   * 3. 至少两行数据（表头不参与排序）；
+   * 4. 范围外有公式引用被排序的行 → 先弹确认框，列出数量与例子；确认后才执行。
+   *
+   * 全部前置判断都在发事务之前：取消时磁盘与快照零变化。
+   */
+  const runSort = useCallback(
+    async (direction: SortDirection): Promise<void> => {
+      const current = stateRef.current;
+      const sheetDir = current.activeSheet;
+      const adapter = adapterRef.current;
+      if (sheetDir === null || adapter === null) return;
+      const selection = adapter.selection();
+      if (selection === null || selection.kind === 'rows' || selection.kind === 'all') {
+        setStatus(keyText('sort.noColumn'));
+        return;
+      }
+      const sheet = current.snapshot?.sheets.find((candidate) => candidate.dir === sheetDir);
+      if (sheet === undefined) return;
+
+      const grid = gridRef.current;
+      const filters = sheetFiltersRef.current[sheetDir] ?? NO_FILTERS;
+      if (grid !== null && normalizeFilters(grid, filters).length > 0) {
+        setStatus(keyText('sort.filterActive'));
+        return;
+      }
+
+      const result = sortTargetFor(sheet, selection, direction);
+      if (!result.ok) {
+        setStatus(
+          keyText(result.reason === 'no-selection' ? 'sort.noColumn' : 'sort.notEnoughRows'),
+        );
+        return;
+      }
+
+      const report = sortReferenceReport(current.snapshot?.sheets ?? [], result.target);
+      if (report.count > 0 || report.unparsedCount > 0) {
+        setPendingSort({ target: result.target, report });
+        return;
+      }
+      await performSort(result.target);
+    },
+    [performSort],
+  );
+
+  const cancelSort = useCallback((): void => {
+    setPendingSort(null);
+    setStatus(keyText('sort.canceled'));
+  }, []);
+
+  const confirmSort = useCallback(async (): Promise<void> => {
+    const pending = pendingSort;
+    if (pending === null) return;
+    setPendingSort(null);
+    await performSort(pending.target);
+  }, [pendingSort, performSort]);
+
   /** 冻结 / 取消冻结的结果落到界面：复用 `applyTransaction` 与 `reportApply` 的同一条路径。 */
   const applyFreezeOutcome = useCallback(
     async (result: FreezeOutcome): Promise<boolean> => {
@@ -1912,6 +2018,8 @@ export function App(): JSX.Element {
     registry.register(COMMAND_ID.showRows, () => runVisibility('show-rows'));
     registry.register(COMMAND_ID.showColumns, () => runVisibility('show-columns'));
     registry.register(COMMAND_ID.filter, openFilter);
+    registry.register(COMMAND_ID.sortAscending, () => runSort('asc'));
+    registry.register(COMMAND_ID.sortDescending, () => runSort('desc'));
     registry.register(COMMAND_ID.appendRows, (arg) => runAppendRows(arg));
     registry.register(COMMAND_ID.appendColumns, (arg) => runAppendColumns(arg));
     registry.register(COMMAND_ID.insertRowsAbove, (arg) => runRowOp('insert-above', arg));
@@ -1934,6 +2042,7 @@ export function App(): JSX.Element {
     runExport,
     runVisibility,
     openFilter,
+    runSort,
     runFreeze,
     runAppendRows,
     runAppendColumns,
@@ -2051,6 +2160,15 @@ export function App(): JSX.Element {
         }
         return;
       }
+      // 排序确认框同样是模态的：Esc = 取消排序（一个字节都不写）；其它快捷键一律不跑。
+      if (sortRef.current !== null) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          cancelSort();
+        }
+        return;
+      }
       // 查找 / 替换浮条开着时：Esc 关闭并把焦点还回网格；焦点不在浮条里时把可打印键、
       // Backspace 与 Enter 直接路由给查找（网格保持自己的焦点，不弹格内编辑器）。
       const find = findUiRef.current;
@@ -2119,7 +2237,7 @@ export function App(): JSX.Element {
     };
     window.addEventListener('keydown', onKeyDown, { capture: true });
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
-  }, [registry, runHistory, closeFind, navigateFind, updateFindUi]);
+  }, [registry, runHistory, closeFind, navigateFind, updateFindUi, cancelSort]);
 
   // Univer 只在"真的有事要画"的时候初始化：空状态不该先付一遍网格引擎的启动成本，
   // 也不该让它的骨架屏盖在欢迎面板上抢点击。
@@ -2827,6 +2945,31 @@ export function App(): JSX.Element {
             >
               {t('filter.button')}
             </button>
+            <span className="style-sep" />
+            <div className="style-group">
+              <button
+                type="button"
+                className="style-btn"
+                data-testid="sort-ascending"
+                title={t('sort.ascendingTitle')}
+                aria-label={t('cmd.sortAscending')}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => void registry.run(COMMAND_ID.sortAscending)}
+              >
+                {t('sort.ascendingShort')}
+              </button>
+              <button
+                type="button"
+                className="style-btn"
+                data-testid="sort-descending"
+                title={t('sort.descendingTitle')}
+                aria-label={t('cmd.sortDescending')}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => void registry.run(COMMAND_ID.sortDescending)}
+              >
+                {t('sort.descendingShort')}
+              </button>
+            </div>
           </div>
         )}
         {filterBar !== null && (
@@ -3319,6 +3462,32 @@ export function App(): JSX.Element {
               </button>
             );
           })}
+          {SORT_ITEMS.length > 0 && (
+            <>
+              <hr className="grid-menu-sep" />
+              {SORT_ITEMS.map((id) => {
+                const meta = commandById(id);
+                const enabled = gridMenu.kind === 'cells' || gridMenu.kind === 'columns';
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="menuitem"
+                    className="grid-menu-item"
+                    data-testid={`menu-${id}`}
+                    disabled={!enabled}
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                      setGridMenu(null);
+                      void registry.run(id);
+                    }}
+                  >
+                    <span>{t(meta.titleKey)}</span>
+                  </button>
+                );
+              })}
+            </>
+          )}
           <hr className="grid-menu-sep" />
           {VISIBILITY_ITEMS.map(({ command, id }) => {
             const meta = commandById(id);
@@ -3411,6 +3580,56 @@ export function App(): JSX.Element {
             <span>{t('sheetMenu.delete')}</span>
           </button>
           <p className="grid-menu-hint">{t('sheetMenu.hint')}</p>
+        </div>
+      )}
+
+      {pendingSort !== null && (
+        <div
+          className="modal"
+          data-testid="sort-confirm"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('sort.confirmTitle')}
+        >
+          <div className="modal-card">
+            <h2>{t('sort.confirmTitle')}</h2>
+            {pendingSort.report.count > 0 && (
+              <p data-testid="sort-confirm-summary">
+                {t('sort.confirmBody', { count: pendingSort.report.count })}
+              </p>
+            )}
+            {pendingSort.report.examples.length > 0 && (
+              <>
+                <p className="hint">{t('sort.confirmExamples')}</p>
+                <ul className="sort-confirm-examples" data-testid="sort-confirm-examples">
+                  {pendingSort.report.examples.map((example) => (
+                    <li key={example.where}>
+                      <code>{example.where}</code> <span>{example.source}</span>{' '}
+                      <small>{example.reference}</small>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {pendingSort.report.unparsedCount > 0 && (
+              <p className="hint" data-testid="sort-confirm-unparsed">
+                {t('sort.confirmUnparsed', { count: pendingSort.report.unparsedCount })}
+              </p>
+            )}
+            <p className="hint">{t('sort.confirmHint')}</p>
+            <div className="modal-actions">
+              <button type="button" data-testid="sort-confirm-cancel" onClick={cancelSort}>
+                {t('sort.confirmCancel')}
+              </button>
+              <button
+                type="button"
+                data-testid="sort-confirm-proceed"
+                onClick={() => void confirmSort()}
+              >
+                {t('sort.confirmProceed')}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

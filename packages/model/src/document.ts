@@ -19,6 +19,7 @@ import type { CheckIssue } from './check.js';
 import type { FormulaCell } from './formula.js';
 import type { MetaTable, MetaValue, SheetMeta } from './meta.js';
 import type { ReviewModel } from './review.js';
+import type { SortBasis, SortDirection } from './sort.js';
 import type { Decl, SheetExtent, StyleKey, StyleRule } from './style.js';
 
 /**
@@ -33,6 +34,7 @@ export type DocumentOp =
   | RowsAppendOp
   | RowsInsertOp
   | RowsDeleteOp
+  | RowsSortOp
   | ColsInsertOp
   | ColsDeleteOp
   | StyleSetOp
@@ -106,6 +108,36 @@ export interface RowsDeleteOp {
   readonly at: number;
   /** 删除行数，≥ 1 */
   readonly count: number;
+}
+
+/**
+ * 按列排序一个数据行区间。
+ *
+ * 口径（设计见 `docs/design/sort.md`）：
+ * - **第 0 行（表头）永远不动**：`at` 必须 ≥ 1，排序范围只含数据行；
+ * - **整行随数据走**：值、该行的公式条目、行维度的样式（行高 / 隐藏 / 单元格规则）一起重排；
+ * - **引用不重写**（与 Excel 一致）：公式源一个字节不动，排序后仍指向原行号；调用方必须在
+ *   执行前把"被引用"的事实告诉用户；
+ * - 比较规则由 `@sheetdown/model` 的 `sortRowRange` 定义（数字 / 字符串 / 空白最后 / 稳定）。
+ *
+ * `basis` 与 `sequence` 是**比较依据与最终顺序**：`sequence` 是绝对行号（0 起算）的一个排列，
+ * 必须恰好覆盖 `[at, at + count)`；Document 会用快照里的值重算一遍并逐项核对，对不上就整笔拒绝
+ * （防止渲染层与引擎对同一批数据算出两种顺序）。
+ */
+export interface RowsSortOp {
+  readonly op: 'rows.sort';
+  readonly sheet: string;
+  /** 排序范围起点（0 起算，必须 ≥ 1：第 0 行是表头） */
+  readonly at: number;
+  /** 参与排序的数据行数，≥ 2 */
+  readonly count: number;
+  /** 比较依据列（0 起算） */
+  readonly col: number;
+  readonly direction: SortDirection;
+  /** 这次排序实际用到的比较依据 */
+  readonly basis: SortBasis;
+  /** 最终顺序：原绝对行号（0 起算）的排列 */
+  readonly sequence: readonly number[];
 }
 
 /**

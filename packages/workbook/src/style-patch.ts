@@ -11,7 +11,7 @@
  */
 import { declToString, parseDecl, parseStyleCss } from '@sheetdown/codec';
 import type { Decl, ParsedStyleRule, Splice, StyleKey, StyleRule } from '@sheetdown/model';
-import { appendSplices, applySplices, scanLines, spliceProblems } from './patch.js';
+import { appendSplices, applySplices, eolHabit, scanLines, spliceProblems } from './patch.js';
 
 /** 规则 decl 里的一个原文片段（`bold`、`size: 12`、以及解析失败时的原始文本）。 */
 export interface DeclToken {
@@ -345,6 +345,30 @@ export function planStylePatch(
     return undefined;
   };
 
+  /**
+   * 新的目标规则插在**它在目标顺序里的前一条"磁盘上已有"的规则之后**。
+   *
+   * 这不是"好看"，是层叠语义：排序会把握不住位置的跨行规则拆成多条，如果把这些新规则
+   * 一律追加到文末，它们就会凭空获得最高优先级，把后面原本覆盖同一批格子的规则（例如
+   * `B3 { bold: false }`）反过来盖掉。按目标顺序找最近的前驱，拆出来的规则就留在原位置。
+   *
+   * `null` = 前面没有已有规则 → 插到文件开头。
+   */
+  const insertionAnchor = new Map<string, number | null>();
+  {
+    let previous: number | null = null;
+    for (const rule of targetRules) {
+      const found = lastEffectiveOf(rule.selector);
+      if (found !== undefined) {
+        previous = effective.indexOf(found);
+        continue;
+      }
+      if (!insertionAnchor.has(rule.selector)) insertionAnchor.set(rule.selector, previous);
+    }
+  }
+  /** 目标顺序里"新规则"挂在哪个 anchor 后面（anchor 下标；`null` = 文件开头）。 */
+  const insertsByAnchor = new Map<number | null, string[]>();
+
   for (const selector of dirty) {
     const target = lastRuleOf(targetRules, selector);
     const inBase = lastEffectiveOf(selector);
@@ -360,6 +384,13 @@ export function planStylePatch(
     }
 
     if (inBase === undefined) {
+      if (insertionAnchor.has(selector)) {
+        const anchor = insertionAnchor.get(selector) ?? null;
+        const list = insertsByAnchor.get(anchor) ?? [];
+        list.push(selector);
+        insertsByAnchor.set(anchor, list);
+        continue;
+      }
       appended.push(`${selector} { ${target.decl} }`);
       continue;
     }
@@ -375,6 +406,25 @@ export function planStylePatch(
     const text = trailing ? `${merged};` : merged;
     if (base.slice(range.start, range.end) === text) continue;
     splices.push({ start: range.start, end: range.end, text });
+  }
+
+  if (insertsByAnchor.size > 0) {
+    const habit = eolHabit(lines);
+    const textOf = (selector: string): string => {
+      const rule = lastRuleOf(targetRules, selector);
+      return `${selector} { ${rule?.decl ?? ''} }`;
+    };
+    for (const [anchor, selectors] of insertsByAnchor) {
+      const body = selectors.map(textOf).join(habit);
+      if (anchor === null) {
+        const start = base.startsWith('\uFEFF') ? 1 : 0;
+        const separator = base.length > start ? habit : '';
+        splices.push({ start, end: start, text: `${body}${separator}` });
+        continue;
+      }
+      const rule = effective[anchor] as EffectiveRule;
+      splices.push({ start: rule.span.end, end: rule.span.end, text: `${habit}${body}` });
+    }
   }
 
   if (appended.length > 0) splices.push(...appendSplices(base, lines, appended));

@@ -1249,6 +1249,10 @@ function menuTemplate(): MenuItemConstructorOptions[] {
     { type: 'separator' },
     rendererCommandItem(commandById(COMMAND_ID.find)),
     rendererCommandItem(commandById(COMMAND_ID.replace)),
+    { type: 'separator' },
+    // 排序是文档动作（进 dirty、进撤销栈），入口放在「编辑」而不是「视图」。
+    rendererCommandItem(commandById(COMMAND_ID.sortAscending)),
+    rendererCommandItem(commandById(COMMAND_ID.sortDescending)),
   ];
   const viewMenu: MenuItemConstructorOptions[] = [
     // 筛选是渲染层的视图动作（打开面板、按列值临时隐藏行），与冻结同属「视图」菜单。

@@ -715,6 +715,100 @@ export async function createRowEditFixtureWorkbook(options = {}) {
 }
 
 /**
+ * 按列排序 e2e 的夹具：一张 4 行 × 3 列的 `items` 表（`blanks` 时换成含空白值的表）。
+ *
+ * - 默认不带公式：数据 / 样式 / 撤销用例要断言 `data.tsv` 的**行序**，不能被引擎重算搅进来；
+ * - `withFormulas: true` 加三条随行走的公式（缓存值与打开时一致，不制造额外重算）；
+ * - `outsideReference: true` 另开一张 `other` 表，`A1 =items!A2` 在排序范围之外引用被排序的行——
+ *   确认框用例靠它。
+ * - 默认 `style.css`：列宽 / 行高 / 跨两行的单元格规则 / 全数据范围矩形 / 隐藏行。
+ */
+export async function createSortFixtureWorkbook(options = {}) {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-sort-e2e-'));
+  const dir = path.join(root, 'sort-book');
+  const blanks = options.blanks === true;
+  const withFormulas = options.withFormulas === true;
+  const outsideReference = options.outsideReference === true;
+
+  const rows = blanks
+    ? [
+        row('id', 'name'),
+        row('b', 'B'),
+        row('', ''),
+        row('10', 'Ten'),
+        row('a', 'A'),
+        row('2', 'Two'),
+      ]
+    : [row('id', 'name', 'val'), row(3, 'C', 30), row(1, 'A', 10), row(2, 'B', 20)];
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'items',
+        rows,
+        formulas: withFormulas
+          ? [
+              { coordinate: { row: 2, col: 3 }, source: '=A2*10' },
+              { coordinate: { row: 3, col: 3 }, source: '=A3*10' },
+              { coordinate: { row: 4, col: 3 }, source: '=A4*10' },
+            ]
+          : [],
+        meta: blanks ? meta({ order: 0 }) : meta({ order: 0, freezeRows: 1 }),
+      },
+      ...(outsideReference
+        ? [
+            {
+              name: 'other',
+              rows: [row('x'), row(3)],
+              formulas: [{ coordinate: { row: 1, col: 1 }, source: '=items!A2' }],
+              meta: meta({ order: 1 }),
+            },
+          ]
+        : []),
+    ],
+  });
+  const sheetDir = path.join(dir, 'items');
+  const style = blanks
+    ? ''
+    : `${[
+        'A:A { width: 120 }',
+        '2:2 { height: 30 }',
+        'B2:B3 { italic }',
+        'A2:C4 { bg: #FFFFFF }',
+        '3:3 { hidden }',
+      ].join('\n')}\n`;
+  if (style !== '') await writeFile(path.join(sheetDir, 'style.css'), style, 'utf8');
+  const formulas = withFormulas ? ['C2\t=A2*10', 'C3\t=A3*10', 'C4\t=A4*10'] : [];
+  if (formulas.length > 0) {
+    await writeFile(path.join(sheetDir, 'formula.tsv'), `${formulas.join('\n')}\n`, 'utf8');
+  }
+
+  const file = (name) => path.join(sheetDir, name);
+  return {
+    dir,
+    async dataText() {
+      return readFile(file('data.tsv'), 'utf8');
+    },
+    async styleText() {
+      return readFile(file('style.css'), 'utf8');
+    },
+    async formulaText() {
+      return readFile(file('formula.tsv'), 'utf8');
+    },
+    async bytes() {
+      return {
+        data: await readFile(file('data.tsv')),
+        style: await readFile(file('style.css')),
+        ...(withFormulas ? { formula: await readFile(file('formula.tsv')) } : {}),
+      };
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
  * 列插入 / 删除 e2e 的夹具：一张 4 行 × 4 列的 `items` 表，带 style.css（列宽 / 行高 /
  * 单元格 / 矩形）与 formula.tsv（单元格引用 + 跨列引用）。
  *

@@ -49,6 +49,7 @@ export type {
   RowsAppendOp,
   RowsDeleteOp,
   RowsInsertOp,
+  RowsSortOp,
   RowUnit,
   SavePlan,
   SaveResult,
@@ -106,6 +107,15 @@ export {
   selectorForColumns,
   selectorForRows,
 } from './selector-for.js';
+export {
+  compareSortValues,
+  isBlankSortValue,
+  type SortBasis,
+  type SortDirection,
+  type SortRowResult,
+  sortRowRange,
+  sortValueOf,
+} from './sort.js';
 export {
   type AlignStyleKey,
   type AlignValue,

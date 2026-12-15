@@ -6,10 +6,10 @@
  * `run` 的**实现**按端分开（主进程跑原生动作，渲染层跑状态切换）——同一个 id 在一个进程里
  * 只注册一次，所以不存在"两套菜单各写一遍标题"的机会。
  *
- * 登记三十八个：新建 workbook、打开、重新加载、保存、审阅改动、导入 xlsx、导出 xlsx、切换 sheet（选一张）、
+ * 登记四十个：新建 workbook、打开、重新加载、保存、审阅改动、导入 xlsx、导出 xlsx、切换 sheet（选一张）、
  * 下一张 sheet，查找 / 替换，十个只走我们自己的样式命令（加粗 / 斜体 / 下划线 / 删除线 / 换行 / 字号 /
  * 字体色 / 背景色 / 水平对齐 / 垂直对齐），四个隐藏 / 取消隐藏行列，筛选（视图层），
- * 末尾加行 / 加列，中间插行（上方 / 下方）与删除行，以及中间插列（左侧 / 右侧）与删除列，
+ * 末尾加行 / 加列，中间插行（上方 / 下方）与删除行，以及中间插列（左侧 / 右侧）与删除列，按列升序 / 降序排序，
  * 最后是冻结窗格 / 取消冻结（视图菜单）。
  * “新建”与“打开”都不要求已有 workbook；“保存”只在有 workbook 且有未保存改动时可用——
  * 没有 diff 的保存是纯粹的噪音。“导出”只跟 workbook 走。
@@ -46,6 +46,8 @@ export const COMMAND_ID = {
   showRows: 'view.show-rows',
   showColumns: 'view.show-columns',
   filter: 'view.filter',
+  sortAscending: 'data.sort-ascending',
+  sortDescending: 'data.sort-descending',
   appendRows: 'sheet.append-rows',
   appendColumns: 'sheet.append-columns',
   insertRowsAbove: 'sheet.insert-rows-above',
@@ -264,6 +266,20 @@ export const COMMANDS: readonly CommandMeta[] = [
     titleKey: 'cmd.filter',
     shortcut: 'CmdOrCtrl+Shift+L',
     isEnabled: (context) => context.hasWorkbook,
+  },
+  // 按列排序：只排数据行（表头不动），整行随数据走；有筛选时禁用（先清除筛选）。
+  // 排序会写盘、进撤销栈；不重写公式引用（范围外有引用时渲染层先弹确认框）。
+  {
+    id: COMMAND_ID.sortAscending,
+    titleKey: 'cmd.sortAscending',
+    shortcut: null,
+    isEnabled: (context) => context.hasWorkbook && context.selectionTopLeft !== null,
+  },
+  {
+    id: COMMAND_ID.sortDescending,
+    titleKey: 'cmd.sortDescending',
+    shortcut: null,
+    isEnabled: (context) => context.hasWorkbook && context.selectionTopLeft !== null,
   },
   // 末尾扩展（只做末尾，不做中间插入）：行是一行真的数据（写了就不丢），列只在有内容时才存在。
   {
