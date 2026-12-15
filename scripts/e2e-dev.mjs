@@ -11,7 +11,8 @@
  * 时间断言会在 2 核 runner 上偶发地读到中间态（本机复现过）。e2e 要的是可重复，不是快。
  */
 import { spawnSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,11 +30,21 @@ if (files.length === 0) {
   process.exit(1);
 }
 
+// e2e 会反复启动应用、打开夹具：userData 必须隔离到临时目录，否则最近打开列表会互相污染，
+// 也会往开发机真实的列表里写夹具路径。需要更细隔离的用例（如最近列表）自己再覆盖这个变量。
+const userData = mkdtempSync(path.join(tmpdir(), 'sheetdown-e2e-userdata-'));
+
 const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...files], {
   cwd: ROOT,
   stdio: 'inherit',
-  env: process.env,
+  env: { ...process.env, SHEETDOWN_USER_DATA_DIR: userData },
 });
+
+try {
+  rmSync(userData, { recursive: true, force: true });
+} catch {
+  // 临时目录，删不掉就留给系统；别让清理失败盖住真正的测试结论。
+}
 
 if (result.error) throw result.error;
 process.exit(result.status ?? 1);

@@ -20,6 +20,8 @@ import {
   type NewWorkbookOutcome,
   type Notice,
   type OpenOutcome,
+  type RecentItem,
+  type RecentOpenOutcome,
   type ResolveReloadOutcome,
   type SaveConflict,
   type SaveOutcome,
@@ -32,6 +34,11 @@ const api: SheetdownApi = {
   getSnapshot: () => ipcRenderer.invoke(IPC.getSnapshot) as Promise<WorkbookSnapshot | null>,
   newWorkbook: () => ipcRenderer.invoke(IPC.newWorkbook) as Promise<NewWorkbookOutcome>,
   open: () => ipcRenderer.invoke(IPC.open) as Promise<OpenOutcome>,
+  listRecent: () => ipcRenderer.invoke(IPC.recentList) as Promise<readonly RecentItem[]>,
+  openRecent: (path: string) =>
+    ipcRenderer.invoke(IPC.recentOpen, path) as Promise<RecentOpenOutcome>,
+  removeRecent: (path: string) =>
+    ipcRenderer.invoke(IPC.recentRemove, path) as Promise<readonly RecentItem[]>,
   reload: () => ipcRenderer.invoke(IPC.reload) as Promise<OpenOutcome>,
   apply: (transaction: Transaction) =>
     ipcRenderer.invoke(IPC.apply, transaction) as Promise<ApplyOutcome>,
@@ -57,6 +64,13 @@ const api: SheetdownApi = {
     ipcRenderer.on(IPC.snapshotChanged, handler);
     return () => {
       ipcRenderer.removeListener(IPC.snapshotChanged, handler);
+    };
+  },
+  onRecentChanged: (listener) => {
+    const handler = (_event: unknown, items: readonly RecentItem[]): void => listener(items);
+    ipcRenderer.on(IPC.recentChanged, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.recentChanged, handler);
     };
   },
   onNotice: (listener) => {

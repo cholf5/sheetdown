@@ -9,7 +9,7 @@
  * 4. **有未保存改动就不默默丢**：关窗、重新加载、导出都先问一句，取消就什么都不做。
  *    导出还要求"先存再导"——导出的是当前快照，不是盘上那份旧内容。
  */
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { MergeSide, SaveResult, Transaction } from '@sheetdown/model';
@@ -35,6 +35,8 @@ import {
   type NewWorkbookOutcome,
   type Notice,
   type OpenOutcome,
+  type RecentItem,
+  type RecentOpenOutcome,
   type ResolveReloadOutcome,
   type SaveConflict,
   type SaveOutcome,
@@ -45,6 +47,7 @@ import { createDialogs, type Dialogs } from './dialogs.js';
 import { checkBlockedMessage, exportBytesFromSnapshot, suggestedXlsxPath } from './export-xlsx.js';
 import { defaultDirectoryName, importXlsxToWorkbook } from './import-xlsx.js';
 import { CreateWorkbookError, createWorkbookDir, DEFAULT_WORKBOOK_NAME } from './new-workbook.js';
+import { createRecentStore, directoryExists, probeRecent, RECENT_FILE_NAME } from './recent.js';
 import {
   applyTransaction,
   loadSession,
@@ -57,6 +60,20 @@ import { createUpdateRuntime, registerUpdaterIpc } from './update-runtime.js';
 
 const isMac = process.platform === 'darwin';
 const dialogs: Dialogs = createDialogs();
+
+/**
+ * 应用名与 userData 路径必须在 `ready` 之前定下来：
+ * 最近列表就住在 userData 下，而 e2e 需要把它指到临时目录（否则用例之间互相污染，
+ * 也会往用户真实的列表里写夹具路径）。生产不设这个环境变量就走默认路径。
+ */
+app.setName('Sheetdown');
+const userDataOverride = process.env.SHEETDOWN_USER_DATA_DIR?.trim();
+if (userDataOverride !== undefined && userDataOverride !== '') {
+  const target = path.resolve(userDataOverride);
+  mkdirSync(target, { recursive: true });
+  app.setPath('userData', target);
+}
+const recent = createRecentStore(path.join(app.getPath('userData'), RECENT_FILE_NAME));
 
 /** 窗口 id → 会话。窗口关掉就随之消失（没有全局"当前 workbook"）。 */
 const sessions = new Map<number, WorkbookSession>();
@@ -82,6 +99,65 @@ function sessionOf(win: BrowserWindow | null): WorkbookSession | null {
 
 function dirKey(dir: string): string {
   return path.resolve(dir);
+}
+
+/* ------------------------------------------------------------ 最近打开的列表 */
+
+/** 渲染层看到的形状：内存里的列表 + 每项此刻还在不在（最多 10 次 stat）。 */
+function recentItems(): Promise<readonly RecentItem[]> {
+  return probeRecent(recent.list());
+}
+
+/**
+ * 一次成功载入就记一笔（打开 / 新建 / 导入都走这里）。写盘失败只记日志：
+ * 最近列表坏了不该把"已经打开的工作簿"一起拖下水。
+ */
+async function rememberWorkbook(dir: string): Promise<void> {
+  try {
+    await recent.record(dir);
+  } catch (error) {
+    console.error(`记录最近打开失败：${messageOf(error)}`);
+  }
+  await refreshRecentSurfaces();
+}
+
+/**
+ * 列表变了就做两件事：重建应用菜单（"打开最近的"子菜单是动态的），并把新列表推给所有窗口。
+ * 空状态只是其中一个窗口，菜单却是全应用共享的——两处都得跟着变，不能只建一次菜单。
+ */
+async function refreshRecentSurfaces(): Promise<void> {
+  installApplicationMenu();
+  const items = await recentItems();
+  for (const win of windows) {
+    if (!win.isDestroyed()) win.webContents.send(IPC.recentChanged, items);
+  }
+}
+
+/**
+ * 打开一个最近项：先确认目录还在，再走**与「打开」完全相同**的 `openDir`。
+ *
+ * 不在了就移除这条记录并给一句人话——不是静默删掉，也不是崩掉。
+ */
+async function openRecent(dir: string): Promise<RecentOpenOutcome> {
+  if (!(await directoryExists(dir))) {
+    await recent.remove(dir);
+    await refreshRecentSurfaces();
+    return { status: 'missing', message: `找不到这个 workbook：${dir}（已从最近列表移除）` };
+  }
+  const opened = await openDir(dir);
+  // `openDir` 不会取消（取消只发生在选目录框里，这里没有框）；类型上收掉那一支。
+  if (opened.outcome.status === 'canceled') {
+    return { status: 'error', message: '打开已取消。' };
+  }
+  return opened.outcome;
+}
+
+/** 菜单里的「清除列表」：只删记录，磁盘上的 workbook 一个字节都不动。 */
+async function clearRecentList(): Promise<void> {
+  await recent.clear();
+  await refreshRecentSurfaces();
+  const win = BrowserWindow.getFocusedWindow();
+  if (win !== null) notice(win, 'info', '已清除最近打开列表。');
 }
 
 function contextOf(session: WorkbookSession | null): CommandContext {
@@ -209,6 +285,8 @@ async function openDir(
     existing.focus();
     const session = sessionOf(existing);
     if (session !== null) {
+      // 再次打开同一个目录也算一次"打开"：更新时间并提到最近列表顶部。
+      await rememberWorkbook(session.dir);
       sendSnapshot(existing, session);
       return { outcome: { status: 'ok', snapshot: session.payload }, win: existing };
     }
@@ -222,6 +300,8 @@ async function openDir(
   }
 
   const win = options.alwaysNewWindow === true ? createWindow() : targetWindow();
+  // 先落最近列表再 bind：界面看到 workbook 时，列表这件事已经写完了（e2e 直读磁盘不赌时序）。
+  await rememberWorkbook(loaded.dir);
   bind(win, loaded);
   return { outcome: { status: 'ok', snapshot: loaded.payload }, win };
 }
@@ -291,6 +371,8 @@ async function newWorkbookIn(win: BrowserWindow | null): Promise<NewWorkbookOutc
     };
   }
 
+  // 新建成功也是一次成功载入：与打开 / 导入一样进最近列表。
+  await rememberWorkbook(loaded.dir);
   bind(win, loaded);
   return { status: 'ok', snapshot: loaded.payload };
 }
@@ -663,6 +745,45 @@ async function runExport(
 
 /* ------------------------------------------------------------------ 菜单 */
 
+/** 最近项在原生菜单里的 id：`recent-item-0` …（e2e 靠它找到动态项）。 */
+function recentMenuItemId(index: number): string {
+  return `recent-item-${index}`;
+}
+
+/**
+ * 「打开最近的」子菜单。列表是动态的：菜单本身每次列表变化都重建（`installApplicationMenu`），
+ * 不缓存旧项——否则刚打开的工作簿不会出现在菜单里。
+ */
+function recentSubmenu(): MenuItemConstructorOptions {
+  const entries = recent.list();
+  const items: MenuItemConstructorOptions[] =
+    entries.length === 0
+      ? [{ label: '（没有最近打开的 workbook）', enabled: false }]
+      : entries.map((entry, index) => ({
+          id: recentMenuItemId(index),
+          label: entry.name,
+          toolTip: entry.path,
+          click: () => {
+            const focused = BrowserWindow.getFocusedWindow();
+            void openRecent(entry.path).then((outcome) => {
+              if (outcome.status === 'ok') return;
+              const win = focused !== null && !focused.isDestroyed() ? focused : null;
+              if (win !== null) {
+                notice(win, outcome.status === 'missing' ? 'info' : 'error', outcome.message);
+              }
+            });
+          },
+        }));
+  items.push({ type: 'separator' });
+  items.push({
+    id: 'recent-clear',
+    label: '清除列表',
+    enabled: entries.length > 0,
+    click: () => void clearRecentList(),
+  });
+  return { label: '打开最近的', submenu: items };
+}
+
 function menuTemplate(): MenuItemConstructorOptions[] {
   const newWorkbook = commandById(COMMAND_ID.newWorkbook);
   const open = commandById(COMMAND_ID.open);
@@ -718,6 +839,7 @@ function menuTemplate(): MenuItemConstructorOptions[] {
       ...(open.shortcut === null ? {} : { accelerator: open.shortcut }),
       click: () => void openViaDialog(BrowserWindow.getFocusedWindow()),
     },
+    recentSubmenu(),
     {
       id: importXlsx.id,
       label: importXlsx.title,
@@ -788,6 +910,17 @@ function exportNoticePair(outcome: ExportOutcome): [Notice['level'], string] {
   return [level, message];
 }
 
+/**
+ * 重建应用菜单。
+ *
+ * 菜单是静态模板 + 动态的「打开最近的」子菜单：列表一变就必须重建（`Menu.setApplicationMenu`），
+ * 不能只在启动时建一次。重建之后可用状态要按当前聚焦窗口再刷一遍。
+ */
+function installApplicationMenu(): void {
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate()));
+  refreshMenuState();
+}
+
 /** 菜单项的可用状态跟着"当前聚焦窗口有没有 workbook / 有没有未保存改动"走。 */
 function refreshMenuState(): void {
   const menu = Menu.getApplicationMenu();
@@ -818,6 +951,29 @@ ipcMain.handle(
 );
 
 ipcMain.handle(IPC.open, (event) => openViaDialog(BrowserWindow.fromWebContents(event.sender)));
+
+ipcMain.handle(IPC.recentList, (): Promise<readonly RecentItem[]> => recentItems());
+
+ipcMain.handle(IPC.recentOpen, (_event, target: unknown): Promise<RecentOpenOutcome> => {
+  if (typeof target !== 'string' || target.trim() === '') {
+    return Promise.resolve({
+      status: 'error',
+      message: '最近项参数不合法：应当是一个目录路径。',
+    });
+  }
+  return openRecent(target);
+});
+
+ipcMain.handle(
+  IPC.recentRemove,
+  async (_event, target: unknown): Promise<readonly RecentItem[]> => {
+    if (typeof target === 'string' && target.trim() !== '') {
+      await recent.remove(target);
+      await refreshRecentSurfaces();
+    }
+    return recentItems();
+  },
+);
 
 ipcMain.handle(IPC.reload, (event) => reloadWindow(BrowserWindow.fromWebContents(event.sender)));
 
@@ -927,10 +1083,10 @@ ipcMain.handle(IPC.resolveKeepMine, (event): Promise<SaveOutcome> => {
   return runKeepMine(win, session);
 });
 
-app.setName('Sheetdown');
-
-void app.whenReady().then(() => {
-  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate()));
+void app.whenReady().then(async () => {
+  // 先读最近列表再建菜单：读坏了当空列表（`load()` 自己兜底），不影响启动。
+  await recent.load();
+  installApplicationMenu();
   // 更新是主进程独占的：渲染层只发命令、看状态，没有 require electron-updater 的入口。
   registerUpdaterIpc(createUpdateRuntime(app.getVersion()));
   createWindow();

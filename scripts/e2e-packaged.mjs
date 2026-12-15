@@ -312,11 +312,23 @@ try {
   console.log(`  启动：${executablePath}`);
 
   log('跑打包后的 e2e 冒烟（打开 → 改一格 → 保存 → 磁盘字节）');
-  await run(
-    process.execPath,
-    ['--test', '--test-concurrency=1', 'apps/desktop/e2e/packaged.test.mjs'],
-    { env: { SHEETDOWN_PACKAGED_APP: executablePath, NODE_OPTIONS: '' } },
-  );
+  // 与开发态 e2e 同一条规矩：userData 指到临时目录，别把夹具路径写进真实的最近列表。
+  const userData = await mkdtemp(path.join(tmpdir(), 'sheetdown-packaged-userdata-'));
+  try {
+    await run(
+      process.execPath,
+      ['--test', '--test-concurrency=1', 'apps/desktop/e2e/packaged.test.mjs'],
+      {
+        env: {
+          SHEETDOWN_PACKAGED_APP: executablePath,
+          NODE_OPTIONS: '',
+          SHEETDOWN_USER_DATA_DIR: userData,
+        },
+      },
+    );
+  } finally {
+    await rm(userData, { recursive: true, force: true }).catch(() => undefined);
+  }
 } finally {
   if (mountedAt !== null) {
     await run('hdiutil', ['detach', mountedAt, '-quiet']).catch(() => undefined);

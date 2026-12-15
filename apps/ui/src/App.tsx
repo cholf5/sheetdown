@@ -18,6 +18,7 @@ import type {
   ImportRequest,
   ImportSummary,
   OpenOutcome,
+  RecentItem,
   SaveConflict,
   SaveOutcome,
   WorkbookSnapshot,
@@ -109,6 +110,8 @@ export function App(): JSX.Element {
   const [activeSheet, setActiveSheet] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  /** 最近打开（空状态才显示；主进程已经 stat 过，`exists` 是这一刻的事实） */
+  const [recentItems, setRecentItems] = useState<readonly RecentItem[]>([]);
   /** 待确认的导入计划（已选好文件与父目录，就差一个目录名） */
   const [importRequest, setImportRequest] = useState<ImportRequest | null>(null);
   const [importName, setImportName] = useState('');
@@ -442,6 +445,33 @@ export function App(): JSX.Element {
     }
     setMessage(codeText(outcome.code, outcome.message));
   }, [applySnapshot]);
+
+  /**
+   * 点一个最近项：主进程走**与「打开」完全相同**的 `openDir`（失败 / 目录不在时它自己会说人话）。
+   * 目录不在了就只提示并等主进程把列表推过来——这里不自己删记录，列表的真相在主进程。
+   */
+  const runRecent = useCallback(
+    async (target: string): Promise<void> => {
+      const outcome = await window.sheetdown.openRecent(target);
+      if (outcome.status === 'ok') {
+        applySnapshot(outcome.snapshot);
+        setMessage(null);
+        setStatus(null);
+        return;
+      }
+      if (outcome.status === 'missing') {
+        setStatus(outcome.message);
+        return;
+      }
+      setMessage(outcome.message);
+    },
+    [applySnapshot],
+  );
+
+  /** 从最近列表移除一项：只删记录，磁盘上的目录一个字节都不动。 */
+  const removeRecent = useCallback(async (target: string): Promise<void> => {
+    setRecentItems(await window.sheetdown.removeRecent(target));
+  }, []);
 
   const runStyle = useCallback(
     async (command: StyleCommand, argument?: string): Promise<void> => {
@@ -796,6 +826,10 @@ export function App(): JSX.Element {
     const unsubscribe = window.sheetdown.onSnapshotChanged((next) => {
       if (alive) applySnapshot(next);
     });
+    // 最近列表随打开 / 新建 / 导入 / 移除而变：推送到达就更新空状态，不靠重新挂载。
+    const unsubscribeRecent = window.sheetdown.onRecentChanged((items) => {
+      if (alive) setRecentItems(items);
+    });
     // 菜单触发的保存没有调用方接返回值，主进程把结论推过来。
     const unsubscribeNotice = window.sheetdown.onNotice((notice) => {
       if (alive) setStatus(notice.message);
@@ -819,9 +853,13 @@ export function App(): JSX.Element {
     void window.sheetdown.getSnapshot().then((next) => {
       if (alive) applySnapshot(next);
     });
+    void window.sheetdown.listRecent().then((items) => {
+      if (alive) setRecentItems(items);
+    });
     return () => {
       alive = false;
       unsubscribe();
+      unsubscribeRecent();
       unsubscribeNotice();
       unsubscribePlan();
       unsubscribeConflict();
@@ -1351,6 +1389,53 @@ export function App(): JSX.Element {
               >
                 打开 workbook…
               </button>
+              {recentItems.length > 0 && (
+                <section className="recent" data-testid="recent-list" aria-label="最近打开">
+                  <p className="recent-title">最近打开</p>
+                  <ul className="recent-items">
+                    {recentItems.map((item, index) => (
+                      <li
+                        key={item.path}
+                        className={item.exists ? 'recent-row' : 'recent-row recent-row-missing'}
+                      >
+                        <button
+                          type="button"
+                          className="recent-open"
+                          data-testid={`recent-item-${index}`}
+                          title={
+                            item.exists
+                              ? item.path
+                              : `找不到这个目录：${item.path}（点击会移除记录）`
+                          }
+                          onClick={() => void runRecent(item.path)}
+                        >
+                          <span className="recent-name">
+                            {item.name}
+                            {!item.exists && (
+                              <span
+                                className="recent-badge"
+                                data-testid={`recent-missing-${index}`}
+                              >
+                                找不到
+                              </span>
+                            )}
+                          </span>
+                          <span className="recent-path">{item.path}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="recent-remove"
+                          data-testid={`recent-remove-${index}`}
+                          title="从最近列表移除（不会删除磁盘上的任何东西）"
+                          onClick={() => void removeRecent(item.path)}
+                        >
+                          从列表移除
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
               <p className="hint">Ctrl/Cmd+N 新建 · Ctrl/Cmd+O 打开</p>
             </div>
           )}

@@ -40,7 +40,7 @@ function meta({ order, freezeRows, freezeCols } = {}) {
 
 export async function createFixtureWorkbook(options = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-e2e-'));
-  const dir = path.join(root, 'fixture-book');
+  const dir = path.join(root, options.name ?? 'fixture-book');
 
   await writeWorkbook(createFileSystemStorage(), dir, {
     sheets: [

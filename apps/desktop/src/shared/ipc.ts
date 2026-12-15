@@ -29,6 +29,14 @@ export const IPC = {
   newWorkbook: 'sheetdown:new-workbook',
   /** 渲染层请求打开（弹目录选择框），返回 OpenOutcome */
   open: 'sheetdown:open',
+  /** 渲染层拉最近打开的列表（主进程当场探测每项还在不在） */
+  recentList: 'sheetdown:recent-list',
+  /** 渲染层点了一个最近项：与「打开」同一条载入路径，返回 RecentOpenOutcome */
+  recentOpen: 'sheetdown:recent-open',
+  /** 渲染层把一项从最近列表移除（只删记录，不碰磁盘），返回新列表 */
+  recentRemove: 'sheetdown:recent-remove',
+  /** 主进程推送最近列表变化（打开 / 新建 / 导入 / 移除之后） */
+  recentChanged: 'sheetdown:recent-changed',
   /** 渲染层请求重新加载当前 workbook，返回 OpenOutcome */
   reload: 'sheetdown:reload',
   /** 渲染层交上来的一笔事务（一次用户动作），返回 ApplyOutcome */
@@ -87,6 +95,25 @@ export type OpenOutcome =
   /** `reason: 'dirty'` = 有未保存改动，用户在确认框里选了取消 */
   | { readonly status: 'canceled'; readonly reason?: 'dirty' }
   | { readonly status: 'error'; readonly message: string };
+
+/**
+ * 一次"打开最近项"的结果。
+ *
+ * `missing` = 点的时候目录已经不在了：主进程已经把它从列表里移除，并给了一句人话。
+ * 其余与 `OpenOutcome` 完全一致（走的是同一条 `openDir`）。
+ */
+export type RecentOpenOutcome =
+  | { readonly status: 'ok'; readonly snapshot: WorkbookSnapshot }
+  | { readonly status: 'missing'; readonly message: string }
+  | { readonly status: 'error'; readonly message: string };
+
+/** 最近列表的一项：路径 / 显示名 / 最后打开时间 / 这一刻还在不在（渲染空状态前探测一次）。 */
+export interface RecentItem {
+  readonly path: string;
+  readonly name: string;
+  readonly openedAt: string;
+  readonly exists: boolean;
+}
 
 /**
  * 一次"新建 workbook"的结果。
@@ -248,6 +275,12 @@ export interface SheetdownApi {
   /** 新建 workbook：选位置（默认 `untitled`）→ 写 index.sd → 在**当前窗口**打开 */
   newWorkbook(): Promise<NewWorkbookOutcome>;
   open(): Promise<OpenOutcome>;
+  /** 最近打开的列表（主进程当场 stat 过，`exists` 是这一刻的事实） */
+  listRecent(): Promise<readonly RecentItem[]>;
+  /** 点一个最近项：与「打开」完全同一条载入路径；目录不在了会移除并将其标成 `missing` */
+  openRecent(path: string): Promise<RecentOpenOutcome>;
+  /** 从最近列表移除一项（只删记录，不碰磁盘），返回新列表 */
+  removeRecent(path: string): Promise<readonly RecentItem[]>;
   reload(): Promise<OpenOutcome>;
   /** 提交一笔事务（一次用户动作）。`true` = 收下了，`false` 或 `rejected` = 快照没变 */
   apply(transaction: Transaction): Promise<ApplyOutcome>;
@@ -280,6 +313,8 @@ export interface SheetdownApi {
   onUpdateStateChanged(listener: (state: UpdateState) => void): () => void;
   /** 返回取消订阅的函数 */
   onSnapshotChanged(listener: (snapshot: WorkbookSnapshot | null) => void): () => void;
+  /** 最近列表变了（打开 / 新建 / 导入 / 移除 / 清除之后）；返回取消订阅的函数 */
+  onRecentChanged(listener: (items: readonly RecentItem[]) => void): () => void;
   /** 主进程推来的一句话（菜单触发的保存、被拦下的操作）；返回取消订阅的函数 */
   onNotice(listener: (notice: Notice) => void): () => void;
   /** 菜单发起的导入：主进程挑好文件和父目录，让渲染层改目录名 */

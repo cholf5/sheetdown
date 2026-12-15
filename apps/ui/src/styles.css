@@ -412,6 +412,96 @@ body {
   background: #eceff3;
 }
 
+/* 最近打开：空状态里的第二条入口。窄窗口只保证能读，不追求一行放下。 */
+.recent {
+  width: min(520px, 100%);
+  margin-top: 6px;
+  text-align: left;
+}
+
+.welcome .recent-title {
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.recent-items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 260px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.recent-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.welcome .recent-open {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid #d6dae0;
+  border-radius: 6px;
+  background: #ffffff;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.recent-row-missing .recent-open {
+  border-style: dashed;
+  background: #f6f7f9;
+  color: #9aa1aa;
+}
+
+.recent-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.recent-badge {
+  color: #b45309;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.recent-path {
+  max-width: 100%;
+  overflow: hidden;
+  color: #6b7280;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.welcome .recent-remove {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  border: 1px solid #d6dae0;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #4b5563;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.welcome .recent-remove:hover {
+  background: #f2f4f7;
+}
+
 .statusbar {
   flex: 0 0 auto;
   padding: 5px 12px;
