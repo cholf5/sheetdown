@@ -211,7 +211,9 @@ package.json                 只有 name / version / main，没有任何 depende
 macOS 一次产 **arm64 与 x64 两份 dmg**（未签名意味着 Intel 用户没有别的路）。`electronDist` 只指向
 当前机器那一份 Electron，所以脚本对**另一个 arch** 用 `@electron/get` 下载对应 zip，再通过
 `--config.electronDist=<zip>` 交给 electron-builder——不这样做，x64 包里会混进 arm64 的二进制。
-冒烟只跑本机那一份；另一份没有可执行路径，但字节来自同一次构建。
+这条路已经在 CI 的 `package.yml` 真的跑过（macos-latest 的日志里能看到
+`electron-v45.7.0-darwin-x64.zip`、`Sheetdown-0.1.0-alpha.1-mac-x64.dmg` 与它的 blockmap）；
+本机没有 Intel 机器，所以**没有启动过 x64 那份 dmg**。冒烟只跑本机架构那一份。
 
 dmg 的选择是**确定性的**：按 `<version>-mac-<host arch>.dmg` 精确匹配，不再用"目录里最新的 dmg"。
 release/ 里同时躺着两份 dmg 时，随机挑一个会直接挑到跑不了的架构。
@@ -362,8 +364,7 @@ runner 默认 UTC。`verify` 与 `e2e` 的矩阵给三个平台各配一个非 U
 | --- | --- | --- |
 | 安装程序 UI、快捷方式、卸载残留 | 需要人眼 + 桌面会话；CI 里静默装一次得到的信号很弱 | 本文"手工验证"一节（Windows 25H2 实测过 NSIS 安装/卸载） |
 | macOS 下载后的 Gatekeeper 行为 | CI 刚打出来的 dmg 没有 quarantine 属性，模拟不了"用户从浏览器下载" | 文档写清实际提示与 `xattr` 绕过；不打算签名（ADR-007） |
-| macOS x64 dmg 的启动 | CI 的 `macos-latest` 是 arm64，只冒烟本机那一份 | 用 `@electron/get` 下 x64 Electron 保证字节架构正确；真机没跑过 |
-| macOS 跨 arch 的 Electron 注入 | Windows 本机不能产 dmg；只在本机用同样的 `--config.electronDist=<zip>` 机制验过 Windows arm64 包的 PE 架构 | 机制同源（electron-builder 的 `unpack` 对三个平台走同一段）；真机没跑过 |
+| macOS x64 dmg 的启动 | CI 的 `macos-latest` 是 arm64，只冒烟本机那一份；x64 的构建与 Electron 注入在 CI 里验过，但没有 Intel 机器启动它 | 真机没跑过 |
 | 真实 GitHub Release 上传 | 这一轮**没有推 tag、没有发 Release**；本地也没有对真实仓库跑 `gh release` | 工作流命令按 gh 文档写；dry_run 只验构建。第一次发版时必须人眼过一遍资产清单 |
 | electron-updater 对真实 `latest.yml` 的行为 | 需要已发布的 Release（草稿不可见），且需要安装旧版 | 状态机有单测（假 backend），打包冒烟证明 updater 能加载；真正的"检查 → 下载 → 重启"没跑过 |
 | Linux `latest-linux.yml` 的生成 | 本机是 Windows，没跑过 Linux 打包 | release.yml 在上传前断言它存在，缺了硬失败；第一次发版时必须人眼确认 |
