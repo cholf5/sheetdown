@@ -17,6 +17,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { createFixtureWorkbook } from './fixture.mjs';
+import { pressShortcut } from './shortcuts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, '..');
@@ -133,7 +134,7 @@ test('编辑 → 脏 → Ctrl+S → 磁盘上只有那一行变了（CRLF）', a
   assert.match(title, /fixture-book •/u, '窗口标题要带未保存标记');
 
   // 2. Ctrl+S
-  await page.keyboard.press('Control+s');
+  await pressShortcut(page, 's');
   await page.waitForFunction(
     () => document.querySelector('[data-testid="status"]')?.textContent?.includes('已保存'),
     null,
@@ -189,7 +190,7 @@ test('编辑 → 脏 → Ctrl+S → 磁盘上只有那一行变了（CRLF）', a
     };
   });
   const beforeReload = await fixture.data();
-  await page.keyboard.press('Control+r');
+  await pressShortcut(page, 'r');
   await page.waitForFunction(
     () => document.querySelector('[data-testid="status"]')?.textContent?.includes('取消'),
     null,
@@ -223,7 +224,7 @@ test('编辑 → 保存：BOM 不被吞、其余行逐字节不变（BOM fixture
 
   await typeInto(page, 'A2', 'goblin-Y');
   await page.getByTestId('dirty-badge').waitFor({ timeout: 15_000 });
-  await page.keyboard.press('Control+s');
+  await pressShortcut(page, 's');
   await page.waitForFunction(
     () => document.querySelector('[data-testid="status"]')?.textContent?.includes('已保存'),
     null,

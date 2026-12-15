@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { checkWorkbook, createFileSystemStorage } from '@sheetdown/workbook';
 import { _electron as electron } from 'playwright';
 import { createFormulaEditFixtureWorkbook } from './fixture.mjs';
+import { pressShortcut } from './shortcuts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, '..');
@@ -48,13 +49,36 @@ async function waitFor(page, predicate, arg = null, timeout = 40_000) {
   throw new Error('等待超时');
 }
 
-/** 按下 Ctrl+S，并等到主进程把改动真的写完（快照的 dirty 清空 = 落盘成功）。 */
+/** 按下 Ctrl/Cmd+S，并等到主进程把改动真的写完（快照的 dirty 清空 = 落盘成功）。 */
 async function save(page) {
-  await page.keyboard.press('Control+s');
-  await waitFor(page, async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
-    return Array.isArray(snapshot?.dirty) && snapshot.dirty.length === 0;
-  });
+  // 先等这一笔编辑真的交给主进程：dirty 还空的时候按快捷键等于空存，
+  // 随后“dirty 已清空”会立刻成立，磁盘却没变（在 macOS 上真实发生过）。
+  await waitFor(
+    page,
+    async () => {
+      const snapshot = await window.sheetdown.getSnapshot();
+      return (snapshot?.dirty?.length ?? 0) > 0;
+    },
+    null,
+    3_000,
+  ).catch(() => undefined);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await pressShortcut(page, 's');
+    try {
+      await waitFor(
+        page,
+        async () => {
+          const snapshot = await window.sheetdown.getSnapshot();
+          return Array.isArray(snapshot?.dirty) && snapshot.dirty.length === 0;
+        },
+        null,
+        attempt === 0 ? 8_000 : 20_000,
+      );
+      return;
+    } catch (error) {
+      if (attempt === 1) throw error;
+    }
+  }
 }
 
 /** 等快照里的某条公式源变成期望值（源的落地比网格上的值晚一步，别抢跑）。 */
@@ -130,7 +154,9 @@ test('敲公式 → 保存：data.tsv 是算出来的值，formula.tsv 多一行
   await page.waitForFunction(() => window.sheetdownProbe.cell('C2') === 200, null, {
     timeout: 40_000,
   });
-  assert.equal(await page.evaluate(() => window.sheetdownProbe.formula('C2')), '=A2*2');
+  // 源先落到快照里再断言：Univer 的 `getFormula()` 在新建公式后比计算结果晚一拍，
+  // 抢跑会读到空字符串（CI 的 Linux/Windows 上稳定复现）。快照才是公式源的真相。
+  await waitForFormula(page, 'C2', '=A2*2');
   // `=` 开头的输入**没有**被当成文本写进值里：快照里是数字格，不是 `'=A2*2'` 这段文本
   await waitFor(
     page,
@@ -175,13 +201,12 @@ test('敲公式后 Ctrl+Z：值回原样，保存后仍是上一次的源（没�
   await page.waitForFunction(() => window.sheetdownProbe.cell('C2') === 300, null, {
     timeout: 40_000,
   });
-  assert.equal(await page.evaluate(() => window.sheetdownProbe.formula('C2')), '=A2*3');
   await waitForFormula(page, 'C2', '=A2*3');
 
   // 撤销是**引擎**的事：键要落在网格画布上（先点一下，把焦点还给它）。
   await page.getByTestId('grid').click({ position: { x: 40, y: 40 } });
   await page.evaluate(() => window.sheetdownProbe.select('C2'));
-  await page.keyboard.press('Control+z');
+  await pressShortcut(page, 'z');
   await page.waitForFunction(() => window.sheetdownProbe.cell('C2') === 200, null, {
     timeout: 40_000,
   });
@@ -226,6 +251,13 @@ test('把公式格改成普通值：条目消失、值是 5，同表另一条公
   await typeInto(page, 'C2', '5');
   await page.waitForFunction(() => window.sheetdownProbe.cell('C2') === 5, null, {
     timeout: 40_000,
+  });
+  // 值先真的进快照，再存。只看 Univer 的格子值是“渲染层已改，主进程还没收到”，
+  // 此时保存写下去的是打开时的缓存值 200（macOS 上就是这么红的）。
+  await waitFor(page, async () => {
+    const snapshot = await window.sheetdown.getSnapshot();
+    const cell = snapshot.sheets?.[0]?.data?.[1]?.[2];
+    return cell?.kind === 'number' && cell.literal === '5';
   });
   assert.equal(await page.evaluate(() => window.sheetdownProbe.formula('C2')), '', '不再是公式');
 
@@ -308,8 +340,8 @@ test('先敲公式、再改被引用的 A2：C3 自动重算，保存后两个�
   await page.waitForFunction(() => window.sheetdownProbe.cell('C3') === 100, null, {
     timeout: 40_000,
   });
-  // 重算之后公式没有被"抹掉"（注册还在，改一次 A2 就能再算一次）
-  assert.equal(await page.evaluate(() => window.sheetdownProbe.formula('C3')), '=A2*2');
+  // 重算之后公式没有被“抹掉”（注册还在，改一次 A2 就能再算一次）
+  await waitForFormula(page, 'C3', '=A2*2');
 
   await save(page);
   assert.match(await fixture.dataText(), /^50\tkeep$/mu);

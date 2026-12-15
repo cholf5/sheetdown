@@ -15,6 +15,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { createStyleEditFixtureWorkbook } from './fixture.mjs';
+import { pressShortcut } from './shortcuts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, '..');
@@ -56,7 +57,7 @@ async function openFixture(app, page, dir) {
 }
 
 async function save(page) {
-  await page.keyboard.press('Control+s');
+  await pressShortcut(page, 's');
   await page.waitForFunction(
     () => document.querySelector('[data-testid="status"]')?.textContent?.includes('已保存'),
     null,
@@ -156,7 +157,7 @@ test('不重建：三次加粗 id 不变、选区不变、值 undo 栈还在', a
   }
 
   // 一次 Undo 只撤销值编辑（三次加粗没有把样式塞进 Univer 的 undo 栈）。
-  await page.keyboard.press('Control+z');
+  await pressShortcut(page, 'z');
   await page.waitForFunction(() => window.sheetdownProbe.cell('A2') === '1', null, {
     timeout: 15_000,
   });

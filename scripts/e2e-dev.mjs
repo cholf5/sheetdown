@@ -1,0 +1,39 @@
+#!/usr/bin/env node
+/**
+ * 开发态 e2e：用仓库里的 Electron 跑**除 packaged.test 之外**的全部用例。
+ *
+ * 为什么要单独一个收集器，而不是 `node --test "apps/desktop/e2e/*.test.mjs"`：
+ * `packaged.test.mjs` 只该对着 `npm run e2e:packaged` 刚打出来的产物跑。混进来会怎样：
+ * 开发机没有产物 → 静静地 SKIP；CI 里没有产物 → 按新策略变红，但那时红的是"收集方式"，
+ * 不是"产物没验"。两边都不是我们想要的信息，所以这里明确把它排除。
+ *
+ * `--test-concurrency=1`：每个用例都会起一个 Electron；并行跑时"重算窗口关没关"这类
+ * 时间断言会在 2 核 runner 上偶发地读到中间态（本机复现过）。e2e 要的是可重复，不是快。
+ */
+import { spawnSync } from 'node:child_process';
+import { readdirSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const E2E = path.join(ROOT, 'apps', 'desktop', 'e2e');
+const EXCLUDED = new Set(['packaged.test.mjs']);
+
+const files = readdirSync(E2E)
+  .filter((name) => name.endsWith('.test.mjs') && !EXCLUDED.has(name))
+  .sort()
+  .map((name) => path.join(E2E, name));
+
+if (files.length === 0) {
+  console.error('apps/desktop/e2e 里没有可跑的用例');
+  process.exit(1);
+}
+
+const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...files], {
+  cwd: ROOT,
+  stdio: 'inherit',
+  env: process.env,
+});
+
+if (result.error) throw result.error;
+process.exit(result.status ?? 1);

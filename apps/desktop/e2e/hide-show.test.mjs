@@ -17,6 +17,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { createVisibilityFixtureWorkbook } from './fixture.mjs';
+import { pressShortcut } from './shortcuts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, '..');
@@ -58,12 +59,27 @@ async function openFixture(app, page, dir) {
 }
 
 async function save(page) {
-  await page.keyboard.press('Control+s');
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="status"]')?.textContent?.includes('已保存'),
-    null,
-    { timeout: 15_000 },
-  );
+  // macOS 上 Cmd+S 偶发被原生菜单抢一拍（Ctrl 没有这个问题），重按一次不影响语义：
+  // 两次都没写盘时下面的断言仍然会把真实状态报出来。
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await pressShortcut(page, 's');
+    try {
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="status"]')?.textContent?.includes('已保存'),
+        null,
+        { timeout: attempt === 0 ? 8_000 : 20_000 },
+      );
+      return;
+    } catch (error) {
+      if (attempt === 1) {
+        const state = await page.evaluate(() => ({
+          status: document.querySelector('[data-testid="status"]')?.textContent ?? null,
+          badge: document.querySelector('[data-testid="dirty-badge"]')?.textContent ?? null,
+        }));
+        throw new Error(`保存没有完成：${JSON.stringify(state)}`, { cause: error });
+      }
+    }
+  }
 }
 
 function checkErrors(dir) {
@@ -118,7 +134,7 @@ test('隐藏列：坐标不漂、连按两次幂等、磁盘只多一条 B:B 规
     '选区是整列类型',
   );
 
-  await page.keyboard.press('Control+0');
+  await pressShortcut(page, '0');
   await page.waitForFunction(() => window.sheetdownProbe.columnHidden(1) === true, null, {
     timeout: 15_000,
   });
@@ -140,7 +156,7 @@ test('隐藏列：坐标不漂、连按两次幂等、磁盘只多一条 B:B 规
   );
 
   // 坑 2：再按一次是幂等的——不产生第二笔事务，状态栏说明白“已经是隐藏的”。
-  await page.keyboard.press('Control+0');
+  await pressShortcut(page, '0');
   await page.waitForFunction(
     () => document.querySelector('[data-testid="status"]')?.textContent?.includes('已经是隐藏'),
     null,
@@ -263,7 +279,7 @@ test('隐藏行：3:3 写盘；隐藏之后仍然能重新选中它并取消隐�
     '选区是整行类型',
   );
 
-  await page.keyboard.press('Control+9');
+  await pressShortcut(page, '9');
   await page.waitForFunction(() => window.sheetdownProbe.rowHidden(2) === true, null, {
     timeout: 15_000,
   });
@@ -276,7 +292,7 @@ test('隐藏行：3:3 写盘；隐藏之后仍然能重新选中它并取消隐�
 
   // 隐藏的行同样能选中（选择模型不看可见性），于是快捷键就能把它放回来。
   assert.equal(await probe(page, 'selectRows', 2, 1), true);
-  await page.keyboard.press('Control+Shift+9');
+  await pressShortcut(page, 'Shift+9');
   await page.waitForFunction(() => window.sheetdownProbe.rowHidden(2) === false, null, {
     timeout: 15_000,
   });

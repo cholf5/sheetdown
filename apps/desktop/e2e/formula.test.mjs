@@ -16,6 +16,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { createBrokenFormulaFixtureWorkbook, createFormulaFixtureWorkbook } from './fixture.mjs';
+import { pressShortcut } from './shortcuts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, '..');
@@ -131,7 +132,7 @@ test('打开就重算：C2 5 → 200、一笔事务、磁盘不动；保存后 d
   assert.equal(await page.getByTestId('formula-bar-ref').innerText(), 'B2');
 
   // 保存：值落盘，源一字不动
-  await page.keyboard.press('Control+s');
+  await pressShortcut(page, 's');
   await page.waitForFunction(
     () => document.querySelector('[data-testid="status"]')?.textContent?.includes('已保存'),
     null,
@@ -180,10 +181,7 @@ test('非公式格不被引擎改动：先改 B2，再打开另一个含脏公�
   await app.evaluate(({ dialog }, target) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target] });
   }, second.dir);
-  const [nextPage] = await Promise.all([
-    app.waitForEvent('window'),
-    page.keyboard.press('Control+o'),
-  ]);
+  const [nextPage] = await Promise.all([app.waitForEvent('window'), pressShortcut(page, 'o')]);
   const nextErrors = [];
   nextPage.on('pageerror', (error) => nextErrors.push(error.message));
   await nextPage.getByTestId('sheet-list').waitFor({ timeout: 30_000 });

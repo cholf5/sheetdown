@@ -21,7 +21,7 @@
     "format": "biome format --write .",
     "test": "vitest run --passWithNoTests",
     "dev": "npm run build && npm run dev --workspace @sheetdown/desktop",
-    "e2e": "npm run build && node --test \"apps/desktop/e2e/*.test.mjs\"",
+    "e2e": "npm run build && node scripts/e2e-dev.mjs",
     "icon": "node scripts/make-icon.mjs",
     "pack": "npm run icon && npm run build && npm run pack --workspace @sheetdown/desktop",
     "dist": "npm run icon && npm run build && npm run dist --workspace @sheetdown/desktop",

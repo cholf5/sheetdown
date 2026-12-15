@@ -19,6 +19,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { createResizeFixtureWorkbook } from './fixture.mjs';
+import { pressShortcut } from './shortcuts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, '..');
@@ -70,7 +71,7 @@ const probe = (page, method, ...args) =>
 const statusText = (page) => page.getByTestId('status').innerText();
 
 async function save(page) {
-  await page.keyboard.press('Control+s');
+  await pressShortcut(page, 's');
   await page.waitForFunction(
     () => document.querySelector('[data-testid="status"]')?.textContent?.includes('已保存'),
     null,

@@ -19,6 +19,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { createConflictFixtureWorkbook } from './fixture.mjs';
+import { pressShortcut } from './shortcuts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, '..');
@@ -71,7 +72,7 @@ async function typeInto(page, a1, text) {
 
 /** 按保存，然后等冲突面板出现在屏幕上。 */
 async function saveToConflict(page) {
-  await page.keyboard.press('Control+s');
+  await pressShortcut(page, 's');
   await page.getByTestId('conflict-panel').waitFor({ timeout: 15_000 });
 }
 
@@ -321,7 +322,7 @@ test('回归：没有外部改动时保存路径完全不变（不弹面板，�
   await typeInto(page, 'B3', 'goblin-ONLY');
   await waitDirty(page, 1);
 
-  await page.keyboard.press('Control+s');
+  await pressShortcut(page, 's');
   await page.waitForFunction(
     () => document.querySelector('[data-testid="status"]')?.textContent?.includes('已保存'),
     null,

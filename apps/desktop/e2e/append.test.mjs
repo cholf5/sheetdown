@@ -23,6 +23,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { createExtentFixtureWorkbook } from './fixture.mjs';
+import { pressShortcut } from './shortcuts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, '..');
@@ -69,12 +70,29 @@ const probe = (page, method, ...args) =>
   });
 
 async function save(page) {
-  await page.keyboard.press('Control+s');
+  await pressShortcut(page, 's');
   await page.waitForFunction(
     () => document.querySelector('[data-testid="status"]')?.textContent?.includes('已保存'),
     null,
     { timeout: 15_000 },
   );
+}
+
+/**
+ * 轮询主进程快照。
+ *
+ * 不能用 `page.waitForFunction(async () => { const s = await getSnapshot(); ... })`：
+ * Playwright 不会等 predicate 返回的 Promise，那个函数一返回 Promise 就被当成 truthy。
+ * “加行之后 extent 变成 6 / dirty 变成 3”这类断言如果这么写，等于什么都没等。
+ */
+async function waitForSnapshot(page, check, timeout = 20_000) {
+  const started = Date.now();
+  while (Date.now() - started < timeout) {
+    const snapshot = await page.evaluate(() => window.sheetdown.getSnapshot());
+    if (check(snapshot)) return snapshot;
+    await page.waitForTimeout(100);
+  }
+  throw new Error('等快照超时');
 }
 
 /**
@@ -135,16 +153,17 @@ test('末尾加 3 行 → 在新增行里写值 → 保存：原有行逐字节�
   assert.deepEqual(await extentOf(page), { rows: 3, cols: 2 });
 
   await appendVia(page, 'sheet.append-rows', 3);
+  await waitForSnapshot(
+    page,
+    (snapshot) => snapshot.sheets.find((sheet) => sheet.dir === 'grid')?.extent?.rows === 6,
+  );
+  // 三笔 rows.append → 三个 row 单元脏（空行没有 cell 单元可报）。
+  // 等的是**渲染层**的数字：主进程快照先到、React 再渲染，中间会短暂读到旧的 2。
   await page.waitForFunction(
-    async () => {
-      const snapshot = await window.sheetdown.getSnapshot();
-      return snapshot.sheets.find((sheet) => sheet.dir === 'grid')?.extent?.rows === 6;
-    },
+    () => document.querySelector('[data-testid="dirty-badge"]')?.textContent === '未保存 3 处',
     null,
     { timeout: 15_000 },
   );
-  // 三笔 rows.append → 三个 row 单元脏（空行没有 cell 单元可报）。
-  assert.equal(await page.getByTestId('dirty-badge').innerText(), '未保存 3 处');
 
   await typeInto(page, 'A4', 'x');
   await waitForTransactions(page, 1);
@@ -205,7 +224,7 @@ test('加 3 行不输入就保存 → 重新打开：行数是 6（3 原有 + 3 
   const revision = await page.evaluate(
     async () => (await window.sheetdown.getSnapshot())?.revision ?? -1,
   );
-  await page.keyboard.press('Control+r');
+  await pressShortcut(page, 'r');
   await page.waitForFunction(
     async (previous) => {
       const snapshot = await window.sheetdown.getSnapshot();
@@ -230,13 +249,9 @@ test('点一次"加行"，光标就落在新增那一行：接着直接敲字，
 
   assert.deepEqual(await extentOf(page), { rows: 3, cols: 2 });
   await appendVia(page, 'sheet.append-rows', 1);
-  await page.waitForFunction(
-    async () => {
-      const snapshot = await window.sheetdown.getSnapshot();
-      return snapshot.sheets.find((sheet) => sheet.dir === 'grid')?.extent?.rows === 4;
-    },
-    null,
-    { timeout: 15_000 },
+  await waitForSnapshot(
+    page,
+    (snapshot) => snapshot.sheets.find((sheet) => sheet.dir === 'grid')?.extent?.rows === 4,
   );
   // 形状变了会整份重建（选区本来会回 A1）：加行之后光标必须已经在新增那一行上。
   // 重建是异步的（下一份投影到达时才落），所以等它，而不是抢在重建之前读。
