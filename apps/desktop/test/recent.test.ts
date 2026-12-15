@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   createRecentStore,
+  pathCaseModeFor,
   probeRecent,
   RECENT_FILE_NAME,
   type RecentEntry,
@@ -28,7 +29,7 @@ afterEach(async () => {
 
 describe('createRecentStore：记录与去重', () => {
   it('记绝对路径、目录名与时间；重复打开只更新时间并提到顶部', async () => {
-    const store = createRecentStore(file);
+    const store = createRecentStore(file, { caseMode: 'insensitive' });
     await store.load();
 
     const first = new Date('2026-01-01T00:00:00.000Z');
@@ -44,8 +45,40 @@ describe('createRecentStore：记录与去重', () => {
     expect(store.list()).toHaveLength(1);
   });
 
-  it('大小写不同的路径用同一个键判重（但回存用户的写法）', () => {
-    expect(recentKey(path.join(root, 'A', 'Book'))).toBe(recentKey(path.join(root, 'a', 'book')));
+  it('Linux 语义：ETL 与 etl 是两条记录', async () => {
+    const store = createRecentStore(file, { caseMode: 'sensitive' });
+    await store.load();
+
+    await store.record(path.join(root, 'ETL'));
+    const entries = await store.record(path.join(root, 'etl'));
+
+    expect(entries.map((item) => item.name)).toEqual(['etl', 'ETL']);
+    expect(entries[1]?.path).toBe(path.join(root, 'ETL'));
+  });
+
+  it('Windows 语义：ETL 与 etl 合并成一条并更新时间', async () => {
+    const store = createRecentStore(file, { caseMode: 'insensitive' });
+    await store.load();
+
+    const first = new Date('2026-01-01T00:00:00.000Z');
+    const second = new Date('2026-01-02T00:00:00.000Z');
+    await store.record(path.join(root, 'ETL'), first);
+    const entries = await store.record(path.join(root, 'etl'), second);
+
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.path).toBe(path.join(root, 'etl'));
+    expect(entries[0]?.openedAt).toBe(second.toISOString());
+  });
+
+  it('平台映射：Windows / macOS 折叠大小写，Linux 保留', () => {
+    expect(pathCaseModeFor('win32')).toBe('insensitive');
+    expect(pathCaseModeFor('darwin')).toBe('insensitive');
+    expect(pathCaseModeFor('linux')).toBe('sensitive');
+
+    const upper = path.join(root, 'ETL');
+    const lower = path.join(root, 'etl');
+    expect(recentKey(upper, 'insensitive')).toBe(recentKey(lower, 'insensitive'));
+    expect(recentKey(upper, 'sensitive')).not.toBe(recentKey(lower, 'sensitive'));
   });
 
   it('最新在前，最多 10 条', async () => {
@@ -126,7 +159,7 @@ describe('createRecentStore：读盘与写盘', () => {
 
 describe('createRecentStore：移除与清空', () => {
   it('移除按规范化键匹配（大小写 / 末尾斜杠），并写回磁盘', async () => {
-    const store = createRecentStore(file);
+    const store = createRecentStore(file, { caseMode: 'insensitive' });
     await store.load();
 
     await store.record(path.join(root, 'Case', 'Book'));

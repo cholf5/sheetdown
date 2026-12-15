@@ -4,7 +4,8 @@
  * 落一份 JSON 在 `app.getPath('userData')` 下（路径由调用方传入：这个模块不 import electron，
  * 单测直接拿临时目录真跑）。三条口径：
  *
- * 1. **去重按规范化路径的小写键**（Windows / macOS 大小写不敏感，Linux 也统一按小写判重），
+ * 1. **去重按规范化路径的键**：Windows / macOS 大小写不敏感，所以键要折叠大小写；
+ *    Linux 是大小写敏感的文件系统，`ETL` 与 `etl` 可以是两个真实目录，不能合并。
  *    但**回存的是用户原来的写法**——大小写是路径的一部分，不能因为我们判重就把它改掉。
  * 2. 上限 10 条，最新的在前；重复打开同一个只更新时间并提到顶部，不新增。
  * 3. 写盘是临时文件 + rename：中途失败最多留下一个临时文件，不会留下半份 JSON。
@@ -40,9 +41,26 @@ export interface RecentStore {
   clear(): Promise<readonly RecentEntry[]>;
 }
 
-/** 判重用的键：规范化后的路径再小写（显示与回存仍用原路径）。 */
-export function recentKey(dir: string): string {
-  return path.resolve(dir).toLowerCase();
+/** 路径判重的大小写策略：文件系统是否把 `ETL` 与 `etl` 当成同一个目录。 */
+export type PathCaseMode = 'sensitive' | 'insensitive';
+
+/** 平台 → 大小写策略。Windows / macOS 不敏感，其余（Linux）敏感。 */
+export function pathCaseModeFor(platform: NodeJS.Platform = process.platform): PathCaseMode {
+  return platform === 'win32' || platform === 'darwin' ? 'insensitive' : 'sensitive';
+}
+
+/**
+ * 判重用的键：先规范化（绝对路径、去掉尾随斜杠），再按平台决定是否折叠大小写。
+ * 显示与回存仍用原路径。`mode` 可注入，单测不必改运行机器的 `process.platform`。
+ */
+export function recentKey(dir: string, mode: PathCaseMode = pathCaseModeFor()): string {
+  const resolved = path.resolve(dir);
+  return mode === 'insensitive' ? resolved.toLowerCase() : resolved;
+}
+
+/** `createRecentStore` 的可注入选项。生产不传，按当前平台。 */
+export interface RecentStoreOptions {
+  readonly caseMode?: PathCaseMode;
 }
 
 /** 目标现在是不是一个目录（不存在 / 是文件 / 读不到都算 `false`）。 */
@@ -55,7 +73,7 @@ export async function directoryExists(target: string): Promise<boolean> {
 }
 
 /** 把磁盘上的形状洗一遍：非法条目丢掉，重复键只留第一条，最多 10 条。 */
-function sanitize(raw: unknown): RecentEntry[] {
+function sanitize(raw: unknown, mode: PathCaseMode): RecentEntry[] {
   if (typeof raw !== 'object' || raw === null) return [];
   const entries = (raw as { entries?: unknown }).entries;
   if (!Array.isArray(entries)) return [];
@@ -71,7 +89,7 @@ function sanitize(raw: unknown): RecentEntry[] {
     if (typeof record.openedAt !== 'string' || Number.isNaN(Date.parse(record.openedAt))) continue;
 
     const resolved = path.resolve(record.path);
-    const key = recentKey(resolved);
+    const key = recentKey(resolved, mode);
     if (seen.has(key)) continue;
     seen.add(key);
 
@@ -97,7 +115,8 @@ async function atomicWriteJson(file: string, payload: string): Promise<void> {
   }
 }
 
-export function createRecentStore(file: string): RecentStore {
+export function createRecentStore(file: string, options: RecentStoreOptions = {}): RecentStore {
+  const mode = options.caseMode ?? pathCaseModeFor();
   let entries: RecentEntry[] = [];
   /** 串行化写盘：两次 record 并发时，落盘顺序与内存顺序一致。 */
   let queue: Promise<void> = Promise.resolve();
@@ -127,7 +146,7 @@ export function createRecentStore(file: string): RecentStore {
         return;
       }
       try {
-        entries = sanitize(JSON.parse(text));
+        entries = sanitize(JSON.parse(text), mode);
       } catch {
         entries = [];
       }
@@ -135,23 +154,23 @@ export function createRecentStore(file: string): RecentStore {
 
     async record(dir: string, at: Date = new Date()): Promise<readonly RecentEntry[]> {
       const resolved = path.resolve(dir);
-      const key = recentKey(resolved);
+      const key = recentKey(resolved, mode);
       const entry: RecentEntry = {
         path: resolved,
         name: path.basename(resolved),
         openedAt: at.toISOString(),
       };
-      entries = [entry, ...entries.filter((candidate) => recentKey(candidate.path) !== key)].slice(
-        0,
-        RECENT_LIMIT,
-      );
+      entries = [
+        entry,
+        ...entries.filter((candidate) => recentKey(candidate.path, mode) !== key),
+      ].slice(0, RECENT_LIMIT);
       await persist();
       return list();
     },
 
     async remove(dir: string): Promise<readonly RecentEntry[]> {
-      const key = recentKey(dir);
-      const next = entries.filter((candidate) => recentKey(candidate.path) !== key);
+      const key = recentKey(dir, mode);
+      const next = entries.filter((candidate) => recentKey(candidate.path, mode) !== key);
       if (next.length === entries.length) return list();
       entries = next;
       await persist();
