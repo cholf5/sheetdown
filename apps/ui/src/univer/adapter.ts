@@ -21,6 +21,7 @@ import {
   CommandType,
   CustomCommandExecutionError,
   Direction,
+  DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
   HorizontalAlign,
   ICommandService,
   type IStyleData,
@@ -252,6 +253,8 @@ export interface SheetdownProbe {
   workbookId(): string | null;
   /** 该格的公式源原文（引擎模型里的 `f`）；不是公式格返回 `''`。e2e 靠它钉住“源被注进去了” */
   formula(a1: string): string | null;
+  /** 引擎的格内编辑器是不是开着（公式栏提交之后不该留下一个开着的编辑器） */
+  cellEditing(): boolean;
   /** 最近一次重算收尾的结果，以及现在是不是还在等引擎静默 */
   recalc(): RecalcReport & { readonly pending: boolean };
   /** 当前选区（读 Univer 的选择模型，含整行/整列/整表类型） */
@@ -352,6 +355,17 @@ export interface GridAdapter {
    * 找不到就找容器里的 `render-canvas`；两者都没有就什么都不做。
    */
   focusGrid(): void;
+  /**
+   * 公式栏提交：把栏里的**原文**交给引擎自己的格内提交。
+   *
+   * 不另开写路径——`startEditing()` → `replaceText(原文)` → `endEditingAsync(true)`，
+   * 与在格子里按 Enter 走完全相同的 `sheet.command.set-range-values` → 公式闸门 → `flush`。
+   * 前导 `'` 的 `FORCE_STRING` 标记、`=` 的语法闸门都由这条路径给出。
+   *
+   * 返回 `false` = 没能交给引擎（格内编辑器开着 / 表不对 / 引擎拒绝开编辑器），
+   * 调用方负责把草稿还给用户并说一句。
+   */
+  commitFormulaBar(row: number, col: number, text: string): Promise<boolean>;
   /**
    * 下一笔宽度 / 高度变化**丢掉**（Esc）。只标一个旗，由下一次 pointerdown 清掉，
    * 所以“按了 Esc 但没在拖”不会误伤下一笔。
@@ -744,7 +758,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         footer: false,
         contextMenu: false,
         formulaBar: false,
-        // 公式栏是我们自己的（只读，`App.tsx` 里那条），引擎那条不渲染。
+        // 公式栏是我们自己的（`App.tsx` 里那条；提交也走引擎的格内提交），引擎那条不渲染。
         // **强制重算**：默认 `WHEN_EMPTY` 只算子“有公式但没缓存值”的格，正是“缓存值陈旧”那种
         // 项目最需要重算的情形（`data.tsv` 里有旧值，`formula.tsv` 才是真来源）。
         formula: { initialFormulaComputing: CalculationMode.FORCED },
@@ -919,6 +933,12 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     formula(a1) {
       const range = univerAPI.getActiveWorkbook()?.getActiveSheet()?.getRange(a1);
       return range === undefined ? null : range.getFormula();
+    },
+    cellEditing: () => {
+      const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+      return sheet === undefined
+        ? false
+        : sheet.getInject().get(IEditorBridgeService).isVisible().visible;
     },
     recalc: () => ({ ...lastRecalc, pending: recalcPending }),
     selection: () => activeSelectionInfo(),
@@ -2410,6 +2430,48 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   }
 
   /**
+   * 公式栏提交：把栏里的**原文**交给引擎自己的格内提交。
+   *
+   * 这三步就是"在格子里敲完按 Enter"本身：`startEditing()` 打开引擎的格内编辑器，
+   * `replaceText(原文)` 把栏里的字放进去，`endEditingAsync(true)` 发 ENTER 收尾。
+   * 收尾会走 `_handleEditorInvisible` → `getCellDataByInput`（前导 `'` 在这里得到
+   * `t = FORCE_STRING`）→ `sheet.command.set-range-values`（我们的公式闸门挂在它前面）
+   * → 值变事件 → `flush` 折成**一笔**事务。这里没有第二条写入路径。
+   *
+   * 编辑器只在同一个任务里开合一次：开始 → 写入 → 结束，画布没有机会把它画出来。
+   * 返回 `false` 表示**没能**交给引擎（格内编辑器正开着 / 当前表不对 / 引擎拒绝开编辑器），
+   * 调用方负责把草稿还给用户。
+   */
+  async function commitFormulaBar(row: number, col: number, text: string): Promise<boolean> {
+    const workbook = univerAPI.getActiveWorkbook();
+    if (workbook === null || shown === null || !activeSheetIsShown()) return false;
+    const sheet = workbook.getActiveSheet();
+    if (sheet === undefined) return false;
+    const injector = sheet.getInject();
+    const bridge = injector.get(IEditorBridgeService);
+    // 格内编辑器开着时不能抢：那样会把用户正在写的格内草稿当成公式栏这次提交交出去。
+    if (bridge.isVisible().visible) return false;
+    // 提交目标必须是引擎的活动格；不一致就先选中它（只动选区，不写任何值）。
+    const active = sheet.getSelection()?.getActiveRange()?.getRange();
+    if (active === undefined || active.startRow !== row || active.startColumn !== col) {
+      if (!sheet.getRange(row, col, 1, 1).activate()) return false;
+    }
+    if (!workbook.startEditing()) return false;
+    const location = bridge.getEditLocation();
+    const editor = injector
+      .get(IEditorService)
+      .getEditor(location?.editorUnitId ?? DOCS_NORMAL_EDITOR_UNIT_ID_KEY);
+    if (editor === null || editor === undefined) {
+      await workbook.abortEditingAsync();
+      return false;
+    }
+    editor.replaceText(text);
+    // true = 提交（与格内按 Enter 同一个 keycode），然后引擎自己把选区下移一格。
+    await workbook.endEditingAsync(true);
+    return true;
+  }
+
+  /**
    * 公式编辑中点侧栏换表：把目标表按需挂进当前工作簿并原生切过去，**不 dispose 工作簿**。
    *
    * 引擎的格内公式编辑器（`isSupportAcrossSheet: true`）会在当前工作簿的活动表上监听选区变化，
@@ -2523,6 +2585,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         : container.querySelector<HTMLElement>('[data-u-comp="render-canvas"]');
       target?.focus();
     },
+    commitFormulaBar,
     onLineCommand(next: LineCommandHandler): void {
       rowHandler = next;
     },

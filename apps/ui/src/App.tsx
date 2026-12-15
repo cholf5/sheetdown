@@ -54,6 +54,19 @@ import {
   stepMatchIndex,
 } from './find-replace';
 import {
+  beginEdit,
+  cancelEdit,
+  changeDraft,
+  commitEdit,
+  FORMULA_BAR_DISPLAY,
+  type FormulaBarState,
+  formulaBarCell,
+  formulaBarInputText,
+  formulaBarText,
+  isUnchangedCommit,
+  selectionChanged,
+} from './formula-bar';
+import {
   columnCountArgument,
   columnTargetFromSelection,
   columnTransaction,
@@ -313,6 +326,16 @@ export function App(): JSX.Element {
   const [sheetBusy, setSheetBusy] = useState(false);
   /** 当前选区（公式栏要跟着它走）：只用来显示，不参与任何判定 */
   const [selection, setSelection] = useState<SheetdownSelection | null>(null);
+  /**
+   * 公式栏的编辑状态（显示 / 编辑）。**视图状态**：不进快照、不进 dirty、不进撤销栈。
+   * 提交走引擎的格内提交路径，只有那一笔事务算改动（见 `formula-bar.ts`）。
+   */
+  const [bar, setBar] = useState<FormulaBarState>(FORMULA_BAR_DISPLAY);
+  const barRef = useRef(bar);
+  barRef.current = bar;
+  /** 提交过程中的一次「焦点被引擎拿走」不算离开公式栏（别把正在提交的草稿判成放弃）。 */
+  const barCommittingRef = useRef(false);
+  const barInputRef = useRef<HTMLInputElement | null>(null);
   /**
    * 每张表"加列"拓出来的列数（key = sheet 目录名）。
    *
@@ -784,6 +807,81 @@ export function App(): JSX.Element {
   const applyTransaction = useCallback(async (transaction: Transaction): Promise<ApplyOutcome> => {
     adapterRef.current?.noteApply();
     return window.sheetdown.apply(transaction);
+  }, []);
+
+  /**
+   * 放弃公式栏里未提交的草稿。
+   *
+   * 只有 `Enter` 会提交；`Esc`、选区变化、离开输入框一律只是放弃——不自动提交、不偷偷写入。
+   * 放弃是纯视图动作：不改 dirty、不产生事务、不进撤销栈。
+   */
+  const discardFormulaBarDraft = useCallback((): void => {
+    if (barRef.current.target === null) return;
+    barRef.current = FORMULA_BAR_DISPLAY;
+    setBar(FORMULA_BAR_DISPLAY);
+    setStatus(keyText('formula.draftDiscarded'));
+  }, []);
+
+  /**
+   * 公式栏提交：把**原文**交给引擎自己的格内提交（`startEditing` → 写入 → `endEditingAsync`），
+   * 于是分析与落盘都走 `set-range-values` → 公式闸门 → `flush` 这一条，与格内输入完全相同。
+   */
+  const submitFormulaBar = useCallback((): void => {
+    const state = barRef.current;
+    const request = commitEdit(state);
+    if (request === null) return;
+    // 空回车（草稿 == 显示文本）不交给引擎：栏里显示的是值，而引擎的输入解析会剥前导 `'`、
+    // 把 `=` 开头当公式——一次空回车就会把文本 `'abc` / `=A2*2` 静默改成别的数据。
+    const grid = gridRef.current;
+    const source = grid?.formulas[`${request.row}:${request.col}`] ?? null;
+    const value = grid?.rows[request.row]?.[request.col]?.[1] ?? '';
+    if (isUnchangedCommit(state, formulaBarText(source, value))) {
+      barRef.current = FORMULA_BAR_DISPLAY;
+      setBar(FORMULA_BAR_DISPLAY);
+      barInputRef.current?.blur();
+      adapterRef.current?.focusGrid();
+      return;
+    }
+    barCommittingRef.current = true;
+    barRef.current = FORMULA_BAR_DISPLAY;
+    setBar(FORMULA_BAR_DISPLAY);
+    const adapter = adapterRef.current;
+    if (adapter === null) {
+      barCommittingRef.current = false;
+      return;
+    }
+    /** 提交结束（`accepted` 或抛错）都走这里：焦点交还网格，没成功就把草稿还给用户。 */
+    const finish = (accepted: boolean): void => {
+      barCommittingRef.current = false;
+      const current = adapterRef.current;
+      if (current !== null) {
+        // 提交完把焦点还给网格：留在输入框里的话，Ctrl+S / Ctrl+Z 这类快捷键会被
+        // "栏里聚焦时不进网格命令"那条规则挡掉（用户会以为保存坏了）。
+        // 只在焦点仍停在公式栏 / 已经落回 body / 网格时才动，别打断用户已经点到的别处。
+        const focus = document.activeElement;
+        if (
+          focus === null ||
+          focus === barInputRef.current ||
+          focus === document.body ||
+          containerRef.current?.contains(focus) === true
+        ) {
+          barInputRef.current?.blur();
+          current.focusGrid();
+        }
+      }
+      if (accepted) return;
+      // 没交给引擎（例如格内编辑器还开着）：把草稿还给用户，别悄悄吞掉。
+      const restored: FormulaBarState = {
+        target: { sheet: request.sheet, row: request.row, col: request.col },
+        draft: request.text,
+      };
+      barRef.current = restored;
+      setBar(restored);
+      setStatus(keyText('formula.commitUnavailable'));
+    };
+    void adapter
+      .commitFormulaBar(request.row, request.col, request.text)
+      .then(finish, () => finish(false));
   }, []);
 
   const replaceOne = useCallback(async (): Promise<void> => {
@@ -1553,6 +1651,9 @@ export function App(): JSX.Element {
     // 原生「视图」菜单里的命令：走渲染层同一份注册表（同一套 enabled / 事务路径）。
     const unsubscribeCommand = window.sheetdown.onCommand((id) => {
       if (!alive || conflictRef.current !== null || reviewRef.current !== null) return;
+      // 公式栏聚焦时，原生菜单的快捷键（Ctrl+F / Ctrl+H 等）也不进网格命令：
+      // 键盘归输入框自己，正在敲的草稿不能被一条查找 / 冻结命令打断。
+      if (barInputRef.current !== null && document.activeElement === barInputRef.current) return;
       void registry.run(id);
     });
     // 这个窗口是导入出来的：取一次丢弃报告（取完主进程就删，不会跟着目录长期留着）。
@@ -1581,6 +1682,9 @@ export function App(): JSX.Element {
     // Ctrl+S 在某些编辑器里是保存），落在冒泡阶段就已经被它先吃掉了。应用级命令优先，
     // 命中就 stopPropagation，让网格看不到这个按键。
     const onKeyDown = (event: KeyboardEvent): void => {
+      // 公式栏聚焦时，键盘归输入框自己：Enter / Esc 由它处理，Ctrl+Z / Ctrl+F 等不进网格命令
+      // （否则在栏里按 Ctrl+Z 撤销的是网格上的上一笔，而不是输入框里的字）。
+      if (barInputRef.current !== null && event.target === barInputRef.current) return;
       // Esc 在拖拽中 = “这次不算”：宽度 / 高度回到起始值，不发事务。
       // 不进命令表：它还有“取消编辑”等引擎语义，这里只标一旗，不吞键。
       if (event.key === 'Escape') adapterRef.current?.cancelPendingResize();
@@ -1725,7 +1829,7 @@ export function App(): JSX.Element {
       parts.push(...report.warnings.map(rawText));
       if (parts.length > 0) setStatus({ kind: 'list', parts });
     });
-    // 公式栏：选区一变就重读（只读的显示，不接编辑）。
+    // 公式栏：选区一变就重读（编辑中的草稿不受影响，见 `formula-bar.ts`）。
     adapter.onSelectionChange(setSelection);
     adapterRef.current = adapter;
     return () => {
@@ -1868,10 +1972,7 @@ export function App(): JSX.Element {
         ]);
 
   // 公式栏：选中的那一格（只取矩形选区的左上格，整行 / 整列 / 整表不显示）。
-  const activeCell =
-    selection !== null && selection.kind === 'cells'
-      ? { row: selection.row, col: selection.col }
-      : null;
+  const activeCell = formulaBarCell(activeSheet, selection);
   const formulaSource =
     grid === null || activeCell === null
       ? null
@@ -1880,7 +1981,15 @@ export function App(): JSX.Element {
     grid === null || activeCell === null
       ? ''
       : (grid.rows[activeCell.row]?.[activeCell.col]?.[1] ?? '');
-  const barText = formulaSource ?? cellText;
+  const barDisplayText = formulaBarText(formulaSource, cellText);
+  // 编辑中永远显示草稿：跟随选区的 150ms 轮询与快照推送不能盖掉用户正在敲的字。
+  const barText = formulaBarInputText(bar, barDisplayText);
+  const barEditing = bar.target !== null;
+  // 编辑中切到别的格 / 选区变成多选 / 换表：放弃草稿（不自动提交、不偷偷写入）。
+  // 150ms 轮询重复报同一格不算变化（`selectionChanged` 里按 sheet + 坐标比）。
+  useEffect(() => {
+    if (selectionChanged(barRef.current, activeCell).discarded) discardFormulaBarDraft();
+  }, [activeCell, discardFormulaBarDraft]);
   const deletingSheet =
     deleting === null ? undefined : sheets.find((sheet) => sheet.dir === deleting);
   const deletingTitle = deletingSheet === undefined ? (deleting ?? '') : sheetTitle(deletingSheet);
@@ -2215,12 +2324,54 @@ export function App(): JSX.Element {
               {activeCell === null ? '' : a1Of(activeCell.row, activeCell.col)}
             </span>
             <input
+              ref={barInputRef}
               className="formula-bar-input"
               data-testid="formula-bar-input"
               aria-label={t('formula.aria')}
-              readOnly
+              readOnly={activeCell === null && !barEditing}
               value={barText}
               title={formulaSource === null ? t('formula.valueTitle') : t('formula.sourceTitle')}
+              onFocus={() => {
+                if (barRef.current.target !== null || activeCell === null) return;
+                const next = beginEdit(barRef.current, activeCell, barDisplayText);
+                barRef.current = next;
+                setBar(next);
+              }}
+              onChange={(event) => {
+                const next = changeDraft(barRef.current, event.target.value);
+                barRef.current = next;
+                setBar(next);
+              }}
+              onKeyDown={(event) => {
+                // 组合输入期间 Enter 是选词，不是提交（部分 IME 只在 keyCode 229 上给信号）。
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  submitFormulaBar();
+                  return;
+                }
+                if (event.key !== 'Escape') return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (barRef.current.target === null) return;
+                barRef.current = cancelEdit();
+                setBar(FORMULA_BAR_DISPLAY);
+                adapterRef.current?.focusGrid();
+              }}
+              onBlur={() => {
+                // 提交期间引擎的格内编辑器会短暂拿走焦点：那不是"离开公式栏"。
+                if (barCommittingRef.current) return;
+                const state = barRef.current;
+                if (state.target === null) return;
+                // 没改过（草稿 == 显示文本）：悄悄回到显示，不打扰用户。
+                if (state.draft !== barDisplayText) {
+                  discardFormulaBarDraft();
+                  return;
+                }
+                barRef.current = FORMULA_BAR_DISPLAY;
+                setBar(FORMULA_BAR_DISPLAY);
+              }}
             />
             <span className="formula-bar-hint" data-testid="formula-bar-hint">
               {t('formula.escapeHint')}

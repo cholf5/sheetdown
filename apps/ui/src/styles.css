@@ -262,7 +262,7 @@ body {
   background: #fdf1cf;
 }
 
-/* 公式栏：只读。左边是坐标，右边是公式源原文（没公式就是当前格的值）。 */
+/* 公式栏：左边坐标，右边可编辑的源原文（没公式就是当前格的值）。 */
 .formula-bar {
   flex: 0 0 auto;
   display: flex;

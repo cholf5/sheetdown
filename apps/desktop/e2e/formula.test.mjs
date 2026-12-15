@@ -107,7 +107,7 @@ test('打开就重算：C2 5 → 200、一笔事务、磁盘不动；保存后 d
   // `sd check` 那条“有公式就不验算”的警告在人读界面里也在
   assert.equal(await page.locator('[data-code="formula/not-verified"]').count(), 1);
 
-  // 公式栏：选中公式格显示**源原文**（只读），选中普通格显示值
+  // 公式栏：选中公式格显示**源原文**（这一轮起可编辑），选中普通格显示值
   await page.evaluate(() => window.sheetdownProbe.select('C2'));
   await page.waitForFunction(
     () => document.querySelector('[data-testid="formula-bar-input"]')?.value === '=A2*2',
@@ -120,8 +120,8 @@ test('打开就重算：C2 5 → 200、一笔事务、磁盘不动；保存后 d
       const input = document.querySelector('[data-testid="formula-bar-input"]');
       return input instanceof HTMLInputElement ? input.readOnly : null;
     }),
-    true,
-    '公式栏这一轮只读',
+    false,
+    '公式栏可以编辑（编辑语义见 formula-bar.test.mjs）',
   );
   await page.evaluate(() => window.sheetdownProbe.select('B2'));
   await page.waitForFunction(
