@@ -17,6 +17,7 @@
  * 所以重算结果必须**算脏**：它真的和磁盘不一样，用户要看得见、要自己决定保存。
  */
 import { colName, type FormulaCell, type Transaction } from '@sheetdown/model';
+import { t } from '../../desktop/src/shared/i18n';
 import { fromGrid, type GridEdit } from './grid-edit';
 import type { Grid, GridCell } from './grid-projection';
 
@@ -86,8 +87,11 @@ function widthOf(rows: readonly (readonly string[])[]): number {
 function whereOf(cells: readonly { readonly a1: string }[]): string {
   const names = cells.slice(0, 3).map((cell) => cell.a1);
   return cells.length > names.length
-    ? `${names.join('、')} 等 ${cells.length} 格`
-    : names.join('、');
+    ? t('formula.whereMore', {
+        names: names.join(t('common.listSep')),
+        count: cells.length,
+      })
+    : names.join(t('common.listSep'));
 }
 
 /**
@@ -148,17 +152,21 @@ export function recalcResult(
 
   const warnings: string[] = [];
   if (touched.length > 0) {
-    warnings.push(`引擎改动了 ${touched.length} 个非公式格（${whereOf(touched)}），已还原`);
+    warnings.push(t('formula.touched', { count: touched.length, where: whereOf(touched) }));
   }
   for (const cell of rejected) {
     const why =
       cell.reason === 'empty'
-        ? '没有算出值'
+        ? t('formula.whyEmpty')
         : cell.reason === 'error'
-          ? `算出了错误值 ${cell.value}`
-          : '没有被引擎计算';
+          ? t('formula.whyError', { value: cell.value })
+          : t('formula.whyUncomputed');
     warnings.push(
-      `公式 ${cell.a1} ${why}，保留磁盘原值${cell.before === '' ? '（空）' : ` ${cell.before}`}`,
+      t('formula.rejected', {
+        a1: cell.a1,
+        why,
+        before: cell.before === '' ? t('formula.beforeEmpty') : ` ${cell.before}`,
+      }),
     );
   }
 

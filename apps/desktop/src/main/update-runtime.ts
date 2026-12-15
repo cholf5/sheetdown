@@ -9,6 +9,7 @@
  */
 import { app, BrowserWindow, ipcMain, net, shell } from 'electron';
 import { autoUpdater } from 'electron-updater';
+import { t } from '../shared/i18n/index.js';
 import { IPC } from '../shared/ipc.js';
 import type { UpdateState } from '../shared/updater.js';
 import {
@@ -34,10 +35,10 @@ function noopBackend(): UpdateBackend {
   return {
     check: async () => null,
     download: async () => {
-      throw new Error('这个平台不下载更新。');
+      throw new Error(t('updateRuntime.errNoDownload'));
     },
     install: () => {
-      throw new Error('这个平台不安装更新。');
+      throw new Error(t('updateRuntime.errNoInstall'));
     },
     onProgress: () => () => undefined,
     onDownloaded: () => () => undefined,
@@ -130,11 +131,16 @@ async function fetchLatestRelease(currentVersion: string): Promise<LatestRelease
     },
   });
   if (!response.ok) {
-    throw new Error(`GitHub Releases API 返回 ${response.status} ${response.statusText}`);
+    throw new Error(
+      t('updateRuntime.errApiStatus', {
+        status: response.status,
+        statusText: response.statusText,
+      }),
+    );
   }
   const body: unknown = await response.json();
   if (!Array.isArray(body)) {
-    throw new Error('GitHub Releases API 的响应不是数组。');
+    throw new Error(t('updateRuntime.errApiNotArray'));
   }
 
   const candidates: ReleaseCandidate[] = [];
@@ -171,10 +177,10 @@ function manualBackend(currentVersion: string): UpdateBackend {
       return { version: latest.version, releaseUrl: latest.url };
     },
     download: async () => {
-      throw new Error('macOS 未签名版本不支持自动下载：请打开 Release 页手动下载。');
+      throw new Error(t('updateRuntime.errMacNoDownload'));
     },
     install: () => {
-      throw new Error('macOS 未签名版本不支持自动安装：请打开 Release 页手动下载。');
+      throw new Error(t('updateRuntime.errMacNoInstall'));
     },
     onProgress: () => () => undefined,
     onDownloaded: () => () => undefined,
@@ -188,7 +194,7 @@ function broadcast(state: UpdateState): void {
 }
 
 async function openExternal(url: string): Promise<void> {
-  if (!url.startsWith('https://')) throw new Error(`拒绝打开非 https 地址：${url}`);
+  if (!url.startsWith('https://')) throw new Error(t('updateRuntime.errNonHttps', { url }));
   await shell.openExternal(url);
 }
 

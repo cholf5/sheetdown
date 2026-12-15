@@ -1,7 +1,7 @@
 /**
  * 命令注册表（渲染层这一半）。
  *
- * `id / title / shortcut / enabled` 来自 `apps/desktop/src/shared/commands.ts`——主进程建菜单、
+ * `id / titleKey / shortcut / enabled` 来自 `apps/desktop/src/shared/commands.ts`——主进程建菜单、
  * 渲染层注册快捷键，用的是同一份元数据。这里补上 `run`：同一个 id 在一个进程里只注册一份实现，
  * 所以不存在"菜单跑一套、快捷键跑另一套"。
  */

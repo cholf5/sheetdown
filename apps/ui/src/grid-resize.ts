@@ -21,6 +21,7 @@ import {
   selectorForRows,
   type Transaction,
 } from '@sheetdown/model';
+import { t } from '../../desktop/src/shared/i18n';
 
 export type ResizeAxis = 'rows' | 'columns';
 
@@ -69,11 +70,11 @@ export function toPixels(value: number): number {
 export function resizeTransactionForCommand(input: ResizeInput): ResizeOutcome {
   const { axis, index, from, to } = input.request;
   const isColumn = axis === 'columns';
-  const noun = isColumn ? '列宽' : '行高';
-  const unit = isColumn ? '列' : '行';
+  const dim = t(isColumn ? 'resize.dimColumns' : 'resize.dimRows');
+  const unit = t(isColumn ? 'resize.unitColumns' : 'resize.unitRows');
 
   if (!Number.isInteger(index) || index < 0) {
-    return fail(`拖拽的${unit}号不合法：${index}`);
+    return fail(t('resize.errInvalidIndex', { unit, index }));
   }
 
   const target = toPixels(to);
@@ -87,7 +88,7 @@ export function resizeTransactionForCommand(input: ResizeInput): ResizeOutcome {
     }
   } else if (target <= 0) {
     // 行高没有下限，但 0（或负数）写不出合法规则：拒绝，宽度/高度保持原样。
-    return fail(`行高必须大于 0（收到 ${target}px）。`);
+    return fail(t('resize.errHeightPositive', { target }));
   }
 
   let selector: string;
@@ -104,8 +105,8 @@ export function resizeTransactionForCommand(input: ResizeInput): ResizeOutcome {
       ok: true,
       changed: false,
       message: clamped
-        ? `${selector} 的${noun}下限是 ${MIN_COLUMN_WIDTH_PX}px，已经是这个宽度了。`
-        : `${selector} 的${noun}没有变化（${size}px）。`,
+        ? t('resize.unchangedClamped', { selector, dim, min: MIN_COLUMN_WIDTH_PX })
+        : t('resize.unchanged', { selector, dim, size }),
     };
   }
 
@@ -116,8 +117,8 @@ export function resizeTransactionForCommand(input: ResizeInput): ResizeOutcome {
     selector,
     clamped,
     message: clamped
-      ? `${noun}下限是 ${MIN_COLUMN_WIDTH_PX}px，${selector} 已钳到 ${size}px。`
-      : `已把 ${selector} 的${noun}设为 ${size}px`,
+      ? t('resize.clamped', { dim, min: MIN_COLUMN_WIDTH_PX, selector, size })
+      : t('resize.done', { selector, dim, size }),
     transaction: {
       ops: [
         {

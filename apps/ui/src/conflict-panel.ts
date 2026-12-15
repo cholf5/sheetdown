@@ -22,6 +22,7 @@ import {
   type MetaValue,
   type SheetSnapshot,
 } from '@sheetdown/model';
+import { t } from '../../desktop/src/shared/i18n';
 
 /** 一条冲突在面板里的一个"边"（base / ours / theirs 各一份）。 */
 export interface ConflictSideText {
@@ -72,7 +73,7 @@ export type ConflictChoices = Readonly<Record<string, MergeSide>>;
 
 function cellText(cell: Cell): string {
   const text = cellValue(cell);
-  return text === '' ? '（空）' : text;
+  return text === '' ? t('common.emptyCell') : text;
 }
 
 /**
@@ -90,8 +91,8 @@ function rowSide(cells: readonly Cell[] | undefined, side: SideName): ConflictSi
     return {
       present: true,
       empty: true,
-      summary: '空行：这一行还在（文件里有一个行终符），只是内容为空',
-      detail: ['（这一行没有任何单元格内容）'],
+      summary: t('conflict.rowEmptySummary'),
+      detail: [t('conflict.rowEmptyDetail')],
     };
   }
   return {
@@ -105,14 +106,16 @@ function rowSide(cells: readonly Cell[] | undefined, side: SideName): ConflictSi
 type SideName = 'base' | 'ours' | 'theirs';
 
 function absentText(side: SideName): string {
-  if (side === 'ours') return '本地没有这一行';
-  if (side === 'theirs') return '已删除：磁盘上没有这一行';
-  return '基线里没有这一行';
+  if (side === 'ours') return t('conflict.absentOurs');
+  if (side === 'theirs') return t('conflict.absentTheirs');
+  return t('conflict.absentBase');
 }
 
 /** 一条规则：`''` = 文件里没有这条规则（`declAt()` 的口径），不是"规则是空的"。 */
 function styleSide(decl: string): ConflictSideText {
-  if (decl === '') return { present: false, empty: false, summary: '没有这条规则', detail: [] };
+  if (decl === '') {
+    return { present: false, empty: false, summary: t('conflict.styleAbsent'), detail: [] };
+  }
   const parts = decl
     .split(';')
     .map((part) => part.trim())
@@ -128,7 +131,7 @@ function styleSide(decl: string): ConflictSideText {
 /** 一个公式条目：`null` = 没有这个坐标的条目（不是"公式是空的"）。 */
 function formulaSide(source: string | null): ConflictSideText {
   if (source === null) {
-    return { present: false, empty: false, summary: '没有这个坐标的公式条目', detail: [] };
+    return { present: false, empty: false, summary: t('conflict.formulaAbsent'), detail: [] };
   }
   return { present: true, empty: false, summary: source, detail: [source] };
 }
@@ -136,7 +139,7 @@ function formulaSide(source: string | null): ConflictSideText {
 /** 一个 meta 键：`undefined` = TOML 里没有这个键（TOML 没有 null 值，两者不会混）。 */
 function metaSide(value: MetaValue | undefined): ConflictSideText {
   if (value === undefined) {
-    return { present: false, empty: false, summary: '没有这个键', detail: [] };
+    return { present: false, empty: false, summary: t('conflict.metaAbsent'), detail: [] };
   }
   const text = metaTextOf(value);
   return { present: true, empty: text === '', summary: text, detail: [text] };
@@ -152,14 +155,14 @@ function metaTextOf(value: MetaValue): string {
 /** 整张表：存在与否就是全部信息（身份就是目录名）。 */
 function dirSide(present: boolean, side: SideName): ConflictSideText {
   if (present) {
-    return { present: true, empty: false, summary: '这张表存在', detail: [] };
+    return { present: true, empty: false, summary: t('conflict.dirExists'), detail: [] };
   }
   const text =
     side === 'ours'
-      ? '本地没有这张表（删掉 / 改名走了）'
+      ? t('conflict.dirAbsentOurs')
       : side === 'theirs'
-        ? '磁盘上没有这张表（被删掉了）'
-        : '基线里没有这张表';
+        ? t('conflict.dirAbsentTheirs')
+        : t('conflict.dirAbsentBase');
   return { present: false, empty: false, summary: text, detail: [] };
 }
 
@@ -178,16 +181,19 @@ function whereOf(change: ExternalChange, sheets: ReadonlyMap<string, SheetSnapsh
   switch (change.kind) {
     case 'dir':
       return change.unit.dir === '.'
-        ? 'workbook 根结构（index.sd / 布局）'
-        : `${change.unit.dir}（整张表）`;
+        ? t('conflict.whereRoot')
+        : t('conflict.whereDir', { dir: change.unit.dir });
     case 'row':
-      return `${change.unit.sheet}/data.tsv 第 ${change.unit.row + 1} 行`;
+      return t('conflict.whereRow', {
+        sheet: change.unit.sheet,
+        line: change.unit.row + 1,
+      });
     case 'style': {
       const index = ruleIndexOf(sheets.get(change.unit.sheet), change.unit.selector);
       const tail =
         index === null
-          ? `选择器 ${change.unit.selector}`
-          : `第 ${index} 条规则（${change.unit.selector}）`;
+          ? t('conflict.whereStyleSelector', { selector: change.unit.selector })
+          : t('conflict.whereStyleRule', { index, selector: change.unit.selector });
       return `${change.unit.sheet}/style.css ${tail}`;
     }
     case 'formula':
@@ -201,29 +207,29 @@ function headlineOf(change: ExternalChange): string {
   if (change.kind === 'dir') {
     switch (change.code) {
       case 'save/dir-missing':
-        return '磁盘上这个目录已经不在了：本地还当它在';
+        return t('conflict.headlineDirMissing');
       case 'save/dir-taken':
-        return '这个目录名在磁盘上已经被占用';
+        return t('conflict.headlineDirTaken');
       case 'save/external-deleted':
-        return '对方删掉了整张表，本地在这张表里还有未保存的改动';
+        return t('conflict.headlineDirExternalDeleted');
       case 'save/external-edited':
-        return '本地删掉 / 改名走这张表，对方却在里面改了东西';
+        return t('conflict.headlineDirExternalEdited');
       default:
-        return '这张表的增删两边都动过';
+        return t('conflict.headlineDirBoth');
     }
   }
   if (change.kind === 'row') {
     if (change.ours === undefined && change.theirs !== undefined) {
-      return '本地删了这一行，对方改过它';
+      return t('conflict.headlineRowLocalDeleted');
     }
     if (change.ours !== undefined && change.theirs === undefined) {
-      return '对方删了这一行，本地改过它';
+      return t('conflict.headlineRowRemoteDeleted');
     }
-    return '同一行两边都改了，结果不一样';
+    return t('conflict.headlineRowBoth');
   }
-  if (change.kind === 'style') return '同一条规则的样式两边都改了，结果不一样';
-  if (change.kind === 'formula') return '同一格的公式两边都改了，结果不一样';
-  return '同一个 meta 键两边都改了，结果不一样';
+  if (change.kind === 'style') return t('conflict.headlineStyle');
+  if (change.kind === 'formula') return t('conflict.headlineFormula');
+  return t('conflict.headlineMeta');
 }
 
 /* ------------------------------------------------------------------ 面板本身 */
@@ -299,9 +305,7 @@ export function conflictPanelOf(input: {
   return {
     items,
     mergeable: !rootBroken,
-    blockedReason: rootBroken
-      ? 'workbook 的根结构在磁盘上坏了（index.sd 被删掉 / 布局变了）：三方合一读不全，先修好它再重新加载。'
-      : null,
+    blockedReason: rootBroken ? t('conflict.blockedRootBroken') : null,
   };
 }
 

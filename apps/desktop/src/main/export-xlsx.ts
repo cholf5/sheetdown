@@ -10,6 +10,7 @@ import path from 'node:path';
 import type { CheckIssue, DocumentSnapshot } from '@sheetdown/model';
 import { baseName, exportInputFromSnapshot } from '@sheetdown/workbook';
 import { exportXlsx } from '@sheetdown/xlsx';
+import { t } from '../shared/i18n/index.js';
 import type { ImportSheetSummary } from '../shared/ipc.js';
 
 /** 建议的目标文件：与 workbook 目录同级、用目录名当文件名。 */
@@ -32,8 +33,12 @@ export function issueLine(issue: CheckIssue): string {
 export function checkBlockedMessage(issues: readonly CheckIssue[]): string {
   const errors = issues.filter((issue) => issue.level === 'error');
   const shown = errors.slice(0, 3).map(issueLine);
-  const more = errors.length > shown.length ? ` 等共 ${errors.length} 条` : '';
-  return `有 ${errors.length} 个 error，不导出：${shown.join('；')}${more}`;
+  const more =
+    errors.length > shown.length ? t('export.blockedMore', { count: errors.length }) : '';
+  return t('export.blockedErrors', {
+    count: errors.length,
+    items: `${shown.join(t('common.sentenceSep'))}${more}`,
+  });
 }
 
 /** 从快照导出的字节与逐表摘要（`writeFile` 留给主进程，这一层不留文件句柄）。 */

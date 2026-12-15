@@ -323,6 +323,8 @@ try {
           SHEETDOWN_PACKAGED_APP: executablePath,
           NODE_OPTIONS: '',
           SHEETDOWN_USER_DATA_DIR: userData,
+          // 打包冒烟里的中文断言依赖 zh-CN；语言由环境变量显式钉住，不随机器系统语言漂。
+          SHEETDOWN_LOCALE: 'zh-CN',
         },
       },
     );

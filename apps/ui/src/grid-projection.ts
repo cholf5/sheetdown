@@ -16,6 +16,7 @@ import {
   type ResolvedSheetStyle,
   type SheetSnapshot,
 } from '@sheetdown/model';
+import { t } from '../../desktop/src/shared/i18n';
 
 /** `[类型, 字面量文本]`。文本取 `value`，数字取原始字面量（`001` / `1.50` 逐字保留）。 */
 export type GridCell = readonly [kind: Cell['kind'], text: string];
@@ -113,7 +114,7 @@ export const DEFAULT_DRAFT_COLUMNS = 0;
 export function toGrid(source: GridSource, sheet: string, draft: GridDraft = {}): Grid {
   const found = source.sheets.find((candidate) => candidate.dir === sheet);
   if (found === undefined) {
-    throw new Error(`快照里没有 sheet：${sheet}`);
+    throw new Error(t('common.snapshotMissingSheet', { sheet }));
   }
 
   const rows = found.data.map((row) => row.map((cell): GridCell => [cell.kind, cellValue(cell)]));

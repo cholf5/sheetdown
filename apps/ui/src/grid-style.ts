@@ -18,6 +18,7 @@ import {
   type Transaction,
   type ValignValue,
 } from '@sheetdown/model';
+import { t } from '../../desktop/src/shared/i18n';
 
 export type BooleanCellKey = 'bold' | 'italic' | 'underline' | 'strike' | 'wrap';
 export type StyleCommand = BooleanCellKey | 'size' | 'color' | 'bg' | 'align' | 'valign';
@@ -83,14 +84,22 @@ function buildDecl(
     if (!SIZE_PATTERN.test(raw)) {
       return {
         ok: false,
-        message: `字号必须是 ${MIN_FONT_SIZE_PT}–${MAX_FONT_SIZE_PT} 的整数（收到 ${JSON.stringify(raw)}）。`,
+        message: t('style.errSizeInteger', {
+          min: MIN_FONT_SIZE_PT,
+          max: MAX_FONT_SIZE_PT,
+          raw: JSON.stringify(raw),
+        }),
       };
     }
     const value = Number(raw);
     if (value < MIN_FONT_SIZE_PT || value > MAX_FONT_SIZE_PT) {
       return {
         ok: false,
-        message: `字号必须在 ${MIN_FONT_SIZE_PT}–${MAX_FONT_SIZE_PT} 之间（收到 ${raw}）。`,
+        message: t('style.errSizeRange', {
+          min: MIN_FONT_SIZE_PT,
+          max: MAX_FONT_SIZE_PT,
+          raw,
+        }),
       };
     }
     return { ok: true, decl: { key: 'size', value: current.size === value ? null : value } };
@@ -98,7 +107,7 @@ function buildDecl(
 
   if (command === 'color' || command === 'bg') {
     if (!COLOR_PATTERN.test(raw)) {
-      return { ok: false, message: `颜色必须写成 #RRGGBB（收到 ${JSON.stringify(raw)}）。` };
+      return { ok: false, message: t('style.errColorFormat', { raw: JSON.stringify(raw) }) };
     }
     const value = raw.toUpperCase();
     return { ok: true, decl: { key: command, value: current[command] === value ? null : value } };
@@ -109,7 +118,10 @@ function buildDecl(
     if (value === undefined) {
       return {
         ok: false,
-        message: `水平对齐只接受 ${ALIGN_VALUES.join(' / ')}（收到 ${JSON.stringify(raw)}）。`,
+        message: t('style.errAlign', {
+          values: ALIGN_VALUES.join(' / '),
+          raw: JSON.stringify(raw),
+        }),
       };
     }
     return { ok: true, decl: { key: 'align', value: current.align === value ? null : value } };
@@ -119,7 +131,10 @@ function buildDecl(
   if (value === undefined) {
     return {
       ok: false,
-      message: `垂直对齐只接受 ${VALIGN_VALUES.join(' / ')}（收到 ${JSON.stringify(raw)}）。`,
+      message: t('style.errValign', {
+        values: VALIGN_VALUES.join(' / '),
+        raw: JSON.stringify(raw),
+      }),
     };
   }
   return { ok: true, decl: { key: 'valign', value: current.valign === value ? null : value } };
@@ -127,11 +142,11 @@ function buildDecl(
 
 export function styleTransactionForCommand(input: StyleCommandInput): StyleCommandOutcome {
   const { selection } = input;
-  if (selection === null) return fail('没有选中单元格。');
+  if (selection === null) return fail(t('style.errNoSelection'));
   if (selection.kind !== 'cells') {
-    return fail('样式编辑这一轮只支持单元格 / 矩形选区；整行 / 整列选区下一轮再做。');
+    return fail(t('style.errRectOnly'));
   }
-  if (selection.rows < 1 || selection.cols < 1) return fail('选区为空。');
+  if (selection.rows < 1 || selection.cols < 1) return fail(t('style.errEmptySelection'));
 
   let selector: string;
   try {

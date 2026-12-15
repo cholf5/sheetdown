@@ -1,5 +1,6 @@
 import {
   colName,
+  type DiscardFeature,
   MAX_FONT_SIZE_PT,
   type MergeSide,
   MIN_FONT_SIZE_PT,
@@ -13,6 +14,14 @@ import {
   type CommandId,
   commandById,
 } from '../../desktop/src/shared/commands';
+import {
+  getLocale,
+  type Locale,
+  type MessageKey,
+  type MessageParams,
+  setLocale,
+  t,
+} from '../../desktop/src/shared/i18n';
 import type {
   ApplyOutcome,
   ImportRequest,
@@ -49,17 +58,74 @@ import { nextSheetDir } from './sheet-names';
 import { UpdatePanel } from './UpdatePanel';
 import { createGridAdapter, type GridAdapter, type SheetdownSelection } from './univer/adapter';
 
+/**
+ * 界面里的提示文案：存"词表键 + 参数"而不是当场拼好的字符串。
+ * 这样切换语言之后，状态栏 / 错误框里我们自己产的消息会跟着重渲染成新语言。
+ */
+type UiText =
+  | { readonly kind: 'key'; readonly key: MessageKey; readonly params?: MessageParams }
+  | { readonly kind: 'raw'; readonly text: string }
+  | { readonly kind: 'list'; readonly parts: readonly UiText[] };
+
+function keyText(key: MessageKey, params?: MessageParams): UiText {
+  return params === undefined ? { kind: 'key', key } : { kind: 'key', key, params };
+}
+
+function rawText(text: string): UiText {
+  return { kind: 'raw', text };
+}
+
+function textOf(value: UiText): string {
+  switch (value.kind) {
+    case 'key':
+      return t(value.key, value.params);
+    case 'raw':
+      return value.text;
+    case 'list':
+      return value.parts.map(textOf).join(t('common.sentenceSep'));
+  }
+}
+
+function withWarnings(base: UiText, warnings: readonly string[]): UiText {
+  return warnings.length === 0 ? base : { kind: 'list', parts: [base, ...warnings.map(rawText)] };
+}
+
 /** 失败结论的人读形态：有 code 就把 code 摆前面，让人能搜。 */
-function codeText(code: string | null, message: string): string {
-  return code === null ? message : `${code}：${message}`;
+function codeText(code: string | null, message: string): UiText {
+  return code === null ? rawText(message) : keyText('common.codeMessage', { code, message });
+}
+
+/** DiscardFeature 是库层词汇（原值是中文）：显示时映射成当前语言的标签，不改库层类型。 */
+const DISCARD_FEATURE_KEYS: Readonly<Record<DiscardFeature, MessageKey>> = {
+  合并单元格: 'discard.feature.mergedCells',
+  条件格式: 'discard.feature.conditionalFormatting',
+  数据验证: 'discard.feature.dataValidation',
+  批注: 'discard.feature.comments',
+  图片: 'discard.feature.images',
+  图表: 'discard.feature.charts',
+  '隐藏 sheet': 'discard.feature.hiddenSheets',
+  样式: 'discard.feature.styles',
+  布尔值: 'discard.feature.booleans',
+  错误值: 'discard.feature.errors',
+  超大数值: 'discard.feature.largeNumbers',
+};
+
+function discardFeatureLabel(feature: DiscardFeature): string {
+  return t(DISCARD_FEATURE_KEYS[feature]);
 }
 
 /** 丢弃报告的一行摘要：条数 / 处数 / 每种特性各多少处。完整列表留给“查看详情”。 */
 function discardLine(report: ImportSummary): string {
   const { total, features, items } = report.discards;
-  if (items.length === 0) return `已导入 ${report.sheets.length} 张表，没有丢弃任何东西。`;
-  const parts = features.map((entry) => `${entry.feature} ${entry.count} 处`);
-  return `导入丢弃 ${items.length} 条（合计 ${total} 处）：${parts.join('、')}`;
+  if (items.length === 0) return t('discard.none', { sheets: report.sheets.length });
+  const parts = features.map((entry) =>
+    t('discard.featureItem', { feature: discardFeatureLabel(entry.feature), count: entry.count }),
+  );
+  return t('discard.summary', {
+    items: items.length,
+    total,
+    features: parts.join(t('common.listSep')),
+  });
 }
 
 /** Univer 自带的样式快捷键：不在我们的命令表里也要吞掉，否则会改 Univer 模型而不产生事务。 */
@@ -80,11 +146,21 @@ function labeled(spans: readonly HiddenSpan[]): HiddenLabel[] {
     if (span.axis === 'columns') {
       const from = colName(span.from + 1);
       const to = colName(span.from + span.count);
-      return { ...span, label: span.count === 1 ? `列 ${from}` : `列 ${from}:${to}` };
+      return {
+        ...span,
+        label:
+          span.count === 1
+            ? t('hidden.columnSingle', { from })
+            : t('hidden.columnRange', { from, to }),
+      };
     }
     const from = span.from + 1;
     const to = span.from + span.count;
-    return { ...span, label: span.count === 1 ? `行 ${from}` : `行 ${from}–${to}` };
+    return {
+      ...span,
+      label:
+        span.count === 1 ? t('hidden.rowSingle', { from }) : t('hidden.rowRange', { from, to }),
+    };
   });
 }
 
@@ -99,6 +175,17 @@ const VISIBILITY_ITEMS: readonly { command: VisibilityCommand; id: CommandId }[]
 /** 右键菜单最上面两项：末尾加行 / 加列（不要求选区，所以永远可用）。 */
 const EXTENT_ITEMS: readonly CommandId[] = [COMMAND_ID.appendRows, COMMAND_ID.appendColumns];
 
+const ALIGN_LABEL_KEYS = {
+  left: 'align.left',
+  center: 'align.center',
+  right: 'align.right',
+} as const;
+const VALIGN_LABEL_KEYS = {
+  top: 'valign.top',
+  middle: 'valign.middle',
+  bottom: 'valign.bottom',
+} as const;
+
 /**
  * 一个 workbook 的视图：左边 sheet 列表、中间网格、底下诊断与状态栏。
  *
@@ -106,16 +193,17 @@ const EXTENT_ITEMS: readonly CommandId[] = [COMMAND_ID.appendRows, COMMAND_ID.ap
  * 再由主进程的 Document 校验与落账。这里**没有写文件的路径**——`save()` 是主进程的事。
  */
 export function App(): JSX.Element {
+  const [, setAppLocale] = useState<Locale>(getLocale);
   const [snapshot, setSnapshot] = useState<WorkbookSnapshot | null>(null);
   const [activeSheet, setActiveSheet] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [status, setStatus] = useState<string | null>(null);
+  const [message, setMessage] = useState<UiText | null>(null);
+  const [status, setStatus] = useState<UiText | null>(null);
   /** 最近打开（空状态才显示；主进程已经 stat 过，`exists` 是这一刻的事实） */
   const [recentItems, setRecentItems] = useState<readonly RecentItem[]>([]);
   /** 待确认的导入计划（已选好文件与父目录，就差一个目录名） */
   const [importRequest, setImportRequest] = useState<ImportRequest | null>(null);
   const [importName, setImportName] = useState('');
-  const [importError, setImportError] = useState<string | null>(null);
+  const [importError, setImportError] = useState<UiText | null>(null);
   /** 这个窗口是不是导入出来的：是就多一份丢弃报告（完整列表默认收起） */
   const [importReport, setImportReport] = useState<ImportSummary | null>(null);
   const [showDiscards, setShowDiscards] = useState(false);
@@ -135,7 +223,7 @@ export function App(): JSX.Element {
   const [renaming, setRenaming] = useState<{
     readonly dir: string;
     readonly value: string;
-    readonly error: string | null;
+    readonly error: UiText | null;
     readonly busy: boolean;
   } | null>(null);
   /** 待确认删除的 sheet 目录名；`null` = 没有确认框 */
@@ -156,9 +244,27 @@ export function App(): JSX.Element {
   const [conflictPanel, setConflictPanel] = useState<ConflictPanel | null>(null);
   const [conflictChoices, setConflictChoices] = useState<ConflictChoices>({});
   const [conflictConfirm, setConflictConfirm] = useState<ConflictConfirmation | null>(null);
-  const [conflictError, setConflictError] = useState<string | null>(null);
+  const [conflictError, setConflictError] = useState<UiText | null>(null);
   const [conflictBusy, setConflictBusy] = useState(false);
   const workbookDirRef = useRef<string | null>(null);
+  /** 冲突面板的原始投影输入：语言切换时按同一份单元重投影，选边状态不丢。 */
+  const conflictSourceRef = useRef<{
+    readonly units: SaveConflict['units'];
+    readonly sheets: readonly SheetSnapshot[];
+  } | null>(null);
+
+  useEffect(() => {
+    const unsubscribe = window.sheetdown.onLocaleChanged((next) => {
+      setLocale(next);
+      // 触发整棵界面重渲染；已打开的冲突面板按新语言重投影（保留选边状态）。
+      setAppLocale(next);
+      const source = conflictSourceRef.current;
+      if (source !== null) {
+        setConflictPanel(conflictPanelOf({ units: source.units, sheets: source.sheets }));
+      }
+    });
+    return unsubscribe;
+  }, []);
 
   // 命令的 `enabled` 与快捷键匹配要读"现在"的状态，所以状态同时留在 ref 里。
   const stateRef = useRef<{ snapshot: WorkbookSnapshot | null; activeSheet: string | null }>({
@@ -207,18 +313,22 @@ export function App(): JSX.Element {
 
   const registry = useMemo(() => new CommandRegistry(context), [context]);
 
-  const saveStatus = useCallback((outcome: SaveOutcome): string => {
+  const saveStatus = useCallback((outcome: SaveOutcome): UiText => {
     if (outcome.status === 'ok') {
       const files = outcome.summary.written;
-      const parts = [files.length === 0 ? '没有需要写的变化' : `已保存 ${files.join('、')}`];
+      const parts: UiText[] = [
+        files.length === 0
+          ? keyText('save.noChanges')
+          : keyText('save.savedFiles', { files: files.join(t('common.listSep')) }),
+      ];
       const absorbed = outcome.summary.absorbed.length;
-      if (absorbed > 0) parts.push(`已吸收外部改动 ${absorbed} 处`);
+      if (absorbed > 0) parts.push(keyText('save.absorbed', { count: absorbed }));
       for (const issue of outcome.summary.issues) {
-        if (issue.level === 'warn') parts.push(issue.message);
+        if (issue.level === 'warn') parts.push(rawText(issue.message));
       }
-      return parts.join('；');
+      return { kind: 'list', parts };
     }
-    return outcome.code === null ? outcome.message : `${outcome.code}：${outcome.message}`;
+    return codeText(outcome.code, outcome.message);
   }, []);
 
   const reportOutcome = useCallback(
@@ -230,10 +340,10 @@ export function App(): JSX.Element {
         return;
       }
       if (outcome.status === 'canceled') {
-        if (outcome.reason === 'dirty') setStatus('重新加载已取消：还有未保存的改动。');
+        if (outcome.reason === 'dirty') setStatus(keyText('reload.canceledDirty'));
         return;
       }
-      setMessage(outcome.message);
+      setMessage(rawText(outcome.message));
     },
     [applySnapshot],
   );
@@ -248,16 +358,21 @@ export function App(): JSX.Element {
     (outcome: ApplyOutcome): readonly string[] | null => {
       if (outcome.status === 'ok') {
         applySnapshot(outcome.snapshot);
-        if (outcome.warnings.length > 0) setStatus(outcome.warnings.join('；'));
-        else setStatus(null);
+        if (outcome.warnings.length > 0) {
+          setStatus(rawText(outcome.warnings.join(t('common.sentenceSep'))));
+        } else setStatus(null);
         return outcome.warnings;
       }
       if (outcome.status === 'rejected') {
         const first = outcome.problems[0];
-        setStatus(`这笔改动没通过校验：${first?.message ?? '未知原因'}`);
+        setStatus(
+          keyText('apply.rejected', {
+            reason: first?.message ?? t('common.unknownReason'),
+          }),
+        );
         return null;
       }
-      setStatus(outcome.message);
+      setStatus(rawText(outcome.message));
       return null;
     },
     [applySnapshot],
@@ -271,14 +386,17 @@ export function App(): JSX.Element {
     setConflictBusy(false);
     setConflictChoices({});
     if (panel.items.length === 0) {
+      conflictSourceRef.current = null;
       setConflictPanel(null);
-      setStatus('文件在保存前又被改过，但拿不到逐个单元的对比：重新加载或再存一次。');
+      setStatus(keyText('conflict.noUnitsStatus'));
       return;
     }
+    conflictSourceRef.current = { units: conflict.units, sheets };
     setConflictPanel(panel);
   }, []);
 
   const closeConflict = useCallback(() => {
+    conflictSourceRef.current = null;
     setConflictPanel(null);
     setConflictChoices({});
     setConflictConfirm(null);
@@ -312,12 +430,16 @@ export function App(): JSX.Element {
       setConflictBusy(false);
       closeConflict();
       const written = outcome.summary.written.length;
-      const absorbed =
-        outcome.merged.absorbed > 0 ? `，吸收外部改动 ${outcome.merged.absorbed} 处` : '';
       setStatus(
-        `已按选择处理 ${outcome.merged.conflicts} 处冲突并保存` +
-          (written === 0 ? '（没有需要写的变化）' : `（写入 ${written} 个文件）`) +
-          absorbed,
+        keyText('merge.doneSummary', {
+          conflicts: outcome.merged.conflicts,
+          written:
+            written === 0 ? t('merge.doneNoChanges') : t('merge.doneWritten', { files: written }),
+          absorbed:
+            outcome.merged.absorbed > 0
+              ? t('merge.doneAbsorbed', { count: outcome.merged.absorbed })
+              : '',
+        }),
       );
       return;
     }
@@ -341,7 +463,7 @@ export function App(): JSX.Element {
     if (outcome.status === 'ok') {
       applySnapshot(outcome.snapshot);
       closeConflict();
-      setStatus('已重新加载：本地改动丢弃了，磁盘上的文件没有动过。');
+      setStatus(keyText('conflict.reloadDone'));
       return;
     }
     setConflictError(codeText(outcome.code, outcome.message));
@@ -357,8 +479,12 @@ export function App(): JSX.Element {
     if (outcome.status === 'ok') {
       setConflictBusy(false);
       closeConflict();
-      const files = outcome.summary.written.join('、');
-      setStatus(`已用本地覆盖磁盘：${files === '' ? '没有需要写的文件' : files}`);
+      const files = outcome.summary.written.join(t('common.listSep'));
+      setStatus(
+        keyText('conflict.keepMineDone', {
+          files: files === '' ? t('conflict.keepMineNoFiles') : files,
+        }),
+      );
       return;
     }
     if (outcome.status === 'conflict') {
@@ -402,7 +528,7 @@ export function App(): JSX.Element {
     if (outcome.status === 'ok') {
       setImportRequest(null);
       setImportError(null);
-      setStatus(`已导入到 ${outcome.summary.dir}（在新窗口打开）`);
+      setStatus(keyText('import.done', { dir: outcome.summary.dir }));
       return;
     }
     // 目标非空 / 名字不合法：留在提示框里让用户改名字，不静默覆盖、不关窗。
@@ -412,14 +538,13 @@ export function App(): JSX.Element {
   const runExport = useCallback(async (): Promise<void> => {
     const outcome = await window.sheetdown.exportXlsx();
     if (outcome.status === 'ok') {
-      setStatus(`已导出 ${outcome.sheets.length} 个 sheet 到 ${outcome.path}`);
+      setStatus(keyText('export.noticeDone', { count: outcome.sheets.length, path: outcome.path }));
       return;
     }
     if (outcome.status === 'canceled') {
-      if (outcome.reason === 'dirty') setStatus('导出已取消：还没保存的改动没有落盘，不导出。');
-      else if (outcome.reason === 'target-exists') {
-        setStatus('导出已取消：目标文件已存在，没有覆盖。');
-      } else setStatus('导出已取消。');
+      if (outcome.reason === 'dirty') setStatus(keyText('export.canceledDirty'));
+      else if (outcome.reason === 'target-exists') setStatus(keyText('export.canceledExists'));
+      else setStatus(keyText('export.canceled'));
       return;
     }
     setStatus(codeText(outcome.code, outcome.message));
@@ -436,11 +561,15 @@ export function App(): JSX.Element {
     if (outcome.status === 'ok') {
       applySnapshot(outcome.snapshot);
       setMessage(null);
-      setStatus(`已新建 workbook「${outcome.snapshot.title}」：还没有表，点左侧「新建表」开始。`);
+      setStatus(keyText('newWorkbook.doneUi', { title: outcome.snapshot.title }));
       return;
     }
     if (outcome.status === 'canceled') {
-      setStatus(outcome.reason === 'dirty' ? '新建已取消：还有未保存的改动。' : '新建已取消。');
+      setStatus(
+        outcome.reason === 'dirty'
+          ? keyText('newWorkbook.canceledDirty')
+          : keyText('newWorkbook.canceled'),
+      );
       return;
     }
     setMessage(codeText(outcome.code, outcome.message));
@@ -460,10 +589,10 @@ export function App(): JSX.Element {
         return;
       }
       if (outcome.status === 'missing') {
-        setStatus(outcome.message);
+        setStatus(rawText(outcome.message));
         return;
       }
-      setMessage(outcome.message);
+      setMessage(rawText(outcome.message));
     },
     [applySnapshot],
   );
@@ -493,13 +622,13 @@ export function App(): JSX.Element {
         ...(argument === undefined ? {} : { argument }),
       });
       if (!result.ok) {
-        setStatus(result.message);
+        setStatus(rawText(result.message));
         return;
       }
       const outcome = await applyTransaction(result.transaction);
       const warnings = reportApply(outcome);
       if (warnings !== null) {
-        setStatus([`已更新 ${result.selector} 的样式`, ...warnings].join('；'));
+        setStatus(withWarnings(keyText('style.updated', { selector: result.selector }), warnings));
       }
     },
     [applyTransaction, reportApply],
@@ -524,12 +653,12 @@ export function App(): JSX.Element {
         hiddenColumns: grid.hiddenColumns,
       });
       if (!result.ok || !result.changed) {
-        setStatus(result.message);
+        setStatus(rawText(result.message));
         return;
       }
       const outcome = await applyTransaction(result.transaction);
       const warnings = reportApply(outcome);
-      if (warnings !== null) setStatus([result.message, ...warnings].join('；'));
+      if (warnings !== null) setStatus(withWarnings(rawText(result.message), warnings));
     },
     [applyTransaction, reportApply],
   );
@@ -546,12 +675,12 @@ export function App(): JSX.Element {
       if (sheet === null) return;
       const result = resizeTransactionForCommand({ sheet, request });
       if (!result.ok || !result.changed) {
-        setStatus(result.message);
+        setStatus(rawText(result.message));
         return;
       }
       const outcome = await applyTransaction(result.transaction);
       const warnings = reportApply(outcome);
-      if (warnings !== null) setStatus([result.message, ...warnings].join('；'));
+      if (warnings !== null) setStatus(withWarnings(rawText(result.message), warnings));
     },
     [applyTransaction, reportApply],
   );
@@ -570,7 +699,7 @@ export function App(): JSX.Element {
           ? adapter.selectColumns(span.from, span.count)
           : adapter.selectRows(span.from, span.count);
       if (!selected) {
-        setStatus('选不中这个范围，没能取消隐藏。');
+        setStatus(keyText('visibility.revealFailed'));
         return;
       }
       await runVisibility(span.axis === 'columns' ? 'show-columns' : 'show-rows');
@@ -589,7 +718,7 @@ export function App(): JSX.Element {
       if (sheet === null) return;
       const count = appendCount(argument);
       if (count === null) {
-        setStatus('加几行要写一个 ≥ 1 的整数。');
+        setStatus(keyText('append.rowsInvalid'));
         return;
       }
       const firstNewRow =
@@ -600,12 +729,7 @@ export function App(): JSX.Element {
         // 加行之后把光标送到第一行新增行上：接下来直接敲字就是录新数据，
         // 不用用户自己再在网格里找回那一行（形状变了会整份重建，选区会回 A1）。
         adapterRef.current?.selectCell(firstNewRow, 0);
-        setStatus(
-          [
-            `已在末尾加 ${count} 行（空行本身也会存盘：它就是 data.tsv 里的一行）`,
-            ...warnings,
-          ].join('；'),
-        );
+        setStatus(withWarnings(keyText('append.rowsDone', { count }), warnings));
       }
     },
     [applyTransaction, reportApply],
@@ -621,16 +745,14 @@ export function App(): JSX.Element {
     if (sheet === null) return;
     const count = appendCount(argument);
     if (count === null) {
-      setStatus('加几列要写一个 ≥ 1 的整数。');
+      setStatus(keyText('append.columnsInvalid'));
       return;
     }
     setDraftColumns((current) => ({
       ...current,
       [sheet]: appendedColumns(current[sheet] ?? 0, count),
     }));
-    setStatus(
-      `已在末尾加 ${count} 列（空列写不进 data.tsv：往新增的那几列里填内容，那几列才会随内容一起保存）`,
-    );
+    setStatus(keyText('append.columnsDone', { count }));
   }, []);
 
   /**
@@ -649,7 +771,7 @@ export function App(): JSX.Element {
     const warnings = reportApply(outcome);
     if (warnings === null) return;
     setActiveSheet(name);
-    setStatus([`已新建表 ${name}（未保存，Ctrl/Cmd+S 保存后生效）`, ...warnings].join('；'));
+    setStatus(withWarnings(keyText('sheet.created', { name }), warnings));
   }, [applyTransaction, reportApply, sheetBusy]);
 
   const beginRename = useCallback((dir: string): void => {
@@ -680,7 +802,7 @@ export function App(): JSX.Element {
     taken.delete(current.dir);
     const clash = [...taken].find((name) => name.toLowerCase() === current.value.toLowerCase());
     if (clash !== undefined) {
-      setRenaming({ ...current, error: `这个名字已经被占用了：${clash}` });
+      setRenaming({ ...current, error: keyText('sheet.renameTaken', { name: clash }) });
       return;
     }
 
@@ -692,16 +814,16 @@ export function App(): JSX.Element {
       applySnapshot(outcome.snapshot);
       setRenaming(null);
       setActiveSheet(current.value);
-      setStatus(
-        [`已重命名为 ${current.value}（未保存，Ctrl/Cmd+S 保存后生效）`, ...outcome.warnings].join(
-          '；',
-        ),
-      );
+      setStatus(withWarnings(keyText('sheet.renamed', { name: current.value }), outcome.warnings));
       return;
     }
     const problem =
       outcome.status === 'rejected' ? (outcome.problems[0]?.message ?? null) : outcome.message;
-    setRenaming({ ...current, busy: false, error: problem ?? '重命名没成功。' });
+    setRenaming({
+      ...current,
+      busy: false,
+      error: rawText(problem ?? t('sheet.renameFailed')),
+    });
   }, [renaming, applyTransaction, applySnapshot]);
 
   const beginDelete = useCallback((dir: string): void => {
@@ -722,12 +844,7 @@ export function App(): JSX.Element {
     setDeleting(null);
     const warnings = reportApply(outcome);
     if (warnings === null) return;
-    setStatus(
-      [
-        `已删除「${title}」：目录会在保存时移到 .trash/（Ctrl/Cmd+S 后生效，不可撤销）`,
-        ...warnings,
-      ].join('；'),
-    );
+    setStatus(withWarnings(keyText('sheet.deleted', { title }), warnings));
   }, [deleting, applyTransaction, reportApply, sheetBusy]);
 
   /** 侧栏 sheet 的右键菜单：拦截默认菜单，失败时由调用方收起来。 */
@@ -769,12 +886,17 @@ export function App(): JSX.Element {
       if (outcome.snapshot !== null) applySnapshot(outcome.snapshot);
       // 冲突面板不在这里开：主进程统一推送（命令与菜单两条路径共用一处）。
       if (outcome.status === 'conflict') {
-        setStatus(outcome.code === null ? outcome.message : `${outcome.code}：${outcome.message}`);
+        setStatus(codeText(outcome.code, outcome.message));
         return;
       }
       const verdict = saveStatus(outcome);
       setStatus(
-        recalculated === 0 ? verdict : `${recalculated} 个公式格的值被重算改动；${verdict}`,
+        recalculated === 0
+          ? verdict
+          : {
+              kind: 'list',
+              parts: [keyText('save.recalculatedPrefix', { count: recalculated }), verdict],
+            },
       );
     });
     registry.register(COMMAND_ID.importXlsx, beginImport);
@@ -832,7 +954,7 @@ export function App(): JSX.Element {
     });
     // 菜单触发的保存没有调用方接返回值，主进程把结论推过来。
     const unsubscribeNotice = window.sheetdown.onNotice((notice) => {
-      if (alive) setStatus(notice.message);
+      if (alive) setStatus(rawText(notice.message));
     });
     // 菜单发起的导入：主进程已经把文件和父目录选好了，这里只负责弹改名字那一步。
     const unsubscribePlan = window.sheetdown.onImportPlan((request) => {
@@ -880,7 +1002,10 @@ export function App(): JSX.Element {
         event.preventDefault();
         event.stopImmediatePropagation();
         if (conflict.confirming) setConflictConfirm(null);
-        else setConflictPanel(null);
+        else {
+          conflictSourceRef.current = null;
+          setConflictPanel(null);
+        }
         return;
       }
       const id = registry.matchShortcut(event);
@@ -934,16 +1059,16 @@ export function App(): JSX.Element {
     adapter.onResize((request) => {
       void runResize(request);
     });
-    adapter.onNotice((text) => setStatus(text));
+    adapter.onNotice((text) => setStatus(rawText(text)));
     // 重算收尾：只说“变了几个公式格”。它不落在盘上——保存时才写（值以 data.tsv 为准）。
     adapter.onRecalc((report) => {
-      const parts: string[] = [];
+      const parts: UiText[] = [];
       if (report.absorbed > 0) {
-        parts.push(`已重算 ${report.absorbed} 个公式格（值变了，保存时才会写盘）`);
+        parts.push(keyText('recalc.absorbed', { count: report.absorbed }));
       }
-      if (report.timedOut) parts.push('引擎重算没有静下来，按超时收尾');
-      parts.push(...report.warnings);
-      if (parts.length > 0) setStatus(parts.join('；'));
+      if (report.timedOut) parts.push(keyText('recalc.timedOut'));
+      parts.push(...report.warnings.map(rawText));
+      if (parts.length > 0) setStatus({ kind: 'list', parts });
     });
     // 公式栏：选区一变就重读（只读的显示，不接编辑）。
     adapter.onSelectionChange(setSelection);
@@ -1060,48 +1185,48 @@ export function App(): JSX.Element {
           </div>
           {dirtyCount > 0 ? (
             <div className="dirty" data-testid="dirty-badge">
-              未保存 {dirtyCount} 处
+              {t('sidebar.dirty', { count: dirtyCount })}
             </div>
           ) : (
-            <div className="hint">已保存</div>
+            <div className="hint">{t('status.saved')}</div>
           )}
           <div className="sidebar-actions">
             <button
               type="button"
               className="ghost-btn"
               data-testid="import-xlsx"
-              title="导入 xlsx（在新窗口打开，当前 workbook 不动）"
+              title={t('action.importTitle')}
               onClick={() => void registry.run(COMMAND_ID.importXlsx)}
             >
-              导入 xlsx…
+              {t('cmd.importXlsx')}
             </button>
             <button
               type="button"
               className="ghost-btn"
               data-testid="export-xlsx"
-              title="导出 xlsx（先从当前快照导出，必要时先保存）"
+              title={t('action.exportTitle')}
               disabled={snapshot === null}
               onClick={() => void registry.run(COMMAND_ID.exportXlsx)}
             >
-              导出 xlsx…
+              {t('cmd.exportXlsx')}
             </button>
           </div>
           <UpdatePanel />
         </div>
         <div className="sheets-head">
-          <span className="sheets-title">表</span>
+          <span className="sheets-title">{t('sidebar.sheets')}</span>
           <button
             type="button"
             className="ghost-btn"
             data-testid="sheet-new"
-            title="新建一张表（默认名 SheetN，可右键重命名）"
+            title={t('action.sheetNewTitle')}
             disabled={snapshot === null || sheetBusy}
             onClick={() => void createSheet()}
           >
-            新建表
+            {t('action.sheetNew')}
           </button>
         </div>
-        <nav className="sheets" data-testid="sheet-list" aria-label="sheets">
+        <nav className="sheets" data-testid="sheet-list" aria-label={t('sidebar.sheetListAria')}>
           {sheets.map((sheet) =>
             renaming !== null && renaming.dir === sheet.dir ? (
               <div key={sheet.dir} className="sheet-rename" data-testid="sheet-rename">
@@ -1109,7 +1234,7 @@ export function App(): JSX.Element {
                   ref={renameInputRef}
                   className="sheet-rename-input"
                   data-testid="sheet-rename-input"
-                  aria-label="新的 sheet 名"
+                  aria-label={t('sheet.renameAria')}
                   value={renaming.value}
                   disabled={renaming.busy}
                   onChange={(event) =>
@@ -1134,7 +1259,7 @@ export function App(): JSX.Element {
                     disabled={renaming.busy}
                     onClick={() => void submitRename()}
                   >
-                    确定
+                    {t('common.confirm')}
                   </button>
                   <button
                     type="button"
@@ -1142,17 +1267,15 @@ export function App(): JSX.Element {
                     data-testid="sheet-rename-cancel"
                     onClick={() => setRenaming(null)}
                   >
-                    取消
+                    {t('common.cancel')}
                   </button>
                 </div>
                 {renaming.error !== null && (
                   <p className="sheet-rename-error" data-testid="sheet-rename-error" role="alert">
-                    {renaming.error}
+                    {textOf(renaming.error)}
                   </p>
                 )}
-                <p className="sheet-rename-hint">
-                  改的是目录名，保存后落盘；公式里的旧名不会自动改。
-                </p>
+                <p className="sheet-rename-hint">{t('sheet.renameHint')}</p>
               </div>
             ) : (
               <button
@@ -1175,17 +1298,22 @@ export function App(): JSX.Element {
       <main className="main">
         {message !== null && (
           <div className="error" data-testid="error" role="alert">
-            {message}
+            {textOf(message)}
           </div>
         )}
         {snapshot !== null && sheets.length > 0 && (
-          <div className="stylebar" data-testid="style-toolbar" role="toolbar" aria-label="样式">
+          <div
+            className="stylebar"
+            data-testid="style-toolbar"
+            role="toolbar"
+            aria-label={t('style.toolbarAria')}
+          >
             <button
               type="button"
               className="style-btn"
               data-testid="style-bold"
-              title="加粗（Ctrl/Cmd+B）"
-              aria-label="加粗"
+              title={t('style.boldTitle')}
+              aria-label={t('cmd.styleBold')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => void registry.run(COMMAND_ID.styleBold)}
             >
@@ -1195,8 +1323,8 @@ export function App(): JSX.Element {
               type="button"
               className="style-btn style-italic"
               data-testid="style-italic"
-              title="斜体（Ctrl/Cmd+I）"
-              aria-label="斜体"
+              title={t('style.italicTitle')}
+              aria-label={t('cmd.styleItalic')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => void registry.run(COMMAND_ID.styleItalic)}
             >
@@ -1206,8 +1334,8 @@ export function App(): JSX.Element {
               type="button"
               className="style-btn style-underline"
               data-testid="style-underline"
-              title="下划线（Ctrl/Cmd+U）"
-              aria-label="下划线"
+              title={t('style.underlineTitle')}
+              aria-label={t('cmd.styleUnderline')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => void registry.run(COMMAND_ID.styleUnderline)}
             >
@@ -1217,8 +1345,8 @@ export function App(): JSX.Element {
               type="button"
               className="style-btn style-strike"
               data-testid="style-strike"
-              title="删除线（Ctrl/Cmd+Shift+X）"
-              aria-label="删除线"
+              title={t('style.strikeTitle')}
+              aria-label={t('cmd.styleStrike')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => void registry.run(COMMAND_ID.styleStrike)}
             >
@@ -1228,16 +1356,16 @@ export function App(): JSX.Element {
               type="button"
               className="style-btn"
               data-testid="style-wrap"
-              title="自动换行"
-              aria-label="自动换行"
+              title={t('cmd.styleWrap')}
+              aria-label={t('cmd.styleWrap')}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => void registry.run(COMMAND_ID.styleWrap)}
             >
-              换行
+              {t('style.wrapShort')}
             </button>
             <span className="style-sep" />
             <label className="style-field">
-              <span>字号</span>
+              <span>{t('cmd.styleSize')}</span>
               <input
                 ref={sizeInputRef}
                 type="number"
@@ -1246,7 +1374,7 @@ export function App(): JSX.Element {
                 step={1}
                 defaultValue={12}
                 data-testid="style-size-input"
-                aria-label="字号"
+                aria-label={t('cmd.styleSize')}
               />
             </label>
             <button
@@ -1258,17 +1386,17 @@ export function App(): JSX.Element {
                 void registry.run(COMMAND_ID.styleSize, sizeInputRef.current?.value ?? '')
               }
             >
-              应用字号
+              {t('style.applySize')}
             </button>
             <span className="style-sep" />
             <label className="style-field">
-              <span>字体色</span>
+              <span>{t('cmd.styleColor')}</span>
               <input
                 ref={colorInputRef}
                 type="color"
                 defaultValue="#112233"
                 data-testid="style-color-input"
-                aria-label="字体色"
+                aria-label={t('cmd.styleColor')}
               />
             </label>
             <button
@@ -1280,16 +1408,16 @@ export function App(): JSX.Element {
                 void registry.run(COMMAND_ID.styleColor, colorInputRef.current?.value ?? '')
               }
             >
-              应用字体色
+              {t('style.applyColor')}
             </button>
             <label className="style-field">
-              <span>背景色</span>
+              <span>{t('cmd.styleBg')}</span>
               <input
                 ref={bgInputRef}
                 type="color"
                 defaultValue="#ffffff"
                 data-testid="style-bg-input"
-                aria-label="背景色"
+                aria-label={t('cmd.styleBg')}
               />
             </label>
             <button
@@ -1299,7 +1427,7 @@ export function App(): JSX.Element {
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => void registry.run(COMMAND_ID.styleBg, bgInputRef.current?.value ?? '')}
             >
-              应用背景色
+              {t('style.applyBg')}
             </button>
             <span className="style-sep" />
             {(['left', 'center', 'right'] as const).map((align) => (
@@ -1308,12 +1436,12 @@ export function App(): JSX.Element {
                 type="button"
                 className="style-btn"
                 data-testid={`style-align-${align}`}
-                title={`水平对齐：${align}`}
-                aria-label={`水平对齐 ${align}`}
+                title={t('style.alignTitle', { value: t(ALIGN_LABEL_KEYS[align]) })}
+                aria-label={t('style.alignAria', { value: t(ALIGN_LABEL_KEYS[align]) })}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => void registry.run(COMMAND_ID.styleAlign, align)}
               >
-                {align === 'left' ? '左' : align === 'center' ? '中' : '右'}
+                {t(ALIGN_LABEL_KEYS[align])}
               </button>
             ))}
             {(['top', 'middle', 'bottom'] as const).map((valign) => (
@@ -1322,30 +1450,31 @@ export function App(): JSX.Element {
                 type="button"
                 className="style-btn"
                 data-testid={`style-valign-${valign}`}
-                title={`垂直对齐：${valign}`}
-                aria-label={`垂直对齐 ${valign}`}
+                title={t('style.valignTitle', { value: t(VALIGN_LABEL_KEYS[valign]) })}
+                aria-label={t('style.valignAria', { value: t(VALIGN_LABEL_KEYS[valign]) })}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => void registry.run(COMMAND_ID.styleValign, valign)}
               >
-                {valign === 'top' ? '上' : valign === 'middle' ? '中' : '下'}
+                {t(VALIGN_LABEL_KEYS[valign])}
               </button>
             ))}
           </div>
         )}
         {hiddenLabels.length > 0 && (
           <div className="hidden-bar" data-testid="hidden-indicator">
-            <span className="hidden-bar-title">已隐藏</span>
+            <span className="hidden-bar-title">{t('hidden.title')}</span>
             {hiddenLabels.map((span) => (
               <button
                 key={`${span.axis}-${span.from}`}
                 type="button"
                 className="hidden-chip"
                 data-testid={`hidden-${span.axis}-${span.from}`}
-                title="选中这个范围，再取消隐藏"
+                title={t('hidden.chipTitle')}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => void revealHidden(span)}
               >
-                {span.label} · 显示
+                {span.label}
+                {t('hidden.showSuffix')}
               </button>
             ))}
           </div>
@@ -1358,14 +1487,10 @@ export function App(): JSX.Element {
             <input
               className="formula-bar-input"
               data-testid="formula-bar-input"
-              aria-label="公式（只读）"
+              aria-label={t('formula.aria')}
               readOnly
               value={barText}
-              title={
-                formulaSource === null
-                  ? '当前格的值（只读）'
-                  : '公式源原文（只读；改公式下一轮再做）'
-              }
+              title={formulaSource === null ? t('formula.valueTitle') : t('formula.sourceTitle')}
             />
           </div>
         )}
@@ -1374,24 +1499,24 @@ export function App(): JSX.Element {
           {snapshot === null && (
             <div className="welcome" data-testid="welcome">
               <h1>Sheetdown</h1>
-              <p>还没有打开 workbook。</p>
+              <p>{t('welcome.empty')}</p>
               <button
                 type="button"
                 data-testid="welcome-new"
                 onClick={() => void registry.run(COMMAND_ID.newWorkbook)}
               >
-                新建 workbook…
+                {t('cmd.newWorkbook')}
               </button>
               <button
                 type="button"
                 data-testid="welcome-open"
                 onClick={() => void registry.run(COMMAND_ID.open)}
               >
-                打开 workbook…
+                {t('cmd.open')}
               </button>
               {recentItems.length > 0 && (
-                <section className="recent" data-testid="recent-list" aria-label="最近打开">
-                  <p className="recent-title">最近打开</p>
+                <section className="recent" data-testid="recent-list" aria-label={t('recent.aria')}>
+                  <p className="recent-title">{t('recent.title')}</p>
                   <ul className="recent-items">
                     {recentItems.map((item, index) => (
                       <li
@@ -1403,9 +1528,7 @@ export function App(): JSX.Element {
                           className="recent-open"
                           data-testid={`recent-item-${index}`}
                           title={
-                            item.exists
-                              ? item.path
-                              : `找不到这个目录：${item.path}（点击会移除记录）`
+                            item.exists ? item.path : t('recent.missingTitle', { path: item.path })
                           }
                           onClick={() => void runRecent(item.path)}
                         >
@@ -1416,7 +1539,7 @@ export function App(): JSX.Element {
                                 className="recent-badge"
                                 data-testid={`recent-missing-${index}`}
                               >
-                                找不到
+                                {t('recent.missingBadge')}
                               </span>
                             )}
                           </span>
@@ -1426,46 +1549,56 @@ export function App(): JSX.Element {
                           type="button"
                           className="recent-remove"
                           data-testid={`recent-remove-${index}`}
-                          title="从最近列表移除（不会删除磁盘上的任何东西）"
+                          title={t('recent.removeTitle')}
                           onClick={() => void removeRecent(item.path)}
                         >
-                          从列表移除
+                          {t('recent.remove')}
                         </button>
                       </li>
                     ))}
                   </ul>
                 </section>
               )}
-              <p className="hint">Ctrl/Cmd+N 新建 · Ctrl/Cmd+O 打开</p>
+              <p className="hint">{t('welcome.shortcutHint')}</p>
             </div>
           )}
           {snapshot !== null && sheets.length === 0 && (
             <div className="welcome" data-testid="no-sheets">
               <h1>{snapshot.title}</h1>
-              <p>这个 workbook 还没有表。</p>
+              <p>{t('welcome.noSheets')}</p>
               <button
                 type="button"
                 data-testid="no-sheets-create"
                 disabled={sheetBusy}
                 onClick={() => void createSheet()}
               >
-                新建表
+                {t('action.sheetNew')}
               </button>
-              <p className="hint">新建的表和改动都要 Ctrl/Cmd+S 才落盘。</p>
+              <p className="hint">{t('welcome.noSheetsHint')}</p>
             </div>
           )}
         </div>
         <div className="statusbar" data-testid="statusbar" role="status">
           <span data-testid="status">
-            {status ??
-              (dirtyCount > 0 ? `未保存 ${dirtyCount} 处改动 · Ctrl/Cmd+S 保存` : '已保存')}
+            {status !== null
+              ? textOf(status)
+              : dirtyCount > 0
+                ? t('status.dirtyBar', { count: dirtyCount })
+                : t('status.saved')}
           </span>
         </div>
-        <section className="diagnostics" data-testid="diagnostics" aria-label="诊断">
+        <section
+          className="diagnostics"
+          data-testid="diagnostics"
+          aria-label={t('diagnostics.aria')}
+        >
           <header>
-            <span>诊断</span>
+            <span>{t('diagnostics.title')}</span>
             <span data-testid="diagnostic-summary">
-              {summary.errors} error · {summary.warnings} warn
+              {t('diagnostics.summary', {
+                errors: summary.errors,
+                warnings: summary.warnings,
+              })}
             </span>
           </header>
           {importReport !== null && (
@@ -1479,7 +1612,7 @@ export function App(): JSX.Element {
                 data-testid="discard-details"
                 onClick={() => setShowDiscards((shown) => !shown)}
               >
-                {showDiscards ? '收起详情' : '查看详情'}
+                {showDiscards ? t('discard.hideDetails') : t('discard.showDetails')}
               </button>
             </div>
           )}
@@ -1491,7 +1624,7 @@ export function App(): JSX.Element {
                   data-feature={item.feature}
                 >
                   <span className="message">
-                    {item.sheet} · {item.feature}
+                    {item.sheet} · {discardFeatureLabel(item.feature)}
                   </span>
                   <span className="where">{item.location}</span>
                   <span>{item.detail}</span>
@@ -1516,7 +1649,7 @@ export function App(): JSX.Element {
                 <span className="message">{issue.message}</span>
               </li>
             ))}
-            {issues.length === 0 && <li data-testid="no-issues">没有诊断问题。</li>}
+            {issues.length === 0 && <li data-testid="no-issues">{t('diagnostics.noIssues')}</li>}
           </ul>
         </section>
       </main>
@@ -1526,7 +1659,7 @@ export function App(): JSX.Element {
           className="grid-menu"
           data-testid="grid-context-menu"
           role="menu"
-          aria-label="行 / 列"
+          aria-label={t('gridMenu.aria')}
           style={{ left: gridMenu.x, top: gridMenu.y }}
           onContextMenu={(event) => event.preventDefault()}
         >
@@ -1545,7 +1678,7 @@ export function App(): JSX.Element {
                   void registry.run(id);
                 }}
               >
-                <span>{meta.title}</span>
+                <span>{t(meta.titleKey)}</span>
               </button>
             );
           })}
@@ -1569,7 +1702,7 @@ export function App(): JSX.Element {
                   void registry.run(id);
                 }}
               >
-                <span>{meta.title}</span>
+                <span>{t(meta.titleKey)}</span>
                 {meta.shortcut !== null && (
                   <span className="grid-menu-key">
                     {meta.shortcut.replace('CmdOrCtrl', 'Ctrl')}
@@ -1580,8 +1713,8 @@ export function App(): JSX.Element {
           })}
           <p className="grid-menu-hint" data-testid="grid-menu-hint">
             {gridMenu.kind === 'rows' || gridMenu.kind === 'columns'
-              ? '隐藏 / 取消隐藏作用于当前选中的整行 / 整列'
-              : '加行 / 加列不需要选区；隐藏与取消隐藏要先点列标或行号'}
+              ? t('gridMenu.hintSelected')
+              : t('gridMenu.hintDefault')}
           </p>
         </div>
       )}
@@ -1591,7 +1724,7 @@ export function App(): JSX.Element {
           className="grid-menu"
           data-testid="sheet-context-menu"
           role="menu"
-          aria-label="sheet"
+          aria-label={t('sheetMenu.aria')}
           style={{ left: sheetMenu.x, top: sheetMenu.y }}
           onContextMenu={(event) => event.preventDefault()}
         >
@@ -1605,7 +1738,7 @@ export function App(): JSX.Element {
               beginRename(sheetMenu.dir);
             }}
           >
-            <span>重命名</span>
+            <span>{t('sheetMenu.rename')}</span>
           </button>
           <button
             type="button"
@@ -1617,11 +1750,9 @@ export function App(): JSX.Element {
               beginDelete(sheetMenu.dir);
             }}
           >
-            <span>删除</span>
+            <span>{t('sheetMenu.delete')}</span>
           </button>
-          <p className="grid-menu-hint">
-            删除会把目录移到 .trash/，保存后生效；这两个动作都不在撤销栈里。
-          </p>
+          <p className="grid-menu-hint">{t('sheetMenu.hint')}</p>
         </div>
       )}
 
@@ -1631,16 +1762,19 @@ export function App(): JSX.Element {
           data-testid="sheet-delete-confirm"
           role="dialog"
           aria-modal="true"
-          aria-label="删除 sheet"
+          aria-label={t('sheetDelete.aria')}
         >
           <div className="modal-card">
-            <h2>删除「{deletingTitle}」</h2>
+            <h2>{t('sheetDelete.title', { title: deletingTitle })}</h2>
             <p>
-              这个动作不在撤销栈里：目录会移到 <code>.trash/</code>，保存（Ctrl/Cmd+S）后生效。
-              保存之前还可以取消这一整笔。
+              {t('sheetDelete.bodyBefore')}
+              <code>.trash/</code>
+              {t('sheetDelete.bodyAfter')}
             </p>
             <p className="hint">
-              需要找回时，去 workbook 目录下的 <code>.trash/</code> 里拿回那个目录。
+              {t('sheetDelete.hintBefore')}
+              <code>.trash/</code>
+              {t('sheetDelete.hintAfter')}
             </p>
             <div className="modal-actions">
               <button
@@ -1648,7 +1782,7 @@ export function App(): JSX.Element {
                 data-testid="sheet-delete-cancel"
                 onClick={() => setDeleting(null)}
               >
-                取消
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -1656,7 +1790,7 @@ export function App(): JSX.Element {
                 disabled={sheetBusy}
                 onClick={() => void submitDelete()}
               >
-                移到 .trash/
+                {t('sheetDelete.submit')}
               </button>
             </div>
           </div>
@@ -1669,7 +1803,7 @@ export function App(): JSX.Element {
           choices={conflictChoices}
           confirming={conflictConfirm}
           busy={conflictBusy}
-          error={conflictError}
+          error={conflictError === null ? null : textOf(conflictError)}
           onChoose={chooseConflictSide}
           onAll={chooseAllConflictSides}
           onConfirmMerge={() => void submitConflictMerge()}
@@ -1690,37 +1824,38 @@ export function App(): JSX.Element {
           data-testid="import-prompt"
           role="dialog"
           aria-modal="true"
-          aria-label="导入 xlsx"
+          aria-label={t('importModal.aria')}
         >
           <div className="modal-card">
-            <h2>导入 xlsx</h2>
+            <h2>{t('importModal.title')}</h2>
             <p className="modal-source" data-testid="import-source">
               {importRequest.sourceFile}
             </p>
             <label className="modal-field">
-              <span>新目录名</span>
+              <span>{t('importModal.nameLabel')}</span>
               <input
                 data-testid="import-name"
-                aria-label="新目录名"
+                aria-label={t('importModal.nameLabel')}
                 value={importName}
                 onChange={(event) => setImportName(event.target.value)}
               />
             </label>
             <p className="hint">
-              写入 {importRequest.parentDir} / {importName === '' ? '…' : importName}
-              ，在新窗口打开（当前窗口不动）。 目标已存在且非空会拒写，不会覆盖。
+              {t('importModal.hint', {
+                path: `${importRequest.parentDir} / ${importName === '' ? t('common.ellipsis') : importName}`,
+              })}
             </p>
             {importError !== null && (
               <p className="modal-error" data-testid="import-error" role="alert">
-                {importError}
+                {textOf(importError)}
               </p>
             )}
             <div className="modal-actions">
               <button type="button" data-testid="import-cancel" onClick={cancelImport}>
-                取消
+                {t('common.cancel')}
               </button>
               <button type="button" data-testid="import-submit" onClick={() => void submitImport()}>
-                导入
+                {t('importModal.submit')}
               </button>
             </div>
           </div>

@@ -14,6 +14,8 @@
  * 没有 diff 的保存是纯粹的噪音。“导出”只跟 workbook 走。
  */
 
+import { type MessageKey, t } from './i18n/index.js';
+
 export const COMMAND_ID = {
   newWorkbook: 'workbook.new',
   open: 'workbook.open',
@@ -54,7 +56,8 @@ export interface CommandContext {
 
 export interface CommandMeta {
   readonly id: CommandId;
-  readonly title: string;
+  /** 词表键：菜单与按钮各自用 `t(titleKey)` 解析，不在两处各写一份文案 */
+  readonly titleKey: MessageKey;
   /** Electron accelerator 写法；`null` = 没有快捷键 */
   readonly shortcut: string | null;
   isEnabled(context: CommandContext): boolean;
@@ -64,110 +67,110 @@ export const COMMANDS: readonly CommandMeta[] = [
   {
     // 新建不要求已有 workbook：空状态就是从零开始的入口（菜单与空状态按钮共用这一个 id）。
     id: COMMAND_ID.newWorkbook,
-    title: '新建 workbook…',
+    titleKey: 'cmd.newWorkbook',
     shortcut: 'CmdOrCtrl+N',
     isEnabled: () => true,
   },
   {
     id: COMMAND_ID.open,
-    title: '打开 workbook…',
+    titleKey: 'cmd.open',
     shortcut: 'CmdOrCtrl+O',
     isEnabled: () => true,
   },
   {
     id: COMMAND_ID.reload,
-    title: '重新加载',
+    titleKey: 'cmd.reload',
     shortcut: 'CmdOrCtrl+R',
     isEnabled: (context) => context.hasWorkbook,
   },
   {
     id: COMMAND_ID.save,
-    title: '保存',
+    titleKey: 'cmd.save',
     shortcut: 'CmdOrCtrl+S',
     isEnabled: (context) => context.hasWorkbook && context.dirty,
   },
   {
     // 导入永远开新窗口，所以空状态（还没打开 workbook）也能导入。
     id: COMMAND_ID.importXlsx,
-    title: '导入 xlsx…',
+    titleKey: 'cmd.importXlsx',
     shortcut: null,
     isEnabled: () => true,
   },
   {
     id: COMMAND_ID.exportXlsx,
-    title: '导出 xlsx…',
+    titleKey: 'cmd.exportXlsx',
     shortcut: null,
     isEnabled: (context) => context.hasWorkbook,
   },
   {
     id: COMMAND_ID.selectSheet,
-    title: '切换 sheet',
+    titleKey: 'cmd.selectSheet',
     shortcut: null,
     isEnabled: (context) => context.sheetCount > 0,
   },
   {
     id: COMMAND_ID.nextSheet,
-    title: '下一张 sheet',
+    titleKey: 'cmd.nextSheet',
     shortcut: 'CmdOrCtrl+PageDown',
     isEnabled: (context) => context.sheetCount > 1,
   },
   {
     id: COMMAND_ID.styleBold,
-    title: '加粗',
+    titleKey: 'cmd.styleBold',
     shortcut: 'CmdOrCtrl+B',
     isEnabled: (context) => context.hasWorkbook,
   },
   {
     id: COMMAND_ID.styleItalic,
-    title: '斜体',
+    titleKey: 'cmd.styleItalic',
     shortcut: 'CmdOrCtrl+I',
     isEnabled: (context) => context.hasWorkbook,
   },
   {
     id: COMMAND_ID.styleUnderline,
-    title: '下划线',
+    titleKey: 'cmd.styleUnderline',
     shortcut: 'CmdOrCtrl+U',
     isEnabled: (context) => context.hasWorkbook,
   },
   {
     id: COMMAND_ID.styleStrike,
-    title: '删除线',
+    titleKey: 'cmd.styleStrike',
     shortcut: 'CmdOrCtrl+Shift+X',
     isEnabled: (context) => context.hasWorkbook,
   },
   {
     id: COMMAND_ID.styleWrap,
-    title: '自动换行',
+    titleKey: 'cmd.styleWrap',
     shortcut: null,
     isEnabled: (context) => context.hasWorkbook,
   },
   {
     id: COMMAND_ID.styleSize,
-    title: '字号',
+    titleKey: 'cmd.styleSize',
     shortcut: null,
     isEnabled: (context) => context.hasWorkbook,
   },
   {
     id: COMMAND_ID.styleColor,
-    title: '字体色',
+    titleKey: 'cmd.styleColor',
     shortcut: null,
     isEnabled: (context) => context.hasWorkbook,
   },
   {
     id: COMMAND_ID.styleBg,
-    title: '背景色',
+    titleKey: 'cmd.styleBg',
     shortcut: null,
     isEnabled: (context) => context.hasWorkbook,
   },
   {
     id: COMMAND_ID.styleAlign,
-    title: '水平对齐',
+    titleKey: 'cmd.styleAlign',
     shortcut: null,
     isEnabled: (context) => context.hasWorkbook,
   },
   {
     id: COMMAND_ID.styleValign,
-    title: '垂直对齐',
+    titleKey: 'cmd.styleValign',
     shortcut: null,
     isEnabled: (context) => context.hasWorkbook,
   },
@@ -175,38 +178,38 @@ export const COMMANDS: readonly CommandMeta[] = [
   // 只作用于整行 / 整列选区，走的是同一个 `style.set`——不是 Univer 自己的隐藏命令。
   {
     id: COMMAND_ID.hideRows,
-    title: '隐藏行',
+    titleKey: 'cmd.hideRows',
     shortcut: 'CmdOrCtrl+9',
     isEnabled: (context) => context.hasWorkbook,
   },
   {
     id: COMMAND_ID.hideColumns,
-    title: '隐藏列',
+    titleKey: 'cmd.hideColumns',
     shortcut: 'CmdOrCtrl+0',
     isEnabled: (context) => context.hasWorkbook,
   },
   {
     id: COMMAND_ID.showRows,
-    title: '取消隐藏行',
+    titleKey: 'cmd.showRows',
     shortcut: 'CmdOrCtrl+Shift+9',
     isEnabled: (context) => context.hasWorkbook,
   },
   {
     id: COMMAND_ID.showColumns,
-    title: '取消隐藏列',
+    titleKey: 'cmd.showColumns',
     shortcut: 'CmdOrCtrl+Shift+0',
     isEnabled: (context) => context.hasWorkbook,
   },
   // 末尾扩展（只做末尾，不做中间插入）：行是一行真的数据（写了就不丢），列只在有内容时才存在。
   {
     id: COMMAND_ID.appendRows,
-    title: '在末尾加行',
+    titleKey: 'cmd.appendRows',
     shortcut: null,
     isEnabled: (context) => context.hasWorkbook,
   },
   {
     id: COMMAND_ID.appendColumns,
-    title: '在末尾加列',
+    titleKey: 'cmd.appendColumns',
     shortcut: null,
     isEnabled: (context) => context.hasWorkbook,
   },
@@ -214,6 +217,6 @@ export const COMMANDS: readonly CommandMeta[] = [
 
 export function commandById(id: CommandId): CommandMeta {
   const found = COMMANDS.find((command) => command.id === id);
-  if (found === undefined) throw new Error(`未知命令：${id}`);
+  if (found === undefined) throw new Error(t('common.unknownCommand', { id }));
   return found;
 }

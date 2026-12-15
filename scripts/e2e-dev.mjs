@@ -37,7 +37,9 @@ const userData = mkdtempSync(path.join(tmpdir(), 'sheetdown-e2e-userdata-'));
 const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...files], {
   cwd: ROOT,
   stdio: 'inherit',
-  env: { ...process.env, SHEETDOWN_USER_DATA_DIR: userData },
+  // 现有 e2e 的断言固定按中文文案写：统一把子进程语言钉成 zh-CN。
+  // 语言相关的用例（locale.test.mjs）自己覆盖 SHEETDOWN_LOCALE=en。
+  env: { ...process.env, SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
 });
 
 try {

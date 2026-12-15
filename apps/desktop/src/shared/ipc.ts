@@ -19,6 +19,7 @@ import type {
   Transaction,
   TransactionProblem,
 } from '@sheetdown/model';
+import type { Locale } from './i18n/index.js';
 import type { UpdateState } from './updater.js';
 
 /** IPC 频道名。主进程与 preload 共用，避免字符串各写一份。 */
@@ -77,6 +78,10 @@ export const IPC = {
   updateOpenReleasePage: 'sheetdown:update-open-release-page',
   /** 主进程推送更新状态（检查 / 进度 / 就绪 / 失败） */
   updateStateChanged: 'sheetdown:update-state-changed',
+  /** 渲染层同步取当前界面语言（preload 挂载时一次） */
+  localeGet: 'sheetdown:locale-get',
+  /** 主进程推送界面语言变化（菜单切换之后，渲染层就地重渲染） */
+  localeChanged: 'sheetdown:locale-changed',
 } as const;
 
 /** 主进程推给渲染层的一句话。`level` 只决定用哪种颜色，不改内容。 */
@@ -271,6 +276,8 @@ export type ResolveReloadOutcome =
 
 /** preload 通过 `contextBridge` 暴露给渲染层的全部能力。 */
 export interface SheetdownApi {
+  /** 当前界面语言（preload 同步取一次；之后靠 `onLocaleChanged`） */
+  readonly locale: Locale;
   getSnapshot(): Promise<WorkbookSnapshot | null>;
   /** 新建 workbook：选位置（默认 `untitled`）→ 写 index.sd → 在**当前窗口**打开 */
   newWorkbook(): Promise<NewWorkbookOutcome>;
@@ -311,6 +318,8 @@ export interface SheetdownApi {
   openUpdateReleasePage(): Promise<UpdateState>;
   /** 返回取消订阅的函数 */
   onUpdateStateChanged(listener: (state: UpdateState) => void): () => void;
+  /** 界面语言切换（菜单里改了语言）；返回取消订阅的函数 */
+  onLocaleChanged(listener: (locale: Locale) => void): () => void;
   /** 返回取消订阅的函数 */
   onSnapshotChanged(listener: (snapshot: WorkbookSnapshot | null) => void): () => void;
   /** 最近列表变了（打开 / 新建 / 导入 / 移除 / 清除之后）；返回取消订阅的函数 */

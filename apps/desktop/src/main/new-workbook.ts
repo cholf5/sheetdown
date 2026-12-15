@@ -17,6 +17,7 @@ import {
   sheetNameProblem,
   writeWorkbook,
 } from '@sheetdown/workbook';
+import { t } from '../shared/i18n/index.js';
 
 /** 保存框里预填的目录名。 */
 export const DEFAULT_WORKBOOK_NAME = 'untitled';
@@ -63,18 +64,24 @@ export async function createWorkbookDir(target: string): Promise<string> {
   if (problem !== null) {
     throw new CreateWorkbookError(
       'invalid-name',
-      `workbook 名不合法：${name === '' ? '（空）' : name}（${problem}）`,
+      t('newWorkbook.invalidName', {
+        name: name === '' ? t('common.emptyParens') : name,
+        problem,
+      }),
     );
   }
 
   const kind = await targetKind(trimmed);
   if (kind === 'file') {
-    throw new CreateWorkbookError('target-is-file', `目标已存在且不是目录：${trimmed}`);
+    throw new CreateWorkbookError(
+      'target-is-file',
+      t('newWorkbook.targetIsFile', { target: trimmed }),
+    );
   }
   if (kind === 'non-empty') {
     throw new CreateWorkbookError(
       'target-not-empty',
-      `这个位置已经有东西：${trimmed}（新建 workbook 不会覆盖任何东西；换一个空目录或新目录）`,
+      t('newWorkbook.targetNotEmpty', { target: trimmed }),
     );
   }
 

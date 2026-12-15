@@ -23,6 +23,7 @@ import {
 } from '@sheetdown/workbook';
 import { app, BrowserWindow, ipcMain, Menu, type MenuItemConstructorOptions } from 'electron';
 import { COMMAND_ID, COMMANDS, type CommandContext, commandById } from '../shared/commands.js';
+import { getLocale, type Locale, resolveLocale, setLocale, t } from '../shared/i18n/index.js';
 import {
   type ApplyOutcome,
   type ExportOutcome,
@@ -56,6 +57,7 @@ import {
   saveSession,
   type WorkbookSession,
 } from './session.js';
+import { createSettingsStore, SETTINGS_FILE_NAME } from './settings.js';
 import { createUpdateRuntime, registerUpdaterIpc } from './update-runtime.js';
 
 const isMac = process.platform === 'darwin';
@@ -74,6 +76,8 @@ if (userDataOverride !== undefined && userDataOverride !== '') {
   app.setPath('userData', target);
 }
 const recent = createRecentStore(path.join(app.getPath('userData'), RECENT_FILE_NAME));
+/** 用户设置（界面语言）住在同一个 userData 下，与最近列表同级。 */
+const settings = createSettingsStore(path.join(app.getPath('userData'), SETTINGS_FILE_NAME));
 
 /** 窗口 id → 会话。窗口关掉就随之消失（没有全局"当前 workbook"）。 */
 const sessions = new Map<number, WorkbookSession>();
@@ -116,7 +120,7 @@ async function rememberWorkbook(dir: string): Promise<void> {
   try {
     await recent.record(dir);
   } catch (error) {
-    console.error(`记录最近打开失败：${messageOf(error)}`);
+    console.error(`Failed to record recent workbook: ${messageOf(error)}`);
   }
   await refreshRecentSurfaces();
 }
@@ -142,12 +146,12 @@ async function openRecent(dir: string): Promise<RecentOpenOutcome> {
   if (!(await directoryExists(dir))) {
     await recent.remove(dir);
     await refreshRecentSurfaces();
-    return { status: 'missing', message: `找不到这个 workbook：${dir}（已从最近列表移除）` };
+    return { status: 'missing', message: t('notice.recentMissing', { dir }) };
   }
   const opened = await openDir(dir);
   // `openDir` 不会取消（取消只发生在选目录框里，这里没有框）；类型上收掉那一支。
   if (opened.outcome.status === 'canceled') {
-    return { status: 'error', message: '打开已取消。' };
+    return { status: 'error', message: t('notice.openCanceled') };
   }
   return opened.outcome;
 }
@@ -157,7 +161,7 @@ async function clearRecentList(): Promise<void> {
   await recent.clear();
   await refreshRecentSurfaces();
   const win = BrowserWindow.getFocusedWindow();
-  if (win !== null) notice(win, 'info', '已清除最近打开列表。');
+  if (win !== null) notice(win, 'info', t('notice.recentCleared'));
 }
 
 function contextOf(session: WorkbookSession | null): CommandContext {
@@ -222,7 +226,7 @@ function createWindow(): BrowserWindow {
     const count = session.payload.dirty.length;
     const discard = dialogs.confirmDiscard(
       win,
-      `${session.payload.title} 还有 ${count} 处未保存的改动。关掉窗口会丢掉它们。`,
+      t('dialog.dirtyClose', { title: session.payload.title, count }),
     );
     if (!discard) event.preventDefault();
   });
@@ -329,7 +333,7 @@ function defaultNewWorkbookPath(): string {
  */
 async function newWorkbookIn(win: BrowserWindow | null): Promise<NewWorkbookOutcome> {
   if (win === null || win.isDestroyed()) {
-    return { status: 'error', code: null, message: '找不到发起新建的窗口。' };
+    return { status: 'error', code: null, message: t('error.noNewWindow') };
   }
 
   const session = sessionOf(win);
@@ -337,7 +341,7 @@ async function newWorkbookIn(win: BrowserWindow | null): Promise<NewWorkbookOutc
     const count = session.payload.dirty.length;
     const discard = dialogs.confirmDiscard(
       win,
-      `${session.payload.title} 还有 ${count} 处未保存的改动。新建 workbook 会丢弃它们（不会先保存）。`,
+      t('dialog.dirtyNew', { title: session.payload.title, count }),
     );
     if (!discard) return { status: 'canceled', reason: 'dirty' };
   }
@@ -346,7 +350,7 @@ async function newWorkbookIn(win: BrowserWindow | null): Promise<NewWorkbookOutc
   if (target === null) return { status: 'canceled', reason: 'path' };
   // 对话框期间窗口可能被关掉：不要再往一个死窗口上 bind。
   if (win.isDestroyed()) {
-    return { status: 'error', code: null, message: '发起新建的窗口已经关掉了。' };
+    return { status: 'error', code: null, message: t('error.newWindowClosed') };
   }
 
   let dir: string;
@@ -367,7 +371,7 @@ async function newWorkbookIn(win: BrowserWindow | null): Promise<NewWorkbookOutc
     return {
       status: 'error',
       code: null,
-      message: `已创建 ${dir}，但打不开：${messageOf(error)}`,
+      message: t('error.createdCannotOpen', { dir, detail: messageOf(error) }),
     };
   }
 
@@ -384,13 +388,13 @@ async function newWorkbookIn(win: BrowserWindow | null): Promise<NewWorkbookOutc
 async function reloadWindow(win: BrowserWindow | null): Promise<OpenOutcome> {
   const session = sessionOf(win);
   if (win === null || session === null) {
-    return { status: 'error', message: '还没有打开 workbook。' };
+    return { status: 'error', message: t('error.noWorkbook') };
   }
   if (session.payload.dirty.length > 0) {
     const count = session.payload.dirty.length;
     const discard = dialogs.confirmDiscard(
       win,
-      `${session.payload.title} 还有 ${count} 处未保存的改动。重新加载会丢掉它们。`,
+      t('dialog.dirtyReload', { title: session.payload.title, count }),
     );
     if (!discard) return { status: 'canceled', reason: 'dirty' };
   }
@@ -433,10 +437,7 @@ function saveOutcomeOf(
       snapshot: session.payload,
       conflict,
       code: conflict.units[0]?.change.code ?? 'save/conflict',
-      message:
-        count === 0
-          ? '文件在保存前的一瞬间又被改过：拿不到逐单元的三元，重新加载或稍后再存一次。'
-          : `磁盘上有 ${count} 处改动与本地冲突：一个字节都没有写，逐项选边之后才能保存。`,
+      message: count === 0 ? t('save.conflictNoUnits') : t('save.conflictCount', { count }),
     };
   }
   if (result.failed !== null) {
@@ -444,7 +445,7 @@ function saveOutcomeOf(
       status: 'failed',
       snapshot: session.payload,
       code: result.failed.code ?? null,
-      message: `写入 ${result.failed.file} 失败：${result.failed.message}`,
+      message: t('save.failedWrite', { file: result.failed.file, detail: result.failed.message }),
     };
   }
   const error = result.issues.find((issue) => issue.level === 'error');
@@ -452,7 +453,7 @@ function saveOutcomeOf(
     status: 'blocked',
     snapshot: session.payload,
     code: error?.code ?? 'save/notice',
-    message: error?.message ?? '保存被诊断拦下了：有一处 error 没有解决。',
+    message: error?.message ?? t('save.blocked'),
   };
 }
 
@@ -575,15 +576,18 @@ async function runResolveReload(
 
 function noticeOf(outcome: SaveOutcome): Notice {
   if (outcome.status === 'ok') {
-    const parts = [`已保存 ${outcome.summary.written.length} 个文件`];
+    const parts = [t('save.noticeSaved', { count: outcome.summary.written.length })];
     if (outcome.summary.absorbed.length > 0) {
-      parts.push(`已吸收外部改动 ${outcome.summary.absorbed.length} 处`);
+      parts.push(t('save.noticeAbsorbed', { count: outcome.summary.absorbed.length }));
     }
-    return { level: 'info', message: parts.join('；') };
+    return { level: 'info', message: parts.join(t('common.sentenceSep')) };
   }
   return {
     level: 'error',
-    message: outcome.code === null ? outcome.message : `${outcome.code}：${outcome.message}`,
+    message:
+      outcome.code === null
+        ? outcome.message
+        : t('common.codeMessage', { code: outcome.code, message: outcome.message }),
   };
 }
 
@@ -595,7 +599,7 @@ function noticeOf(outcome: SaveOutcome): Notice {
  */
 async function beginImport(win: BrowserWindow | null): Promise<ImportPlanOutcome> {
   if (win === null) {
-    return { status: 'error', code: null, message: '找不到发起导入的窗口。' };
+    return { status: 'error', code: null, message: t('import.noWindow') };
   }
   const sourceFile = await dialogs.pickXlsxFile(win);
   if (sourceFile === null) return { status: 'canceled' };
@@ -620,7 +624,7 @@ async function runImport(
   request: ImportRequest,
 ): Promise<ImportOutcome> {
   if (win === null) {
-    return { status: 'error', code: null, message: '找不到发起导入的窗口。' };
+    return { status: 'error', code: null, message: t('import.noWindow') };
   }
 
   let outcome: ImportOutcome;
@@ -634,15 +638,16 @@ async function runImport(
   importReports.set(dirKey(outcome.summary.dir), outcome.summary);
   const opened = await openDir(outcome.summary.dir, { alwaysNewWindow: true });
   if (opened.outcome.status !== 'ok' || opened.win === null) {
-    const detail = opened.outcome.status === 'error' ? opened.outcome.message : '未知原因';
+    const detail =
+      opened.outcome.status === 'error' ? opened.outcome.message : t('import.unknownReason');
     return {
       status: 'error',
       code: 'open-failed',
-      message: `已写入 ${outcome.summary.dir}，但新窗口没打开：${detail}`,
+      message: t('import.openFailed', { dir: outcome.summary.dir, detail }),
     };
   }
 
-  notice(win, 'info', `已导入到 ${outcome.summary.dir}（在新窗口打开）`);
+  notice(win, 'info', t('import.done', { dir: outcome.summary.dir }));
   return outcome;
 }
 
@@ -662,20 +667,22 @@ function exportNotice(outcome: ExportOutcome): Notice {
   if (outcome.status === 'ok') {
     return {
       level: 'info',
-      message: `已导出 ${outcome.sheets.length} 个 sheet 到 ${outcome.path}`,
+      message: t('export.noticeDone', { count: outcome.sheets.length, path: outcome.path }),
     };
   }
   if (outcome.status === 'canceled') {
-    if (outcome.reason === 'dirty')
-      return { level: 'info', message: '导出已取消：还没保存的改动没有落盘，不导出。' };
+    if (outcome.reason === 'dirty') return { level: 'info', message: t('export.canceledDirty') };
     if (outcome.reason === 'target-exists') {
-      return { level: 'info', message: '导出已取消：目标文件已存在，没有覆盖。' };
+      return { level: 'info', message: t('export.canceledExists') };
     }
-    return { level: 'info', message: '导出已取消。' };
+    return { level: 'info', message: t('export.canceled') };
   }
   return {
     level: 'error',
-    message: `${outcome.code}：${outcome.message}`,
+    message:
+      outcome.code === null
+        ? outcome.message
+        : t('common.codeMessage', { code: outcome.code, message: outcome.message }),
   };
 }
 
@@ -690,14 +697,14 @@ async function runExport(
   session: WorkbookSession | null,
 ): Promise<ExportOutcome> {
   if (win === null || session === null) {
-    return { status: 'error', code: null, message: '还没有打开 workbook。' };
+    return { status: 'error', code: null, message: t('error.noWorkbook') };
   }
 
   if (session.payload.dirty.length > 0) {
     const count = session.payload.dirty.length;
     const proceed = dialogs.confirmSaveBeforeExport(
       win,
-      `${session.payload.title} 还有 ${count} 处未保存的改动。先保存，再导出这份内容？`,
+      t('dialog.dirtyExport', { title: session.payload.title, count }),
     );
     if (!proceed) return { status: 'canceled', reason: 'dirty' };
 
@@ -706,7 +713,7 @@ async function runExport(
       return {
         status: 'error',
         code: saved.code ?? 'save/failed',
-        message: `保存没成功，导出已中止：${saved.message}`,
+        message: t('export.saveFailed', { detail: saved.message }),
       };
     }
   }
@@ -758,7 +765,7 @@ function recentSubmenu(): MenuItemConstructorOptions {
   const entries = recent.list();
   const items: MenuItemConstructorOptions[] =
     entries.length === 0
-      ? [{ label: '（没有最近打开的 workbook）', enabled: false }]
+      ? [{ label: t('menu.recentEmpty'), enabled: false }]
       : entries.map((entry, index) => ({
           id: recentMenuItemId(index),
           label: entry.name,
@@ -777,11 +784,11 @@ function recentSubmenu(): MenuItemConstructorOptions {
   items.push({ type: 'separator' });
   items.push({
     id: 'recent-clear',
-    label: '清除列表',
+    label: t('menu.recentClear'),
     enabled: entries.length > 0,
     click: () => void clearRecentList(),
   });
-  return { label: '打开最近的', submenu: items };
+  return { label: t('menu.recent'), submenu: items };
 }
 
 function menuTemplate(): MenuItemConstructorOptions[] {
@@ -794,7 +801,7 @@ function menuTemplate(): MenuItemConstructorOptions[] {
 
   const saveItem: MenuItemConstructorOptions = {
     id: save.id,
-    label: save.title,
+    label: t(save.titleKey),
     ...(save.shortcut === null ? {} : { accelerator: save.shortcut }),
     enabled: false,
     click: () => {
@@ -810,7 +817,7 @@ function menuTemplate(): MenuItemConstructorOptions[] {
   const fileMenu: MenuItemConstructorOptions[] = [
     {
       id: newWorkbook.id,
-      label: newWorkbook.title,
+      label: t(newWorkbook.titleKey),
       ...(newWorkbook.shortcut === null ? {} : { accelerator: newWorkbook.shortcut }),
       click: () => {
         const win = BrowserWindow.getFocusedWindow() ?? targetWindow();
@@ -818,31 +825,33 @@ function menuTemplate(): MenuItemConstructorOptions[] {
           if (win.isDestroyed()) return;
           // 菜单（含快捷键）发起时没有调用方接返回值：被拦下 / 失败都要说一句。
           if (outcome.status === 'canceled' && outcome.reason === 'dirty') {
-            notice(win, 'info', '新建已取消：还有未保存的改动。');
+            notice(win, 'info', t('menu.newCanceledDirty'));
           }
           if (outcome.status === 'error') {
             notice(
               win,
               'error',
-              outcome.code === null ? outcome.message : `${outcome.code}：${outcome.message}`,
+              outcome.code === null
+                ? outcome.message
+                : t('common.codeMessage', { code: outcome.code, message: outcome.message }),
             );
           }
           if (outcome.status === 'ok') {
-            notice(win, 'info', `已新建 workbook：${outcome.snapshot.title}`);
+            notice(win, 'info', t('menu.newDone', { title: outcome.snapshot.title }));
           }
         });
       },
     },
     {
       id: open.id,
-      label: open.title,
+      label: t(open.titleKey),
       ...(open.shortcut === null ? {} : { accelerator: open.shortcut }),
       click: () => void openViaDialog(BrowserWindow.getFocusedWindow()),
     },
     recentSubmenu(),
     {
       id: importXlsx.id,
-      label: importXlsx.title,
+      label: t(importXlsx.titleKey),
       click: () => {
         const win = BrowserWindow.getFocusedWindow();
         void beginImport(win).then((outcome) => {
@@ -851,7 +860,9 @@ function menuTemplate(): MenuItemConstructorOptions[] {
             notice(
               win,
               'error',
-              outcome.code === null ? outcome.message : `${outcome.code}：${outcome.message}`,
+              outcome.code === null
+                ? outcome.message
+                : t('common.codeMessage', { code: outcome.code, message: outcome.message }),
             );
             return;
           }
@@ -862,7 +873,7 @@ function menuTemplate(): MenuItemConstructorOptions[] {
     },
     {
       id: exportXlsx.id,
-      label: exportXlsx.title,
+      label: t(exportXlsx.titleKey),
       enabled: false,
       click: () => {
         const win = BrowserWindow.getFocusedWindow();
@@ -874,7 +885,7 @@ function menuTemplate(): MenuItemConstructorOptions[] {
     saveItem,
     {
       id: reload.id,
-      label: reload.title,
+      label: t(reload.titleKey),
       ...(reload.shortcut === null ? {} : { accelerator: reload.shortcut }),
       enabled: false,
       click: () => {
@@ -885,16 +896,41 @@ function menuTemplate(): MenuItemConstructorOptions[] {
         void reloadWindow(win).then((outcome) => {
           if (outcome.status === 'error') notice(win, 'error', outcome.message);
           if (outcome.status === 'canceled' && outcome.reason === 'dirty') {
-            notice(win, 'info', '重新加载已取消：还有未保存的改动。');
+            notice(win, 'info', t('menu.reloadCanceledDirty'));
           }
         });
       },
     },
     { type: 'separator' },
-    { role: 'quit', label: '退出' },
+    { role: 'quit', label: t('menu.quit') },
   ];
 
-  const template: MenuItemConstructorOptions[] = [{ label: '文件', submenu: fileMenu }];
+  // 语言单选：反映当前值，点了立刻切换（重建菜单 + 通知渲染层，不重载页面）。
+  fileMenu.splice(
+    fileMenu.length - 1,
+    0,
+    { type: 'separator' },
+    {
+      label: t('menu.language'),
+      submenu: [
+        {
+          id: 'language-zh-CN',
+          label: t('menu.langZh'),
+          type: 'radio',
+          checked: getLocale() === 'zh-CN',
+          click: () => switchLocale('zh-CN'),
+        },
+        {
+          id: 'language-en',
+          label: t('menu.langEn'),
+          type: 'radio',
+          checked: getLocale() === 'en',
+          click: () => switchLocale('en'),
+        },
+      ],
+    },
+  );
+  const template: MenuItemConstructorOptions[] = [{ label: t('menu.file'), submenu: fileMenu }];
   if (isMac) template.unshift({ role: 'appMenu' });
   return template;
 }
@@ -908,6 +944,24 @@ function noticePair(outcome: SaveOutcome): [Notice['level'], string] {
 function exportNoticePair(outcome: ExportOutcome): [Notice['level'], string] {
   const { level, message } = exportNotice(outcome);
   return [level, message];
+}
+
+/**
+ * 菜单里切换界面语言：当场换词表、重建原生菜单，并把新语言推给所有窗口。
+ *
+ * 不重载页面、不重建会话——渲染层只按新语言就地重渲染，未保存的改动与 dirty 原样保留。
+ * 写入 userData/settings.json（失败只记日志，本次会话的切换仍然生效）。
+ */
+function switchLocale(next: Locale): void {
+  if (getLocale() === next) return;
+  setLocale(next);
+  installApplicationMenu();
+  for (const win of windows) {
+    if (!win.isDestroyed()) win.webContents.send(IPC.localeChanged, next);
+  }
+  void settings.setLocale(next).catch((error: unknown) => {
+    console.error(`Failed to persist settings: ${messageOf(error)}`);
+  });
 }
 
 /**
@@ -958,7 +1012,7 @@ ipcMain.handle(IPC.recentOpen, (_event, target: unknown): Promise<RecentOpenOutc
   if (typeof target !== 'string' || target.trim() === '') {
     return Promise.resolve({
       status: 'error',
-      message: '最近项参数不合法：应当是一个目录路径。',
+      message: t('ipc.recentInvalid'),
     });
   }
   return openRecent(target);
@@ -985,7 +1039,7 @@ ipcMain.handle(IPC.importConfirm, (event, request: unknown): Promise<ImportOutco
     return Promise.resolve({
       status: 'error',
       code: 'invalid-request',
-      message: '导入参数形状不合法：应当是 { sourceFile, parentDir, name }。',
+      message: t('ipc.importInvalid'),
     });
   }
   return runImport(win, request);
@@ -1011,10 +1065,10 @@ ipcMain.handle(IPC.apply, (event, transaction: unknown): ApplyOutcome => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const session = sessionOf(win);
   if (win === null || session === null) {
-    return { status: 'error', message: '还没有打开 workbook。' };
+    return { status: 'error', message: t('error.noWorkbook') };
   }
   if (!isTransaction(transaction)) {
-    return { status: 'error', message: '事务形状不合法：应当是一个 { ops: [...] } 对象。' };
+    return { status: 'error', message: t('ipc.transactionInvalid') };
   }
   const result = applyTransaction(session, transaction);
   if (!result.ok) {
@@ -1036,7 +1090,7 @@ ipcMain.handle(IPC.save, async (event): Promise<SaveOutcome> => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const session = sessionOf(win);
   if (win === null || session === null) {
-    return { status: 'error', snapshot: null, message: '还没有打开 workbook。', code: null };
+    return { status: 'error', snapshot: null, message: t('error.noWorkbook'), code: null };
   }
   // 两种发起方式（渲染层命令 / 菜单快捷键）要拿到同一个面板：冲突一律推送，
   // 渲染层只在一个地方 `onSaveConflict()` 里开面板，不各写一遍。
@@ -1047,13 +1101,13 @@ ipcMain.handle(IPC.resolveMerge, async (event, choices: unknown): Promise<MergeO
   const win = BrowserWindow.fromWebContents(event.sender);
   const session = sessionOf(win);
   if (win === null || session === null) {
-    return { status: 'error', snapshot: null, message: '还没有打开 workbook。', code: null };
+    return { status: 'error', snapshot: null, message: t('error.noWorkbook'), code: null };
   }
   if (!isMergeChoices(choices)) {
     return {
       status: 'error',
       snapshot: session.payload,
-      message: '选边表的形状不合法：应当是一个 { 单元键: "ours" | "theirs" } 对象。',
+      message: t('ipc.mergeChoicesInvalid'),
       code: 'save/conflict',
     };
   }
@@ -1064,7 +1118,7 @@ ipcMain.handle(IPC.resolveReload, (event): Promise<ResolveReloadOutcome> => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const session = sessionOf(win);
   if (win === null || session === null) {
-    return Promise.resolve({ status: 'error', message: '还没有打开 workbook。', code: null });
+    return Promise.resolve({ status: 'error', message: t('error.noWorkbook'), code: null });
   }
   return runResolveReload(win, session);
 });
@@ -1076,7 +1130,7 @@ ipcMain.handle(IPC.resolveKeepMine, (event): Promise<SaveOutcome> => {
     return Promise.resolve({
       status: 'error',
       snapshot: null,
-      message: '还没有打开 workbook。',
+      message: t('error.noWorkbook'),
       code: null,
     });
   }
@@ -1084,8 +1138,19 @@ ipcMain.handle(IPC.resolveKeepMine, (event): Promise<SaveOutcome> => {
 });
 
 void app.whenReady().then(async () => {
-  // 先读最近列表再建菜单：读坏了当空列表（`load()` 自己兜底），不影响启动。
+  // 先读最近列表与设置再定语言、建菜单：读坏了都当默认值（`load()` 自己兜底），不影响启动。
   await recent.load();
+  await settings.load();
+  setLocale(
+    resolveLocale({
+      env: process.env.SHEETDOWN_LOCALE,
+      setting: settings.current().locale,
+      system: app.getLocale(),
+    }),
+  );
+  ipcMain.on(IPC.localeGet, (event) => {
+    event.returnValue = getLocale();
+  });
   installApplicationMenu();
   // 更新是主进程独占的：渲染层只发命令、看状态，没有 require electron-updater 的入口。
   registerUpdaterIpc(createUpdateRuntime(app.getVersion()));

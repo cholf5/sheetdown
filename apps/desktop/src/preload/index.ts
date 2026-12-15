@@ -8,6 +8,7 @@
 
 import type { MergeSide, Transaction } from '@sheetdown/model';
 import { contextBridge, ipcRenderer } from 'electron';
+import type { Locale } from '../shared/i18n/index.js';
 import {
   type ApplyOutcome,
   type ExportOutcome,
@@ -31,6 +32,8 @@ import {
 import type { UpdateState } from '../shared/updater.js';
 
 const api: SheetdownApi = {
+  // 主进程在建窗口之前已经解析好启动语言（env > 设置 > app.getLocale()），这里同步取一次。
+  locale: ipcRenderer.sendSync(IPC.localeGet) as Locale,
   getSnapshot: () => ipcRenderer.invoke(IPC.getSnapshot) as Promise<WorkbookSnapshot | null>,
   newWorkbook: () => ipcRenderer.invoke(IPC.newWorkbook) as Promise<NewWorkbookOutcome>,
   open: () => ipcRenderer.invoke(IPC.open) as Promise<OpenOutcome>,
@@ -92,6 +95,13 @@ const api: SheetdownApi = {
     ipcRenderer.on(IPC.saveConflict, handler);
     return () => {
       ipcRenderer.removeListener(IPC.saveConflict, handler);
+    };
+  },
+  onLocaleChanged: (listener) => {
+    const handler = (_event: unknown, locale: Locale): void => listener(locale);
+    ipcRenderer.on(IPC.localeChanged, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.localeChanged, handler);
     };
   },
   onUpdateStateChanged: (listener) => {

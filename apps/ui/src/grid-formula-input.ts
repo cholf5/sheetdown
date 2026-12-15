@@ -8,6 +8,7 @@
  * 2. **写不对的公式一律拒绝**（`=`、`=A2*`）：写下去只会得到"有源无值"的半成品，
  *    所以不写源、不改值，只提示。语法判定由调用方注入（引擎的 lexer），这里不重复实现一套语法。
  */
+import { t } from '../../desktop/src/shared/i18n';
 
 /** 这段输入是不是公式（只看形状，不算语法）。 */
 export function isFormulaInput(text: string): boolean {
@@ -37,7 +38,5 @@ export function formulaInputProblem(
 
 /** 拒绝公式时给人看的一句话（不写源、不改值，所以必须说清为什么）。 */
 export function formulaProblemMessage(problem: FormulaInputProblem): string {
-  return problem.kind === 'empty'
-    ? '`=` 后面没有内容，这个公式没有写入。'
-    : '这个公式算不了（语法不成立），没有写入。';
+  return problem.kind === 'empty' ? t('formula.inputEmpty') : t('formula.inputSyntax');
 }

@@ -13,6 +13,7 @@ import path from 'node:path';
 import { type DiscardFeature, type DiscardItem, XlsxImportError } from '@sheetdown/model';
 import { createFileSystemStorage, sheetNameProblem, writeWorkbook } from '@sheetdown/workbook';
 import { importXlsxFile } from '@sheetdown/xlsx';
+import { type MessageKey, t } from '../shared/i18n/index.js';
 import type {
   DiscardFeatureCount,
   ImportDiscardReport,
@@ -39,12 +40,12 @@ function hasControlCharacters(value: string): boolean {
  * 不合法就**不写**，不做转义、不改名（改名是用户的决定）。
  */
 export function directoryNameProblem(name: string): string | null {
-  if (name === '') return '目录名不能为空';
-  if (name !== name.trim()) return '目录名不能有首尾空格';
+  if (name === '') return t('importDir.empty');
+  if (name !== name.trim()) return t('importDir.leadingTrailingSpace');
   const sheetProblem = sheetNameProblem(name);
   if (sheetProblem !== null) return sheetProblem;
-  if (ILLEGAL_DIR_CHARS.test(name)) return '目录名不能含 < > : " | ? * 之一';
-  if (hasControlCharacters(name)) return '目录名不能含控制字符';
+  if (ILLEGAL_DIR_CHARS.test(name)) return t('importDir.illegalChars');
+  if (hasControlCharacters(name)) return t('importDir.controlChars');
   return null;
 }
 
@@ -83,17 +84,16 @@ export function summarizeDiscards(items: readonly DiscardItem[]): ImportDiscardR
  * code 来自两处：`XlsxImportError.reason`（容量 / 形状）与 `WriteWorkbookError.code`（写盘）。
  * 没有映射的 code 直接把原始 message 交出去——宁可露技术细节，也不编一句可能不适用的话。
  */
-const FAILURE_MESSAGES: Readonly<Record<string, string>> = {
-  'file-too-large': '文件超过 50 MB，整份拒绝导入（不做静默截断）。',
-  'uncompressed-too-large': '解压后总量超过 200 MB，为防 zip bomb 整份拒绝。',
-  'too-many-sheets': 'sheet 数超过 200，整份拒绝导入。',
-  'sheet-too-large': '某张 sheet 超过 Excel 的行列上限，整份拒绝导入。',
-  'too-many-cells': '总单元格数超过 500 万，整份拒绝导入。',
-  'target-not-empty': '目标目录已存在且不是空 workbook：导入不覆盖任何东西，换一个目录名。',
-  'target-invalid-index': '目标目录里的 index.sd 读不出来（那不是合法 workbook），换一个目录名。',
-  'invalid-sheet-name':
-    '有 sheet 名不能直接当目录名（路径分隔符 / 保留名 / 首尾空白之类），整份拒绝。',
-  'duplicate-sheet-name': '有两张 sheet 重名，整份拒绝导入。',
+const FAILURE_MESSAGE_KEYS: Readonly<Record<string, MessageKey>> = {
+  'file-too-large': 'importFail.fileTooLarge',
+  'uncompressed-too-large': 'importFail.uncompressedTooLarge',
+  'too-many-sheets': 'importFail.tooManySheets',
+  'sheet-too-large': 'importFail.sheetTooLarge',
+  'too-many-cells': 'importFail.tooManyCells',
+  'target-not-empty': 'importFail.targetNotEmpty',
+  'target-invalid-index': 'importFail.targetInvalidIndex',
+  'invalid-sheet-name': 'importFail.invalidSheetName',
+  'duplicate-sheet-name': 'importFail.duplicateSheetName',
 };
 
 function codeOf(error: unknown): string | null {
@@ -107,11 +107,11 @@ function codeOf(error: unknown): string | null {
 
 function failure(code: string | null, error: unknown): ImportOutcome {
   const raw = error instanceof Error ? error.message : String(error);
-  const known = code === null ? undefined : FAILURE_MESSAGES[code];
+  const key = code === null ? undefined : FAILURE_MESSAGE_KEYS[code];
   return {
     status: 'error',
     code,
-    message: known === undefined ? raw : `${known}（目标：${raw}）`,
+    message: key === undefined ? raw : t('import.failWithTarget', { message: t(key), raw }),
   };
 }
 

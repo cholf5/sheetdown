@@ -8,6 +8,7 @@
  * Squirrel.Mac 拒绝），由主进程的 GitHub 检查回答"有没有新版"。
  */
 import { type JSX, useCallback, useEffect, useState } from 'react';
+import { t } from '../../desktop/src/shared/i18n';
 import type { UpdateState } from '../../desktop/src/shared/updater';
 
 function humanBytes(bytes: number): string {
@@ -18,11 +19,11 @@ function humanBytes(bytes: number): string {
   return `${value >= 10 || exponent === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[exponent]}`;
 }
 
-const UNSUPPORTED_TEXT: Record<string, string> = {
-  'not-packaged': '开发版不检查更新。',
-  'linux-not-appimage': '自动更新只支持 AppImage。',
-  'unsupported-platform': '这个平台没有自动更新。',
-};
+const UNSUPPORTED_KEYS = {
+  'not-packaged': 'update.unsupportedNotPackaged',
+  'linux-not-appimage': 'update.unsupportedLinuxNotAppImage',
+  'unsupported-platform': 'update.unsupportedPlatform',
+} as const;
 
 export function UpdatePanel(): JSX.Element {
   const [state, setState] = useState<UpdateState | null>(null);
@@ -65,7 +66,7 @@ export function UpdatePanel(): JSX.Element {
     <div className="update-panel" data-testid="update-panel" aria-live="polite">
       {state.kind === 'unsupported' && (
         <p className="update-note" data-testid="update-unsupported">
-          {UNSUPPORTED_TEXT[state.reason] ?? '这个平台没有自动更新。'}
+          {t(UNSUPPORTED_KEYS[state.reason])}
         </p>
       )}
 
@@ -78,11 +79,11 @@ export function UpdatePanel(): JSX.Element {
             disabled={busy}
             onClick={() => void run(() => window.sheetdown.checkForUpdates())}
           >
-            检查更新
+            {t('update.check')}
           </button>
           {state.kind === 'none' && (
             <p className="update-note" data-testid="update-none">
-              已是最新版本。
+              {t('update.none')}
             </p>
           )}
         </>
@@ -90,14 +91,14 @@ export function UpdatePanel(): JSX.Element {
 
       {state.kind === 'checking' && (
         <button type="button" className="ghost-btn" data-testid="update-check" disabled>
-          检查中…
+          {t('update.checking')}
         </button>
       )}
 
       {state.kind === 'available' && (
         <>
           <p className="update-title" data-testid="update-available">
-            发现新版本 {state.version}
+            {t('update.available', { version: state.version })}
           </p>
           {state.mode === 'auto' ? (
             <button
@@ -106,7 +107,7 @@ export function UpdatePanel(): JSX.Element {
               data-testid="update-download"
               onClick={() => void run(() => window.sheetdown.downloadUpdate())}
             >
-              下载更新
+              {t('update.download')}
             </button>
           ) : (
             <button
@@ -116,20 +117,18 @@ export function UpdatePanel(): JSX.Element {
               disabled={state.releaseUrl === null}
               onClick={() => void run(() => window.sheetdown.openUpdateReleasePage())}
             >
-              打开下载页
+              {t('update.openRelease')}
             </button>
           )}
           <p className="update-note">
-            {state.mode === 'auto'
-              ? '下载完由你决定何时安装。'
-              : 'macOS 未签名版本需要手动下载安装。'}
+            {state.mode === 'auto' ? t('update.noteAuto') : t('update.noteManual')}
           </p>
         </>
       )}
 
       {state.kind === 'downloading' && (
         <>
-          <p className="update-title">正在下载 {state.version}</p>
+          <p className="update-title">{t('update.downloading', { version: state.version })}</p>
           <div
             className="update-progress"
             data-testid="update-progress"
@@ -150,7 +149,7 @@ export function UpdatePanel(): JSX.Element {
       {state.kind === 'ready' && (
         <>
           <p className="update-title" data-testid="update-ready">
-            新版本 {state.version} 已就绪
+            {t('update.ready', { version: state.version })}
           </p>
           <button
             type="button"
@@ -158,9 +157,9 @@ export function UpdatePanel(): JSX.Element {
             data-testid="update-install"
             onClick={() => void run(() => window.sheetdown.installUpdate())}
           >
-            重启并安装
+            {t('update.install')}
           </button>
-          <p className="update-note">不会自动重启；点这个按钮才会安装。</p>
+          <p className="update-note">{t('update.noteInstall')}</p>
         </>
       )}
 
@@ -175,7 +174,7 @@ export function UpdatePanel(): JSX.Element {
             data-testid="update-retry"
             onClick={() => void run(() => window.sheetdown.checkForUpdates())}
           >
-            重试
+            {t('update.retry')}
           </button>
         </>
       )}

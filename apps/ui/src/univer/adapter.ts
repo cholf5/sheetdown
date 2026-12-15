@@ -41,6 +41,7 @@ import {
   LocaleType,
   mergeLocales,
 } from '@univerjs/presets';
+import { t } from '../../../desktop/src/shared/i18n';
 import '@univerjs/preset-sheets-core/lib/index.css';
 import type { ResolvedCellStyle, Transaction } from '@sheetdown/model';
 import { selectorForColumns, selectorForRows } from '@sheetdown/model';
@@ -1217,7 +1218,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   function handleResize(axis: ResizeAxis, params: unknown): boolean {
     if (cancelledResize) {
       cancelledResize = false;
-      notice?.('这次拖拽已取消，宽度没有变化。');
+      notice?.(t('adapter.resizeCanceled'));
       return true;
     }
     const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();

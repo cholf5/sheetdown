@@ -9,6 +9,7 @@
  */
 import type { MergeSide } from '@sheetdown/model';
 import type { JSX } from 'react';
+import { t } from '../../desktop/src/shared/i18n';
 import type { ConflictChoices, ConflictItem, ConflictPanel } from './conflict-panel';
 
 export type ConflictConfirmation = 'reload' | 'keep';
@@ -47,7 +48,9 @@ function sideButton(
       aria-pressed={chosen}
       onClick={() => onChoose(item.key, side)}
     >
-      <span className="conflict-side-title">{side === 'ours' ? '取我的' : '取对方的'}</span>
+      <span className="conflict-side-title">
+        {side === 'ours' ? t('conflict.takeOurs') : t('conflict.takeTheirs')}
+      </span>
       <span className="conflict-side-summary">{text.summary}</span>
       {text.detail.length > 1 && (
         <span className="conflict-side-detail">{text.detail.join('   ·   ')}</span>
@@ -69,13 +72,14 @@ export function ConflictDialog(props: ConflictDialogProps): JSX.Element {
       data-testid="conflict-panel"
       role="dialog"
       aria-modal="true"
-      aria-label="保存冲突"
+      aria-label={t('conflict.aria')}
     >
       <div className="modal-card conflict-card">
-        <h2>保存冲突：{total} 处需要选边</h2>
+        <h2>{t('conflict.title', { total })}</h2>
         <p className="conflict-intro" data-testid="conflict-intro">
-          磁盘上的文件在你打开之后被改过，而这些地方你也改了。<strong>一个字节都还没有写</strong>
-          ：逐项选完才能提交，没有默认边。
+          {t('conflict.introBefore')}
+          <strong>{t('conflict.introStrong')}</strong>
+          {t('conflict.introAfter')}
         </p>
 
         <div className="conflict-quick">
@@ -86,7 +90,7 @@ export function ConflictDialog(props: ConflictDialogProps): JSX.Element {
             disabled={busy}
             onClick={() => props.onAll('ours')}
           >
-            全部取我的
+            {t('conflict.allOurs')}
           </button>
           <button
             type="button"
@@ -95,10 +99,10 @@ export function ConflictDialog(props: ConflictDialogProps): JSX.Element {
             disabled={busy}
             onClick={() => props.onAll('theirs')}
           >
-            全部取对方的
+            {t('conflict.allTheirs')}
           </button>
           <span className="conflict-progress" data-testid="conflict-progress">
-            已选 {chosen} / {total}
+            {t('conflict.progress', { chosen, total })}
           </span>
         </div>
 
@@ -116,13 +120,9 @@ export function ConflictDialog(props: ConflictDialogProps): JSX.Element {
                 {sideButton(item, 'ours', choices[item.key] === 'ours', props.onChoose)}
                 {sideButton(item, 'theirs', choices[item.key] === 'theirs', props.onChoose)}
               </div>
-              {item.whole && (
-                <p className="conflict-whole">
-                  目录级冲突：整张表按选中的一边取，不逐行 / 逐条混着拼。
-                </p>
-              )}
+              {item.whole && <p className="conflict-whole">{t('conflict.whole')}</p>}
               <details className="conflict-base">
-                <summary>基线（base）对比</summary>
+                <summary>{t('conflict.baseSummary')}</summary>
                 <p className="conflict-base-summary" data-testid="conflict-base-summary">
                   {item.base.summary}
                 </p>
@@ -151,7 +151,7 @@ export function ConflictDialog(props: ConflictDialogProps): JSX.Element {
 
         {confirming === 'reload' && (
           <div className="conflict-confirm" data-testid="conflict-reload-confirm-box" role="alert">
-            <p>重新加载会丢掉本地这些改动，磁盘上的文件一个字节都不会变。确定吗？</p>
+            <p>{t('conflict.reloadConfirmBody')}</p>
             <div className="conflict-confirm-actions">
               <button
                 type="button"
@@ -159,7 +159,7 @@ export function ConflictDialog(props: ConflictDialogProps): JSX.Element {
                 data-testid="conflict-reload-cancel"
                 onClick={props.onCancelConfirm}
               >
-                取消
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -168,7 +168,7 @@ export function ConflictDialog(props: ConflictDialogProps): JSX.Element {
                 disabled={busy}
                 onClick={props.onResolveReload}
               >
-                确定重新加载（丢弃本地）
+                {t('conflict.reloadConfirmAction')}
               </button>
             </div>
           </div>
@@ -176,10 +176,7 @@ export function ConflictDialog(props: ConflictDialogProps): JSX.Element {
 
         {confirming === 'keep' && (
           <div className="conflict-confirm" data-testid="conflict-keep-confirm-box" role="alert">
-            <p>
-              保留本地会用你改过的地方覆盖磁盘（没改过的部分仍是磁盘上的）。覆盖之后回不去。
-              确定吗？
-            </p>
+            <p>{t('conflict.keepConfirmBody')}</p>
             <div className="conflict-confirm-actions">
               <button
                 type="button"
@@ -187,7 +184,7 @@ export function ConflictDialog(props: ConflictDialogProps): JSX.Element {
                 data-testid="conflict-keep-cancel"
                 onClick={props.onCancelConfirm}
               >
-                取消
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -196,7 +193,7 @@ export function ConflictDialog(props: ConflictDialogProps): JSX.Element {
                 disabled={busy}
                 onClick={props.onResolveKeepMine}
               >
-                确定覆盖磁盘（保留本地）
+                {t('conflict.keepConfirmAction')}
               </button>
             </div>
           </div>
@@ -211,7 +208,7 @@ export function ConflictDialog(props: ConflictDialogProps): JSX.Element {
               disabled={busy}
               onClick={() => props.onAskConfirm('reload')}
             >
-              重新加载（丢弃本地）
+              {t('conflict.reload')}
             </button>
             <button
               type="button"
@@ -220,7 +217,7 @@ export function ConflictDialog(props: ConflictDialogProps): JSX.Element {
               disabled={busy}
               onClick={() => props.onAskConfirm('keep')}
             >
-              保留本地（覆盖磁盘）
+              {t('conflict.keepMine')}
             </button>
             <button
               type="button"
@@ -229,7 +226,7 @@ export function ConflictDialog(props: ConflictDialogProps): JSX.Element {
               disabled={busy}
               onClick={props.onDismiss}
             >
-              稍后再说
+              {t('conflict.later')}
             </button>
           </div>
           <button
@@ -237,10 +234,12 @@ export function ConflictDialog(props: ConflictDialogProps): JSX.Element {
             className="conflict-submit"
             data-testid="conflict-confirm"
             disabled={disabled}
-            title={disabled ? '还有冲突没有选边（或盘上那份读不全）' : '按选中的边调和，然后保存'}
+            title={
+              disabled ? t('conflict.confirmDisabledTitle') : t('conflict.confirmEnabledTitle')
+            }
             onClick={props.onConfirmMerge}
           >
-            确认并保存
+            {t('conflict.confirmAction')}
           </button>
         </div>
       </div>

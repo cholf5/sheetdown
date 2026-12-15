@@ -13,6 +13,7 @@
  * 不重建工作簿，`B2` 仍然是 `B2`（e2e 钉住）。
  */
 import { type Decl, selectorForColumns, selectorForRows, type Transaction } from '@sheetdown/model';
+import { type MessageKey, t } from '../../desktop/src/shared/i18n';
 import type { StyleSelection } from './grid-style';
 
 export type VisibilityCommand = 'hide-rows' | 'hide-columns' | 'show-rows' | 'show-columns';
@@ -23,15 +24,20 @@ interface CommandSpec {
   readonly axis: VisibilityAxis;
   /** 目标状态：`true` = 隐藏，`false` = 取消隐藏（写取消值 `hidden: false`） */
   readonly hidden: boolean;
-  /** 人话动词，用在提示里 */
-  readonly verb: string;
 }
 
 const SPECS: Readonly<Record<VisibilityCommand, CommandSpec>> = {
-  'hide-rows': { axis: 'rows', hidden: true, verb: '隐藏行' },
-  'hide-columns': { axis: 'columns', hidden: true, verb: '隐藏列' },
-  'show-rows': { axis: 'rows', hidden: false, verb: '取消隐藏行' },
-  'show-columns': { axis: 'columns', hidden: false, verb: '取消隐藏列' },
+  'hide-rows': { axis: 'rows', hidden: true },
+  'hide-columns': { axis: 'columns', hidden: true },
+  'show-rows': { axis: 'rows', hidden: false },
+  'show-columns': { axis: 'columns', hidden: false },
+};
+
+const VERB_KEYS: Readonly<Record<VisibilityCommand, MessageKey>> = {
+  'hide-rows': 'cmd.hideRows',
+  'hide-columns': 'cmd.hideColumns',
+  'show-rows': 'cmd.showRows',
+  'show-columns': 'cmd.showColumns',
 };
 
 export interface VisibilityInput {
@@ -76,28 +82,32 @@ function selectorOf(axis: VisibilityAxis, from: number, count: number): string {
   return axis === 'rows' ? selectorForRows({ from, count }) : selectorForColumns({ from, count });
 }
 
-const AXIS_NAME: Readonly<Record<VisibilityAxis, string>> = { rows: '行', columns: '列' };
-
 export function visibilityTransactionForCommand(input: VisibilityInput): VisibilityOutcome {
   const spec = SPECS[input.command];
   const { selection } = input;
-  const axisName = AXIS_NAME[spec.axis];
+  const verb = t(VERB_KEYS[input.command]);
 
-  if (selection === null) return fail('没有选中单元格。');
+  if (selection === null) return fail(t('style.errNoSelection'));
   // 整行 / 整列以外的选区一律拒绝，不降级成矩形：那是 spec 03 §6 第 3 条的 error。
   if (selection.kind !== spec.axis) {
     return fail(
-      `${spec.verb}只作用于整${axisName}选区：先点${axisName === '行' ? '行号' : '列标'}选中要处理的${axisName}。`,
+      t('visibility.errWrongSelection', {
+        verb,
+        axis: t(spec.axis === 'rows' ? 'axis.row' : 'axis.column'),
+        header: t(spec.axis === 'rows' ? 'axis.rowHeader' : 'axis.columnHeader'),
+      }),
     );
   }
 
   const span = spanOf(selection, spec.axis);
-  if (span.count < 1) return fail('选区为空。');
+  if (span.count < 1) return fail(t('style.errEmptySelection'));
 
   // 表外的行列不写规则：那只会换来一条 `style/selector-out-of-range` 警告。
   const extent = spec.axis === 'rows' ? input.hiddenRows.length : input.hiddenColumns.length;
   if (span.from < 0 || span.from + span.count > extent) {
-    return fail(`选区超出了这张表的${axisName}范围；先选中表内的${axisName}。`);
+    return fail(
+      t(spec.axis === 'rows' ? 'visibility.errOutOfRangeRows' : 'visibility.errOutOfRangeColumns'),
+    );
   }
 
   const flags = spec.axis === 'rows' ? input.hiddenRows : input.hiddenColumns;
@@ -116,12 +126,18 @@ export function visibilityTransactionForCommand(input: VisibilityInput): Visibil
     return fail(error instanceof Error ? error.message : String(error));
   }
 
-  const label = `${axisName} ${selector}`;
+  const label = t('visibility.label', {
+    axis: t(spec.axis === 'rows' ? 'axis.rows' : 'axis.columns'),
+    selector,
+  });
   if (already) {
     return {
       ok: true,
       changed: false,
-      message: `${label} 已经是${spec.hidden ? '隐藏' : '显示'}的。`,
+      message: t('visibility.already', {
+        label,
+        state: t(spec.hidden ? 'visibility.stateHidden' : 'visibility.stateVisible'),
+      }),
     };
   }
 
@@ -130,7 +146,7 @@ export function visibilityTransactionForCommand(input: VisibilityInput): Visibil
     ok: true,
     changed: true,
     selector,
-    message: `已${spec.verb} ${selector}`,
+    message: t('visibility.done', { verb, selector }),
     transaction: {
       ops: [
         {

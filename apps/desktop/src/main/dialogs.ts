@@ -14,6 +14,7 @@ import {
   type OpenDialogOptions,
   type SaveDialogOptions,
 } from 'electron';
+import { t } from '../shared/i18n/index.js';
 
 export interface Dialogs {
   /** 用户取消返回 `null`（不是空串，也不是异常）。 */
@@ -39,22 +40,23 @@ export interface Dialogs {
   confirmOverwrite(parent: BrowserWindow | null, file: string): boolean;
 }
 
-const WORKBOOK_OPTIONS: OpenDialogOptions = {
-  title: '打开 workbook',
-  buttonLabel: '打开',
+// 对话框的文字在每次弹出时按当前界面语言现取：菜单里切了语言，下一次弹框就是新语言。
+const workbookOptions = (): OpenDialogOptions => ({
+  title: t('dialog.workbook.openTitle'),
+  buttonLabel: t('dialog.btnOpen'),
   properties: ['openDirectory'],
-};
+});
 
-const XLSX_OPTIONS: OpenDialogOptions = {
-  title: '导入 xlsx',
-  buttonLabel: '导入',
+const xlsxOptions = (): OpenDialogOptions => ({
+  title: t('dialog.xlsxImportTitle'),
+  buttonLabel: t('dialog.btnImport'),
   properties: ['openFile'],
-  filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }],
-};
+  filters: [{ name: t('dialog.filterXlsx'), extensions: ['xlsx'] }],
+});
 
-const NEW_WORKBOOK_OPTIONS = (defaultPath: string): SaveDialogOptions => ({
-  title: '新建 workbook',
-  buttonLabel: '新建',
+const newWorkbookOptions = (defaultPath: string): SaveDialogOptions => ({
+  title: t('dialog.workbook.newTitle'),
+  buttonLabel: t('dialog.btnNew'),
   defaultPath,
   // 不设 filters：这里选的是**目录**。用户输入的名字就是目录名，见 `createWorkbookDir`。
 });
@@ -70,10 +72,11 @@ function ask(parent: BrowserWindow | null, options: MessageBoxOptions): number {
 export function createDialogs(): Dialogs {
   return {
     async pickWorkbookDir(parent: BrowserWindow | null): Promise<string | null> {
+      const options = workbookOptions();
       const result =
         parent === null
-          ? await dialog.showOpenDialog(WORKBOOK_OPTIONS)
-          : await dialog.showOpenDialog(parent, WORKBOOK_OPTIONS);
+          ? await dialog.showOpenDialog(options)
+          : await dialog.showOpenDialog(parent, options);
       if (result.canceled) return null;
       return result.filePaths[0] ?? null;
     },
@@ -82,7 +85,7 @@ export function createDialogs(): Dialogs {
       parent: BrowserWindow | null,
       defaultPath: string,
     ): Promise<string | null> {
-      const options = NEW_WORKBOOK_OPTIONS(defaultPath);
+      const options = newWorkbookOptions(defaultPath);
       const result =
         parent === null
           ? await dialog.showSaveDialog(options)
@@ -92,10 +95,11 @@ export function createDialogs(): Dialogs {
     },
 
     async pickXlsxFile(parent: BrowserWindow | null): Promise<string | null> {
+      const options = xlsxOptions();
       const result =
         parent === null
-          ? await dialog.showOpenDialog(XLSX_OPTIONS)
-          : await dialog.showOpenDialog(parent, XLSX_OPTIONS);
+          ? await dialog.showOpenDialog(options)
+          : await dialog.showOpenDialog(parent, options);
       if (result.canceled) return null;
       return result.filePaths[0] ?? null;
     },
@@ -105,8 +109,8 @@ export function createDialogs(): Dialogs {
       defaultPath: string | null,
     ): Promise<string | null> {
       const options: OpenDialogOptions = {
-        title: '导入到哪个目录（会在这里新建一棵 workbook 目录）',
-        buttonLabel: '选这里',
+        title: t('dialog.parentDirTitle'),
+        buttonLabel: t('dialog.btnChooseHere'),
         properties: ['openDirectory', 'createDirectory'],
         ...(defaultPath === null ? {} : { defaultPath }),
       };
@@ -123,10 +127,10 @@ export function createDialogs(): Dialogs {
       defaultPath: string,
     ): Promise<string | null> {
       const options = {
-        title: '导出 xlsx',
-        buttonLabel: '导出',
+        title: t('dialog.xlsxExportTitle'),
+        buttonLabel: t('dialog.btnExport'),
         defaultPath,
-        filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }],
+        filters: [{ name: t('dialog.filterXlsx'), extensions: ['xlsx'] }],
       };
       const result =
         parent === null
@@ -140,9 +144,9 @@ export function createDialogs(): Dialogs {
       return (
         ask(parent, {
           type: 'warning',
-          title: '有未保存的改动',
+          title: t('dialog.discardTitle'),
           message,
-          buttons: ['取消', '放弃改动'],
+          buttons: [t('common.cancel'), t('dialog.discardButton')],
           defaultId: 0,
           cancelId: 0,
           noLink: true,
@@ -154,10 +158,10 @@ export function createDialogs(): Dialogs {
       return (
         ask(parent, {
           type: 'warning',
-          title: '导出前需要先保存',
+          title: t('dialog.saveBeforeExportTitle'),
           message,
-          detail: '导出的内容只来自当前这份快照；没有保存的改动必须落盘，才谈得上"导出的是什么"。',
-          buttons: ['取消', '保存并导出'],
+          detail: t('dialog.saveBeforeExportDetail'),
+          buttons: [t('common.cancel'), t('dialog.saveBeforeExportButton')],
           defaultId: 0,
           cancelId: 0,
           noLink: true,
@@ -169,10 +173,10 @@ export function createDialogs(): Dialogs {
       return (
         ask(parent, {
           type: 'warning',
-          title: '目标文件已存在',
-          message: `目标文件已存在：${file}`,
-          detail: '默认不覆盖（与 sd export 一致）。要覆盖就点"覆盖"。',
-          buttons: ['取消', '覆盖'],
+          title: t('dialog.overwriteTitle'),
+          message: t('dialog.overwriteMessage', { file }),
+          detail: t('dialog.overwriteDetail'),
+          buttons: [t('common.cancel'), t('dialog.overwriteButton')],
           defaultId: 0,
           cancelId: 0,
           noLink: true,

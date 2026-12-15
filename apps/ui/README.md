@@ -393,3 +393,28 @@ Univer 侧只拆了两道闸：`workbook.setEditable(true)`，以及不渲染工
 5. 跨表引用的 UI（`Sheet2!A1` 这种选择器）、公式拖拽填充、共享公式展开都不做。
 6. **sheet 的新建 / 改名 / 删除不在撤销栈里**：删除要 `Ctrl/Cmd+S` 之后才真的进 `.trash/`，
    恢复也只能去 `.trash/` 里拿；改名 / 删除之后，引用旧目录名的公式只收到一条警告，不会自动改。
+
+## 界面语言（i18n）
+
+界面 chrome 中英双语，词表在 `apps/desktop/src/shared/i18n/`（`zh-CN.ts` / `en.ts` / `index.ts`），
+主进程与渲染层共用；不引第三方依赖。命令元数据只存 `titleKey`（`shared/commands.ts`），菜单与
+按钮各自 `t(titleKey)` 解析。启动语言按 `SHEETDOWN_LOCALE` > `userData/settings.json` >
+`app.getLocale()` 解析（`zh*` → `zh-CN`，其余 `en`）；`SHEETDOWN_LOCALE` 只用于 e2e 与排查。
+菜单「语言 / Language」切换当场生效：重建原生菜单 + 通知渲染层重渲染，不 reload、不丢未保存改动、
+不重建文档；应用内提示文案存词表键，状态栏也会跟着换语言。对话框标题 / 按钮 / 过滤器每次弹出时现取。
+决定与取舍见 `docs/decisions.md` ADR-009。
+
+### 没翻的例外（只有库层诊断）
+
+界面自身不再硬编码中文文案：在 `apps/ui/src` / `apps/desktop/src` 里搜中文只会命中注释、
+词表本身（`shared/i18n/zh-CN.ts`）以及 `App.tsx` 里 `DiscardFeature` 的原始键值映射表。
+下列**库层**输出按原样展示，不翻译（下一刀再做）：
+
+- `@sheetdown/check` 的诊断消息（`CheckIssue.message` / `code`），以及 `sd check` 同源的输出；
+- `Document` / `@sheetdown/workbook` 的错误与警告：`Document.apply` 拒单的 `problem.message`、
+  `DocumentOpenError`、`sheet.rename` 的旧名公式警告、`sheetNameProblem` 的目录名规则原文、
+  `save()` 产生的 issues / 错误消息；`save/dir-taken` 等 code 标识本身也保持原样；
+- `@sheetdown/xlsx` 的导入 / 导出库层消息：`XlsxImportError.message` / `XlsxExportError.message`
+  原文，以及导入丢弃报告里 `DiscardItem.detail` 的原文（`DiscardFeature` 的原始词汇值是中文，
+  界面只在显示摘要 / 特性名时映射成当前语言，不改库层类型）；
+- 文档（`docs/`、`spec/`）与开发日志不在此列，不做翻译。
