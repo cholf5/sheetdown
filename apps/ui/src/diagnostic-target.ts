@@ -21,6 +21,14 @@ const CELL_ISSUE_CODES = new Set([
   'formula/ref-self',
   'formula/ref-cycle',
   'formula/ref-unparsed',
+  'schema/type-mismatch',
+  'schema/required',
+  'schema/enum',
+  'schema/range',
+  'schema/unknown-column',
+  'header/duplicate-column',
+  'header/empty-column',
+  'header/row-too-wide',
 ]);
 
 /** 诊断携带的机器可读目标格；不带就返回 `null`（该条不可点）。 */

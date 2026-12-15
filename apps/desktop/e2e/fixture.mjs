@@ -924,3 +924,87 @@ export async function createCleanFormulaRefsFixtureWorkbook() {
     },
   };
 }
+
+/**
+ * schema adapter e2e 夹具：`items` 表带一份合法的 `schema.toml`，数据故意种满每类违规；
+ * 另一张 `broken` 表种表头三码（重复列名 / 空表头 / 行比表头宽）。
+ *
+ * `withSchema: false` 时不写 `schema.toml`（用来验证删掉 schema 后零 schema 诊断）。
+ */
+export async function createSchemaFixtureWorkbook(options = {}) {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-schema-e2e-'));
+  const dir = path.join(root, options.name ?? 'schema-book');
+
+  const schemaText = `version = 1
+
+[sheets.items]
+id = { type = "int", required = true }
+name = { type = "string", required = true }
+rarity = { type = "enum", values = ["common", "rare", "epic"], required = true }
+hp = { type = "int", min = 0, max = 100 }
+drop_rate = { type = "float", min = 0, max = 1 }
+boss = { type = "bool" }
+ghost = { type = "string" }
+`;
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'items',
+        rows: [
+          row('id', 'name', 'rarity', 'hp', 'drop_rate', 'boss'),
+          row('x', '史莱姆', 'legendary', 120, 0.5, 'true'),
+          row(2, '', 'rare', 50, 1.5, 'maybe'),
+          row(3, '哥布林', 'epic', 10, 0.25, 'false'),
+        ],
+      },
+      {
+        name: 'broken',
+        rows: [row('id', '', 'id'), row(1, 'a', 'b', 'c')],
+      },
+    ],
+  });
+
+  const schemaPath = path.join(dir, 'schema.toml');
+  if (options.withSchema !== false) await writeFile(schemaPath, schemaText, 'utf8');
+
+  return {
+    dir,
+    schemaPath,
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
+ * schema 修复回路夹具：只有两个违规格（A2 类型不对、B2 越界），方便在桌面端逐个修好。
+ */
+export async function createSchemaFixFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-schema-fix-e2e-'));
+  const dir = path.join(root, 'schema-fix');
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'items',
+        rows: [row('id', 'hp'), row('x', -5)],
+      },
+    ],
+  });
+  await writeFile(
+    path.join(dir, 'schema.toml'),
+    'version = 1\n[sheets.items]\nid = { type = "int", required = true }\nhp = { type = "int", min = 0 }\n',
+    'utf8',
+  );
+
+  return {
+    dir,
+    async data() {
+      return readFile(path.join(dir, 'items', 'data.tsv'));
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}

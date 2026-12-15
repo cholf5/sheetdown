@@ -35,7 +35,7 @@
 
 ### ADR-004：外部 schema 适配，不进 workbook 格式
 
-- **状态**：已采纳
+- **状态**：已采纳（schema 适配器第一版见 ADR-015）
 - **决策**：列类型、必填、枚举、范围等校验来自可选的外部 schema（`SchemaAdapter`），默认无 schema，
   可接 Luban 或自定义 JSON / TOML；schema 不进格式。
 - **理由**：保持格式简单；不同项目的 schema 来源差异很大，绑进格式会拖住所有人。
@@ -299,3 +299,40 @@
   - 含扫描器不认识写法的公式只得到 `ref-unparsed`（其余引用问题可能漏报，但会明确提示该条未验证）。
   - 诊断面板里 `formula/ref-*` 的 `sheet` 是目标表而不是 `file` 所在的公式表；公式所属格写在消息里。
   - 设计口径见 `spec/codes.md` 与 `apps/ui/README.md` 的「诊断面板」。
+### ADR-015：schema 适配器第一版 —— 只读 `schema.toml`，诊断默认 warn
+
+- **状态**：已采纳（2026-12-15）；补充 ADR-004（把"等外部适配器验证需求再说"落到第一版实现）
+- **决策**：
+  1. schema 放 `<workbook>/schema.toml`，**只读、非受管文件**：它是普通根目录文件（spec 01 §1 / §10），
+     Document 不写它、SavePlan 不管它、不参与 dirty；删了就当没有 schema。文件不存在时零 schema 诊断，
+     行为与之前一致。**schema 不进 workbook 格式语义**（ADR-004 的方向不变）。
+  2. 第一版表达能力：列类型 `string` / `int` / `float` / `bool` / `enum`、`required`（空白算空）、
+     enum `values`、数值 `min` / `max`（闭区间）与未知列（schema 写了表头没有的列）；schema 没提到的列不校验。
+     坏文件只报一条 `schema/bad-file`，整个 schema 当不存在，不拿半个 schema 校验。
+  3. 表头一致性不依赖 schema，有表就跑：重复列名（`header/duplicate-column`）、空表头
+     （`header/empty-column`）、某行比表头宽（`header/row-too-wide`）。
+  4. **schema / 表头诊断一律 `warn`，绝不阻断保存**：`buildSavePlan` 只把 `error` 当闸门，
+     蹲坑保存必须随时能存；桌面端照常展示、可跳转到单元格 / 表头行。
+  5. CI 硬失败走 **CLI 开关 `sd check --strict-schema`**：只把 `schema/*` 与 `header/*` 提升为
+     非零退出，不改 level、不改 `--json` v1 字段形状、不改变文档完整性类 error 的语义。
+  6. 每条诊断带 `sheet` / `row` / `col`（1 起算），消息包含列名 + 坐标 + 值 + 期望，可直接照着改。
+     诊断复用现有 `CheckIssue` 字段形状，不新增 JSON 字段。
+- **理由**：
+  - ADR-004 已经把 schema 定为可选外部适配；把它做成根目录普通文件而不是受管文件，既不用改冻结的
+    format v2，也不会让没有 schema 的项目多出任何写盘 / dirty 变化。
+  - 诊断默认 warn 是产品底线：schema 是辅助质检，不能变成策划蹲坑时"改不动保存"的墙。
+  - 选 CLI 开关而不是 schema 文件里写 `strict = true`：schema 描述数据形状、可能被多个项目 / 本机与 CI
+    共用，而"要不要把警告当失败"是调用场景的策略。同一份只读 schema 在本地开发可以看 warn、在 CI 加
+    `--strict-schema` 硬失败，不需要为 CI 复制或修改 schema 文件。
+  - 表头三码独立于 schema，因为重复列名 / 空表头 / 行超宽即使没有 schema 也会把下游导表搞坏。
+- **替代方案**：
+  - schema 作为 workbook 受管文件（architecture 里留的 RFC 项）：会改冻结格式语义、引入写盘 / 冲突 /
+    撤销问题；拒绝，继续走 RFC。
+  - `strict = true` 写在 schema.toml：把 CI 策略混进共享只读数据契约，本地改 strict 还会产生 schema diff；拒绝。
+  - 把 schema 违规设为 error：会被 `buildSavePlan` 的 error 闸门拦下保存；拒绝。
+  - 本版不做：列引用其他表、跨表约束、唯一性约束、默认值填充、从表生成 schema、Luban 直读；留给下一轮。
+- **后果**：
+  - 没有 schema 的 workbook 只多出表头一致性检查（正常表头零诊断）；`sd check` / 桌面端诊断面板能看见
+    schema 与表头问题，但退出码与保存默认不受影响；CI 需要显式加 `--strict-schema`。
+  - `schema/unknown-sheet` 是本轮顺手补的提示码（schema 写了不存在的表），同样是 warn、不可跳转。
+  - 设计全文见 [`docs/design/schema.md`](design/schema.md)。

@@ -33,6 +33,9 @@ export interface RunIo {
 const USAGE = `用法：
   sd check <目录>                人读输出
   sd check <目录> --json         输出 sd check --json 契约（version 1）
+  sd check <目录> --strict-schema
+                                 把 schema/* 与 header/* 类诊断当失败（退出码 1）；
+                                 可与其他选项同用，不改它们的 level / JSON 字段
   sd fmt <目录>                  把受管文件写成规范形态（已有 error 就不动）
   sd fmt <目录> --check          只检查不写：已规范 0，需要格式化 1
   sd init <目录>                 建一个最小 workbook（只写 index.sd，不编示例表）
@@ -63,6 +66,8 @@ interface ParsedArgs {
   readonly force: boolean;
   /** `--check`：只检查不写（只有 `sd fmt` 认它） */
   readonly dryRun: boolean;
+  /** `--strict-schema`：只给 `sd check`；schema/* 与 header/* 也返回非零退出 */
+  readonly strictSchema: boolean;
   readonly problem: string | null;
 }
 
@@ -71,6 +76,7 @@ function parseArgs(args: readonly string[]): ParsedArgs {
   let json = false;
   let force = false;
   let dryRun = false;
+  let strictSchema = false;
   for (const arg of args) {
     if (arg === '--json') {
       json = true;
@@ -84,11 +90,20 @@ function parseArgs(args: readonly string[]): ParsedArgs {
       dryRun = true;
       continue;
     }
+    if (arg === '--strict-schema') {
+      strictSchema = true;
+      continue;
+    }
     if (arg.startsWith('-'))
-      return { positional, json, force, dryRun, problem: `未知参数：${arg}` };
+      return { positional, json, force, dryRun, strictSchema, problem: `未知参数：${arg}` };
     positional.push(arg);
   }
-  return { positional, json, force, dryRun, problem: null };
+  return { positional, json, force, dryRun, strictSchema, problem: null };
+}
+
+/** `--strict-schema` 只提升 schema 与表头类诊断；文档完整性类 error 的语义不变。 */
+function isStrictSchemaCode(code: string): boolean {
+  return code.startsWith('schema/') || code.startsWith('header/');
 }
 
 const columnsOf = (rows: readonly (readonly unknown[])[]): number => rows[0]?.length ?? 0;
@@ -177,7 +192,11 @@ async function runCheck(args: readonly string[], io: RunIo): Promise<number> {
 
   const report = await checkWorkbook(createFileSystemStorage(), target);
   io.stdout(parsed.json ? formatJson(report) : formatHuman(report));
-  return report.summary.errors > 0 ? EXIT_ERRORS : EXIT_OK;
+  if (report.summary.errors > 0) return EXIT_ERRORS;
+  if (parsed.strictSchema && report.issues.some((issue) => isStrictSchemaCode(issue.code))) {
+    return EXIT_ERRORS;
+  }
+  return EXIT_OK;
 }
 
 async function runImport(args: readonly string[], io: RunIo): Promise<number> {
@@ -186,8 +205,8 @@ async function runImport(args: readonly string[], io: RunIo): Promise<number> {
     io.stderr(`${parsed.problem}\n${USAGE}`);
     return EXIT_USAGE;
   }
-  if (parsed.force || parsed.dryRun) {
-    io.stderr(`import 不接受 --force / --check（目标非空就是不导）\n${USAGE}`);
+  if (parsed.force || parsed.dryRun || parsed.strictSchema) {
+    io.stderr(`import 不接受 --force / --check / --strict-schema（目标非空就是不导）\n${USAGE}`);
     return EXIT_USAGE;
   }
   if (parsed.positional.length !== 2) {
@@ -241,8 +260,10 @@ async function runExport(args: readonly string[], io: RunIo): Promise<number> {
     io.stderr(`${parsed.problem}\n${USAGE}`);
     return EXIT_USAGE;
   }
-  if (parsed.json || parsed.dryRun) {
-    io.stderr(`export 没有 --json / --check（导出的结果就是那个 xlsx 文件）\n${USAGE}`);
+  if (parsed.json || parsed.dryRun || parsed.strictSchema) {
+    io.stderr(
+      `export 没有 --json / --check / --strict-schema（导出的结果就是那个 xlsx 文件）\n${USAGE}`,
+    );
     return EXIT_USAGE;
   }
   if (parsed.positional.length !== 2) {
@@ -332,6 +353,10 @@ async function runFmt(args: readonly string[], io: RunIo): Promise<number> {
     io.stderr(`fmt 不接受 --force\n${USAGE}`);
     return EXIT_USAGE;
   }
+  if (parsed.strictSchema) {
+    io.stderr(`fmt 不接受 --strict-schema（它是 sd check 的开关）\n${USAGE}`);
+    return EXIT_USAGE;
+  }
   if (parsed.positional.length !== 1) {
     io.stderr(USAGE);
     return EXIT_USAGE;
@@ -392,8 +417,8 @@ async function runInit(args: readonly string[], io: RunIo): Promise<number> {
     io.stderr(`${parsed.problem}\n${USAGE}`);
     return EXIT_USAGE;
   }
-  if (parsed.json || parsed.force || parsed.dryRun) {
-    io.stderr(`init 不接受 --json / --force / --check\n${USAGE}`);
+  if (parsed.json || parsed.force || parsed.dryRun || parsed.strictSchema) {
+    io.stderr(`init 不接受 --json / --force / --check / --strict-schema\n${USAGE}`);
     return EXIT_USAGE;
   }
   if (parsed.positional.length !== 1) {

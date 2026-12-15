@@ -18,4 +18,17 @@ export {
   type FormulaReferenceIssueCode,
   type FormulaReferenceSheet,
 } from './formula-references.js';
+export {
+  checkHeaderConsistency,
+  checkSchemaData,
+  checkSchemaSource,
+  type ParsedSchema,
+  parseSchema,
+  SCHEMA_FILE,
+  type SchemaColumnRule,
+  type SchemaColumnType,
+  type SchemaDocument,
+  type SchemaSheetData,
+  type SchemaSheetRules,
+} from './schema.js';
 export { managedFileSemanticsEqual } from './semantics.js';

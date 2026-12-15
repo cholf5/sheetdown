@@ -141,3 +141,72 @@ describe('JSON 输出', () => {
     expect(human.code).toBe(machine.code);
   });
 });
+
+describe('--strict-schema', () => {
+  async function schemaWorkbook(): Promise<void> {
+    await write('index.sd', 'version = 2\n');
+    await write('items/data.tsv', 'id\trarity\n1\tlegendary\n');
+    await write(
+      'schema.toml',
+      'version = 1\n[sheets.items]\nrarity = { type = "enum", values = ["common", "rare"] }\n',
+    );
+  }
+
+  it('默认把 schema/header 诊断当 warn：退出码 0', async () => {
+    await schemaWorkbook();
+    const { code, out, err } = await check([]);
+    expect(code).toBe(0);
+    expect(out).toContain('[warn]');
+    expect(out).toContain('不在枚举 common/rare 里');
+    expect(err).toBe('');
+  });
+
+  it('带 --strict-schema 时 schema/header 诊断非零退出；JSON 仍是 v1 形状、level 仍是 warn', async () => {
+    await schemaWorkbook();
+    const strict = await check(['--strict-schema']);
+    expect(strict.code).toBe(1);
+    expect(strict.out).toContain('不在枚举 common/rare 里');
+
+    const strictJson = await check(['--json', '--strict-schema']);
+    expect(strictJson.code).toBe(1);
+    const report = JSON.parse(strictJson.out) as {
+      version: number;
+      issues: { level: string; code: string }[];
+      summary: { errors: number; warnings: number };
+    };
+    expect(report.version).toBe(1);
+    expect(report.summary.errors).toBe(0);
+    expect(report.summary.warnings).toBe(1);
+    expect(report.issues[0]).toMatchObject({ level: 'warn', code: 'schema/enum' });
+  });
+
+  it('strict 只提升 schema/header：普通 warn、以及文档 error 的既有语义都不变', async () => {
+    await write('index.sd', 'version = 2\n');
+    await write('a/data.tsv', 'id\n1\n');
+    await write('a/meta.toml', 'hidden = true\n');
+    expect((await check(['--strict-schema'])).code).toBe(0);
+
+    await write('a/data.tsv', 'id\\q\n');
+    expect((await check([])).code).toBe(1);
+    expect((await check(['--strict-schema'])).code).toBe(1);
+  });
+
+  it('表头诊断也受 strict 影响；clean 工作簿 strict 仍 0', async () => {
+    await write('index.sd', 'version = 2\n');
+    await write('items/data.tsv', 'id\tid\n1\t2\n');
+    expect((await check([])).code).toBe(0);
+    const strict = await check(['--strict-schema']);
+    expect(strict.code).toBe(1);
+    expect(strict.out).toContain('表头列名 “id” 与第 1 列重名');
+
+    await write('items/data.tsv', 'id\tname\n1\t2\n');
+    expect((await check(['--strict-schema'])).code).toBe(0);
+  });
+
+  it('其它命令不接受 --strict-schema（用法错 → 2）', async () => {
+    await write('index.sd', 'version = 2\n');
+    const captured = capture();
+    expect(await run(['fmt', root, '--strict-schema'], captured.io)).toBe(2);
+    expect(captured.stderr()).toContain('--strict-schema');
+  });
+});

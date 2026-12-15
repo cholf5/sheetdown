@@ -193,7 +193,7 @@ xlsx → `ImportResult` + 丢弃报告 → Document；Document → xlsx（公式
 
 - v2 冻结；不读 v1；`sd migrate` 不进入 v0.1。
 - 已知不支持：合并单元格、条件格式、数字格式、共享公式从属格（v0.1 后展开）、外部引用、数组公式、命名区域。
-- RFC 清单（先不做）：schema 作为 workbook 受管文件（`schema.toml`）；外部工作簿引用、数组公式、命名区域；公式进 `data.tsv` / 下游导表带公式（不建议）；按列 / 按行拆文件（不建议）。
+- RFC 清单（先不做）：schema 作为 workbook 受管文件（`schema.toml`；第一版外部只读 `schema.toml` 已由 ADR-015 落地，不是受管文件）；外部工作簿引用、数组公式、命名区域；公式进 `data.tsv` / 下游导表带公式（不建议）；按列 / 按行拆文件（不建议）。
 
 ## 9. 质量与验证
 

@@ -4,7 +4,7 @@
  * 一个 sheet 出错不中断整轮读取：坏的那个进 issues，其他 sheet 照常读出来。
  */
 
-import { checkFormulaReferences } from '@sheetdown/check';
+import { checkFormulaReferences, checkSchemaSource, SCHEMA_FILE } from '@sheetdown/check';
 import {
   checkFormulas,
   checkStyle,
@@ -205,6 +205,13 @@ export async function openWorkbook(storage: Storage, dir: string): Promise<Opene
       row: issue.targetRow,
       column: issue.targetCol,
     });
+  }
+
+  // 表头一致性（有表就跑）与可选的根目录 schema.toml（只读、非受管文件）。
+  // 文件不存在 = 不校验 schema，行为与没有这个能力时一致。
+  const schemaSource = await storage.readText(joinPath(dir, SCHEMA_FILE));
+  for (const issue of checkSchemaSource(schemaSource, sheets)) {
+    issues.push(issue);
   }
 
   if (sheets.length === 0) {

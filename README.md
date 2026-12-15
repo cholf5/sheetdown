@@ -32,6 +32,7 @@
 ```
 demo/
   index.sd              # workbook 标记
+  schema.toml           # 可选：外部 schema（只读、非受管文件）
   items/
     data.tsv            # 数据，真相源
     style.css           # 受限 CSS，样式
@@ -48,6 +49,21 @@ id	name	hp	atk
 1	史莱姆	30	5
 2	哥布林	50	8
 ```
+
+可选的 `schema.toml` 放在 workbook 根目录，只做外部校验、不进格式语义（删掉就不校验）：
+
+```toml
+version = 1
+
+[sheets.items]
+id = { type = "int", required = true }
+name = { type = "string", required = true }
+rarity = { type = "enum", values = ["common", "rare", "epic"] }
+hp = { type = "int", min = 0, max = 100 }
+```
+
+schema 违规与表头一致性诊断都是 `warn`，绝不阻断保存；CI 需要硬失败时用 `sd check <目录> --strict-schema`。
+详见 [`docs/design/schema.md`](docs/design/schema.md)。
 
 格式版本 **v2 已冻结**：语义不再变更，扩展走 RFC。规范正文放在 [`spec/`](spec/)，当前待补
 （先文件布局，再 `data.tsv` / `style.css` / `meta.toml` / `formula.tsv`，最后诊断码）。

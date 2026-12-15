@@ -27,6 +27,37 @@ describe('diagnosticCellTarget', () => {
     }
   });
 
+  it('schema 与表头类诊断带格坐标；schema/bad-file 不带', () => {
+    for (const code of [
+      'schema/type-mismatch',
+      'schema/required',
+      'schema/enum',
+      'schema/range',
+      'schema/unknown-column',
+      'header/duplicate-column',
+      'header/empty-column',
+      'header/row-too-wide',
+    ]) {
+      expect(diagnosticCellTarget(issue({ code, file: 'items/data.tsv', sheet: 'items' }))).toEqual(
+        {
+          sheet: 'items',
+          row: 2,
+          col: 3,
+        },
+      );
+    }
+    expect(
+      diagnosticCellTarget({
+        level: 'warn',
+        code: 'schema/bad-file',
+        file: 'schema.toml',
+        row: 2,
+        col: 1,
+        message: 'x',
+      }),
+    ).toBeNull();
+  });
+
   it('不带格坐标的码 / 缺字段 / 非法坐标 → null（不解析文案）', () => {
     const notVerified: CheckIssue = {
       level: 'warn',

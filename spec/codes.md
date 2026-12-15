@@ -27,7 +27,10 @@ sheet/unknown-key            tsv/literal-edge-space      tsv/escaped-quote
 style/empty-sheet            style/selector-out-of-range formula/empty-file
 formula/out-of-range         formula/not-verified        layout/not-canonical
 formula/ref-sheet-missing    formula/ref-self             formula/ref-cycle
-formula/ref-unparsed
+formula/ref-unparsed         header/duplicate-column       header/empty-column
+header/row-too-wide          schema/type-mismatch         schema/required
+schema/enum                  schema/range                 schema/unknown-column
+schema/bad-file              schema/unknown-sheet
 ```
 
 ## 应用层（不属于格式校验，桌面端使用）
@@ -103,6 +106,30 @@ transaction/bad-style  transaction/bad-meta  transaction/bad-formula
 | `formula/ref-cycle` | warn | `checkFormulaReferences` | 公式格之间的循环引用；每条环一条诊断，消息给出完整的 `表!格 → … → 表!格` 闭环路径 |
 | `formula/ref-unparsed` | warn | `checkFormulaReferences` | 引用扫描器（`scanFormulaReferences`）遇到确定不认识的写法；点名公式、位置与没验的片段，不猜 |
 | `layout/not-canonical` | warn | `checkWorkbook`（原语在 `@sheetdown/check`） | 字节不是规范形态但语义没问题（CRLF、行末多余制表符、TOML 重排或注释、style 多行写法、formula 乱序）；该文件已有 error 时不发 |
+| `header/duplicate-column` | warn | `checkHeaderConsistency`（由 `openWorkbook` 汇总） | 表头列名重复（空白归一后比较），报后出现的那一列；位置是表头行（row 1） |
+| `header/empty-column` | warn | `checkHeaderConsistency` | 表头列名为空或纯空白；位置是表头行（row 1） |
+| `header/row-too-wide` | warn | `checkHeaderConsistency` | 某数据行的有效宽度比表头宽（行末空单元格不算）；位置是超出的第一列 |
+| `schema/type-mismatch` | warn | `checkSchemaData` | 单元格值与 schema 列类型不符；位置是单元格 |
+| `schema/required` | warn | `checkSchemaData` | schema 必填列的单元格为空（空文本 / 纯空白 / 短行缺列都算空） |
+| `schema/enum` | warn | `checkSchemaData` | 值不在 enum 的 values 列表里 |
+| `schema/range` | warn | `checkSchemaData` | 数值超出 min / max（闭区间） |
+| `schema/unknown-column` | warn | `checkSchemaData` | schema 写了表头里没有的列；`file` 是 `schema.toml`，位置是表头行 |
+| `schema/bad-file` | warn | `parseSchema` | `schema.toml` TOML 不合法或字段 / 取值非法；一条诊断后整个 schema 当不存在 |
+| `schema/unknown-sheet` | warn | `checkSchemaData` | schema 声明了 workbook 里没有的表；`file` 是 `schema.toml`，不可跳转 |
+
+### schema 与表头一致性（`schema/*`、`header/*`）
+
+- **一律 warn**：schema 与表头问题绝不阻断保存（蹲坑时随时要能存）；桌面端照常展示并可跳转。
+  CI / 流水线用 `sd check --strict-schema` 让 `schema/*` 与 `header/*` 返回退出码 1；
+  不改诊断的 level、不改 `--json` 契约字段、不影响文档完整性类 error 的既有语义。
+- **schema 位置**：`<workbook>/schema.toml` 是普通非受管文件（spec 01 §1 / §10），可选、只读；
+  Document 不写它、不参与 dirty，删了就当没有 schema。文件不存在时零 schema 诊断。
+- **坏文件**：解析或语义校验失败只发一条 `schema/bad-file`，整个 schema 当不存在，不拿半个 schema 校验数据。
+- **位置字段**：数据 / 表头类诊断的 `file` 是出问题的 `data.tsv`，`sheet` / `row` / `col`（1 起算）
+  指向单元格或表头列；列级问题（`schema/unknown-column`）落到表头行（row 1）。`schema/bad-file`
+  与 `schema/unknown-sheet` 不可跳转。
+- **表头一致性不依赖 schema**：有表就跑，检查重复列名、空表头、某行比表头宽；行末空单元格不算宽度。
+- **默认宽容**：schema 没提到的列不校验；不检查唯一性、跨表引用、默认值。
 
 ### 公式引用校验（`formula/ref-*`）
 
