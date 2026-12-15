@@ -90,6 +90,7 @@ packages/
   check/         诊断（稳定 code）
   conformance/   黄金用例 + runner
   cli/           sd
+  mcp/           sd mcp：MCP server（stdio，默认只读）
 apps/
   desktop/       桌面壳：窗口 / 菜单 / 端口实现 / IPC / 事务与保存的落点
   ui/            React + Univer 渲染层：网格投影与反投影 / 命令注册表 / 诊断面板
@@ -127,6 +128,45 @@ node scripts/check-release-version.mjs v0.1.0-alpha.1
 因为它们要启动真正的 Electron、也都比 verify 慢得多。两个 app 的说明见
 [apps/desktop/README.md](apps/desktop/README.md) 与 [apps/ui/README.md](apps/ui/README.md)；
 打包、发版、未签名提示与手工验证步骤见 [docs/build.md](docs/build.md)。
+
+## 给 AI 用：`sd mcp`
+
+`sd mcp <workbook 目录>` 把一个 workbook 以 **MCP server（stdio）** 交给 AI 客户端（Claude Code / Claude Desktop
+等）。**默认只读**；写入必须在参数里显式加 `--allow-write`。写入只经 Document 事务，修改先留在内存、
+调用 `save` 才落盘；保存撞上外部改动会返回冲突详情而不是覆盖。坐标一律用 A1 写法（`"B2"` / `"B2:D10"` /
+`"items!B2"`）。工具清单、参数与协议版本见 [docs/design/mcp.md](docs/design/mcp.md)。
+
+先构建 CLI（`npm run build` 或 `npm run build --workspace @sheetdown/cli`），然后在客户端配置里写
+`command` + `args`（下面是只读模式，可直接抄；把路径换成你的仓库与 workbook 绝对路径）：
+
+```json
+{
+  "mcpServers": {
+    "sheetdown": {
+      "command": "node",
+      "args": [
+        "/absolute/path/to/sheetdown/packages/cli/dist/bin.js",
+        "mcp",
+        "/absolute/path/to/your/workbook"
+      ]
+    }
+  }
+}
+```
+
+要允许 AI 写入，在 `args` 末尾加 `"--allow-write"`（写完仍需它显式调用 `save` 才会落盘）：
+
+```json
+      "args": [
+        "/absolute/path/to/sheetdown/packages/cli/dist/bin.js",
+        "mcp",
+        "/absolute/path/to/your/workbook",
+        "--allow-write"
+      ]
+```
+
+Windows 路径请用正斜杠或 JSON 里的双反斜杠（如 `"C:/work/book"`）。也可以先 `npm link --workspace @sheetdown/cli`
+后用 `"command": "sd", "args": ["mcp", "/path/to/book"]`。
 
 ## 下载与校验
 

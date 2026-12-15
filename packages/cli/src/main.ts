@@ -6,12 +6,14 @@
  */
 import { existsSync, statSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
+import { type McpSession, openMcpSession } from '@sheetdown/mcp';
 import type { CheckReport, ImportResult } from '@sheetdown/model';
 import {
   applyFormat,
   baseName,
   checkWorkbook,
   createFileSystemStorage,
+  DocumentOpenError,
   exportInputFromOpened,
   openWorkbook,
   planFormat,
@@ -28,6 +30,8 @@ export const EXIT_USAGE = 2;
 export interface RunIo {
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
+  /** `sd mcp` 从 stdin 读 JSON-RPC；其它命令不用。 */
+  readonly stdin?: NodeJS.ReadableStream;
 }
 
 const USAGE = `用法：
@@ -43,6 +47,8 @@ const USAGE = `用法：
                                  把 xlsx 写成新的 workbook 目录（目标必须为空）
   sd export <目录> <输出.xlsx> [--force]
                                  把 workbook 目录导出成 xlsx；源有 error 就不导
+  sd mcp <目录> [--allow-write]
+                                 启动 MCP server（stdio）；默认只读，写入必须显式加 --allow-write
 
 退出码：0 = 成功（有 warn 也算 0），1 = 有 error / 写入失败 / 目标已存在 / 需要格式化，
         2 = 用法错。
@@ -68,6 +74,8 @@ interface ParsedArgs {
   readonly dryRun: boolean;
   /** `--strict-schema`：只给 `sd check`；schema/* 与 header/* 也返回非零退出 */
   readonly strictSchema: boolean;
+  /** `--allow-write`：只给 `sd mcp`；默认只读 */
+  readonly allowWrite: boolean;
   readonly problem: string | null;
 }
 
@@ -77,6 +85,7 @@ function parseArgs(args: readonly string[]): ParsedArgs {
   let force = false;
   let dryRun = false;
   let strictSchema = false;
+  let allowWrite = false;
   for (const arg of args) {
     if (arg === '--json') {
       json = true;
@@ -94,11 +103,23 @@ function parseArgs(args: readonly string[]): ParsedArgs {
       strictSchema = true;
       continue;
     }
+    if (arg === '--allow-write') {
+      allowWrite = true;
+      continue;
+    }
     if (arg.startsWith('-'))
-      return { positional, json, force, dryRun, strictSchema, problem: `未知参数：${arg}` };
+      return {
+        positional,
+        json,
+        force,
+        dryRun,
+        strictSchema,
+        allowWrite,
+        problem: `未知参数：${arg}`,
+      };
     positional.push(arg);
   }
-  return { positional, json, force, dryRun, strictSchema, problem: null };
+  return { positional, json, force, dryRun, strictSchema, allowWrite, problem: null };
 }
 
 /** `--strict-schema` 只提升 schema 与表头类诊断；文档完整性类 error 的语义不变。 */
@@ -170,8 +191,8 @@ async function runCheck(args: readonly string[], io: RunIo): Promise<number> {
     io.stderr(`${parsed.problem}\n${USAGE}`);
     return EXIT_USAGE;
   }
-  if (parsed.force || parsed.dryRun) {
-    io.stderr(`check 不接受 --force / --check（它本身就是只读的）\n${USAGE}`);
+  if (parsed.force || parsed.dryRun || parsed.allowWrite) {
+    io.stderr(`check 不接受 --force / --check / --allow-write（它本身就是只读的）\n${USAGE}`);
     return EXIT_USAGE;
   }
   if (parsed.positional.length !== 1) {
@@ -205,8 +226,10 @@ async function runImport(args: readonly string[], io: RunIo): Promise<number> {
     io.stderr(`${parsed.problem}\n${USAGE}`);
     return EXIT_USAGE;
   }
-  if (parsed.force || parsed.dryRun || parsed.strictSchema) {
-    io.stderr(`import 不接受 --force / --check / --strict-schema（目标非空就是不导）\n${USAGE}`);
+  if (parsed.force || parsed.dryRun || parsed.strictSchema || parsed.allowWrite) {
+    io.stderr(
+      `import 不接受 --force / --check / --strict-schema / --allow-write（目标非空就是不导）\n${USAGE}`,
+    );
     return EXIT_USAGE;
   }
   if (parsed.positional.length !== 2) {
@@ -260,9 +283,9 @@ async function runExport(args: readonly string[], io: RunIo): Promise<number> {
     io.stderr(`${parsed.problem}\n${USAGE}`);
     return EXIT_USAGE;
   }
-  if (parsed.json || parsed.dryRun || parsed.strictSchema) {
+  if (parsed.json || parsed.dryRun || parsed.strictSchema || parsed.allowWrite) {
     io.stderr(
-      `export 没有 --json / --check / --strict-schema（导出的结果就是那个 xlsx 文件）\n${USAGE}`,
+      `export 没有 --json / --check / --strict-schema / --allow-write（导出的结果就是那个 xlsx 文件）\n${USAGE}`,
     );
     return EXIT_USAGE;
   }
@@ -357,6 +380,10 @@ async function runFmt(args: readonly string[], io: RunIo): Promise<number> {
     io.stderr(`fmt 不接受 --strict-schema（它是 sd check 的开关）\n${USAGE}`);
     return EXIT_USAGE;
   }
+  if (parsed.allowWrite) {
+    io.stderr(`fmt 不接受 --allow-write（它是 sd mcp 的开关）\n${USAGE}`);
+    return EXIT_USAGE;
+  }
   if (parsed.positional.length !== 1) {
     io.stderr(USAGE);
     return EXIT_USAGE;
@@ -417,8 +444,8 @@ async function runInit(args: readonly string[], io: RunIo): Promise<number> {
     io.stderr(`${parsed.problem}\n${USAGE}`);
     return EXIT_USAGE;
   }
-  if (parsed.json || parsed.force || parsed.dryRun || parsed.strictSchema) {
-    io.stderr(`init 不接受 --json / --force / --check / --strict-schema\n${USAGE}`);
+  if (parsed.json || parsed.force || parsed.dryRun || parsed.strictSchema || parsed.allowWrite) {
+    io.stderr(`init 不接受 --json / --force / --check / --strict-schema / --allow-write\n${USAGE}`);
     return EXIT_USAGE;
   }
   if (parsed.positional.length !== 1) {
@@ -471,6 +498,60 @@ async function runInit(args: readonly string[], io: RunIo): Promise<number> {
   }
 }
 
+async function runMcp(args: readonly string[], io: RunIo): Promise<number> {
+  const parsed = parseArgs(args);
+  if (parsed.problem !== null) {
+    io.stderr(`${parsed.problem}\n${USAGE}`);
+    return EXIT_USAGE;
+  }
+  if (parsed.json || parsed.force || parsed.dryRun || parsed.strictSchema) {
+    io.stderr(
+      `mcp 不接受 --json / --force / --check / --strict-schema（只认目录与 --allow-write）\n${USAGE}`,
+    );
+    return EXIT_USAGE;
+  }
+  if (parsed.positional.length !== 1) {
+    io.stderr(USAGE);
+    return EXIT_USAGE;
+  }
+
+  const target = parsed.positional[0] as string;
+  const kind = statKind(target);
+  if (kind === null) {
+    io.stderr(`路径不存在：${target}\n`);
+    return EXIT_USAGE;
+  }
+  if (kind !== 'directory') {
+    io.stderr(`不是目录：${target}\n`);
+    return EXIT_USAGE;
+  }
+
+  let session: McpSession;
+  try {
+    session = await openMcpSession({
+      dir: target,
+      allowWrite: parsed.allowWrite,
+      storage: createFileSystemStorage(),
+    });
+  } catch (error) {
+    // 不是合法 workbook（缺 index.sd、v1 布局等）→ 启动即失败，说清为什么。
+    const detail = errorMessage(error);
+    const code = error instanceof DocumentOpenError ? `（${error.code}）` : '';
+    io.stderr(`不是可用的 workbook：${target}${code}\n${detail}\n`);
+    return EXIT_ERRORS;
+  }
+
+  try {
+    await session.serve(io.stdin ?? process.stdin, {
+      write: (chunk) => io.stdout(chunk),
+    });
+  } catch (error) {
+    io.stderr(`${errorMessage(error)}\n`);
+    return EXIT_ERRORS;
+  }
+  return EXIT_OK;
+}
+
 export async function run(argv: readonly string[], io: RunIo): Promise<number> {
   const [command, ...rest] = argv;
   if (command === 'check') return runCheck(rest, io);
@@ -478,6 +559,7 @@ export async function run(argv: readonly string[], io: RunIo): Promise<number> {
   if (command === 'init') return runInit(rest, io);
   if (command === 'import') return runImport(rest, io);
   if (command === 'export') return runExport(rest, io);
+  if (command === 'mcp') return runMcp(rest, io);
 
   io.stderr(USAGE);
   return EXIT_USAGE;

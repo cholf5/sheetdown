@@ -1,0 +1,26 @@
+{
+  "name": "@sheetdown/mcp",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "sd mcp：把 workbook 以 MCP server（stdio）的形式交给 AI。只经 Document 事务读写。",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@sheetdown/check": "*",
+    "@sheetdown/model": "*",
+    "@sheetdown/workbook": "*"
+  }
+}

@@ -26,7 +26,8 @@
       "@sheetdown/xlsx": ["./packages/xlsx/src/index.ts"],
       "@sheetdown/check": ["./packages/check/src/index.ts"],
       "@sheetdown/conformance": ["./packages/conformance/src/index.ts"],
-      "@sheetdown/cli": ["./packages/cli/src/index.ts"]
+      "@sheetdown/cli": ["./packages/cli/src/index.ts"],
+      "@sheetdown/mcp": ["./packages/mcp/src/index.ts"]
     }
   }
 }

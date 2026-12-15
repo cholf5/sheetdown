@@ -22,6 +22,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@sheetdown/mcp": "*",
     "@sheetdown/model": "*",
     "@sheetdown/workbook": "*",
     "@sheetdown/xlsx": "*"

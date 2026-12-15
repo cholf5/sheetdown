@@ -336,3 +336,73 @@
     schema 与表头问题，但退出码与保存默认不受影响；CI 需要显式加 `--strict-schema`。
   - `schema/unknown-sheet` 是本轮顺手补的提示码（schema 写了不存在的表），同样是 warn、不可跳转。
   - 设计全文见 [`docs/design/schema.md`](design/schema.md)。
+
+### ADR-016：`sd mcp` 的协议层手写最小 JSON-RPC stdio 子集（不引官方 SDK）
+
+- **状态**：已采纳（2026-12-15）
+- **决策**：
+  1. **不引入 `@modelcontextprotocol/sdk`**，在 `packages/mcp` 手写最小协议层：
+     JSON-RPC 2.0 over stdio（换行分隔的 JSON）、`initialize` / `ping` / `tools/list` / `tools/call` /
+     `notifications/initialized`（其余通知静默忽略）；工具结果同时提供文本 `content`，
+     协商版本 ≥ `2025-06-18` 时再给 `structuredContent`。
+  2. **协议版本**：最新支持 `2025-11-25`；客户端请求 `2025-06-18` / `2025-03-26` / `2024-11-05`
+     时回显请求版本，不认识则回 `2025-11-25`（与官方 SDK 的协商行为一致）。
+  3. **明确不实现**：HTTP / SSE 传输、OAuth / 鉴权、`resources/*`、`prompts/*`、`sampling/*`、
+     `roots/*`、`completions/*`、`logging/*`、`tasks/*`、列表变化 / 进度等订阅通知与请求取消；
+     请求这些方法返回 `-32601 Method not found`。也不提供分页（不返回 `nextCursor`）。
+  4. 只新增 workspace 包 `packages/mcp` 与一条 `@sheetdown/cli → @sheetdown/mcp` 依赖边，不带任何
+     新的第三方运行依赖；`sd mcp` 只解析参数、校验目录并调用 `openMcpSession` 启动服务器。
+- **理由**：
+  - 官方 SDK `@modelcontextprotocol/sdk@1.32.2` 的运行时依赖有 18 个（`express`、`hono`、`ajv`、
+    `zod`、`jose`、`cors`、`eventsource`、`pkce-challenge` 等），解包约 4.5 MB，本质是同时覆盖
+    HTTP / SSE / OAuth / 校验的整套服务端框架；本需求只要 stdio + tools，引入它会把依赖面与
+    攻击面扩大一个数量级，也违背仓库"依赖最小、新增依赖写 ADR"的纪律。
+  - 需要的协议子集很小（约 300 行）：stdin 逐行读 JSON-RPC、分发 4 个方法、写回 JSON；工具结果格式
+    与官方 schema 对齐（`content` / `isError` / `structuredContent`），手写成本低于长期维护一份
+    被 SDK 大依赖拖住的依赖树。
+  - 桌面端不依赖 `@sheetdown/mcp`，electron-builder 白名单仍然只打 `out/**`，新增包不会进 asar。
+- **替代方案**：
+  - 用官方 SDK 的 `Server` + `StdioServerTransport`：协议兼容性更完整（将来若要做 resources / prompts
+    少写代码），但为第一版不用的能力背 18 个依赖；暂不选。若后续要上 HTTP / OAuth / resources，
+    重新评估并追加 ADR。
+  - 走 JSON-RPC over HTTP：与本次"只做 CLI 侧 stdio"方向相反，拒绝。
+- **后果**：
+  - 协议层由我们自己维护，新增 MCP 方法 / 能力需要自己实现与测试；已用协议单测 + 真实子进程集成
+    测试覆盖当前声明的子集。
+  - 不支持 batch 数组、MCP 进度通知、取消通知与列表变更通知；客户端若发送 batch 收到 `-32600`。
+  - 设计全文见 [`docs/design/mcp.md`](design/mcp.md)。
+
+### ADR-017：`sd mcp` 默认只读；写入只走 Document 事务且冲突绝不覆盖
+
+- **状态**：已采纳（2026-12-15）
+- **决策**：
+  1. **默认只读**：`sd mcp <目录>` 不带开关时只暴露 `list_sheets` / `read_range` / `get_schema` /
+     `check_workbook`；写入必须在启动参数里显式加 `--allow-write`。只读模式下写工具既不出现在
+     `tools/list`，直接 `tools/call` 也返回 `mcp/read-only` 拒绝，没有运行期开关或后门。
+  2. **唯一写路径是 Document**（延续 ADR-003）：每个写工具 = 一笔 `Document.apply` 事务；`save` 只调
+     `Document.save()`（复用 `SavePlan`、check 闸门、行级 patch、`data.tsv` 引号 / 坐标规则）。
+     MCP 不拼 `data.tsv` 字节、不直接写盘；保存前不自动保存，必须显式 `save`。
+  3. **拒单透明**：`Document.apply` 拒绝时把 `problems` 原样返回（含 `transaction/*` 码、坐标与原因），
+     不只报"失败了"；MCP 自己的 A1 / 参数校验用 `mcp/*` 码，同样带具体坐标与说明。
+  4. **冲突绝不覆盖**：保存撞上外部改动返回 `ok: false` + `conflict` 清单（`base` / `ours` / `theirs`），
+     盘上零变化；不提供 force / 覆盖 / 自动合并的 MCP 工具，重复 `save` 仍是冲突。
+  5. **启动即校验**：目录不是 v2 workbook（缺 `index.sd`、v1 布局等）启动失败并说明原因；一个进程
+     只打开一个 workbook，一次调用只对应一笔事务。
+- **理由**：
+  - MCP 消费者是模型而非人：默认给写权限意味着一次误解就可能改坏工作簿；默认只读让"接入 AI 先看表"
+    无风险，写入是用户显式同意的能力授予。
+  - 只有让 MCP 也走 Document，才守得住"保存只改该改的字节"、外部改动可见可审阅、冲突三元可见；
+    在 MCP 里另拼一份 `data.tsv` 或绕过 SavePlan 都会造出第二条写路径，直接违反 ADR-003。
+  - 模型看到详细 `problems` 才能自我修正（哪一格、哪一行被公式引用、表尾不能插列）；吞成
+    "失败了"会让 AI 盲目重试。
+- **替代方案**：
+  - 默认 `--allow-write` 或提供 `--read-only` 开关：默认给写权限违反最小惊讶，拒绝。
+  - 保存冲突时自动 reload / 保留本地 / 自动合并：都会丢一边的改动或需要逐单元裁决 UI，拒绝；
+    交由调用方决定并重启 / 重新开始。
+  - 冲突时提供 force 覆盖工具：直接违背"绝不静默覆盖别人的改动"，拒绝。
+  - 在 MCP 里直接写 `data.tsv` / 调 `writeWorkbook`：绕过 Document 与 SavePlan，拒绝。
+- **后果**：
+  - 模型改完必须两步（编辑 + `save`）；进程崩溃 / 关闭时未 `save` 的内存改动丢失（不自动保存）。
+  - 第一版工具集不含样式 / `meta.toml` / xlsx / 冲突解决；后续加工具必须继续遵守"一笔事务 + 经 Document"。
+  - 集成测试覆盖默认只读拒绝、真实子进程保存后的磁盘字节、外部改动冲突不覆盖。
+  - 设计全文见 [`docs/design/mcp.md`](design/mcp.md)。

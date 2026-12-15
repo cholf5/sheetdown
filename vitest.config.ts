@@ -1,7 +1,16 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
-const packages = ['model', 'codec', 'workbook', 'xlsx', 'check', 'conformance', 'cli'] as const;
+const packages = [
+  'model',
+  'codec',
+  'workbook',
+  'xlsx',
+  'check',
+  'conformance',
+  'cli',
+  'mcp',
+] as const;
 
 export default defineConfig({
   resolve: {
