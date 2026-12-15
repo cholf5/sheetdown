@@ -48,9 +48,15 @@ async function writeXlsxFixture(file: string): Promise<void> {
 
 describe('导入：目录名与丢弃摘要', () => {
   it('默认目录名取文件名去扩展名', () => {
-    expect(defaultDirectoryName('/tmp/订单 表.xlsx')).toBe('订单 表');
-    expect(defaultDirectoryName('C:\\tmp\\BOOK.XLSX')).toBe('BOOK');
-    expect(defaultDirectoryName('/tmp/.xlsx')).toBe('imported');
+    // 用宿主平台的路径形态：`path.basename` 只认本平台的 separator，写死 Windows 路径
+    // 在 Linux/macOS 上会把整串当成文件名（这条曾在 CI 上红过）。
+    expect(defaultDirectoryName(path.join(tmpdir(), '订单 表.xlsx'))).toBe('订单 表');
+    expect(defaultDirectoryName(path.join(tmpdir(), 'BOOK.XLSX'))).toBe('BOOK');
+    expect(defaultDirectoryName(path.join(tmpdir(), '.xlsx'))).toBe('imported');
+    if (process.platform === 'win32') {
+      // 只有 Windows 会收到盘符 + 反斜杠，顺便钉住它。
+      expect(defaultDirectoryName('C:\\tmp\\BOOK.XLSX')).toBe('BOOK');
+    }
   });
 
   it('目录名不合法就不写：路径分隔符 / OS 保留字符 / 首尾空白', () => {

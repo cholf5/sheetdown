@@ -30,6 +30,12 @@ const GIT_CONFIG = [
   'core.autocrlf=false',
   '-c',
   'core.safecrlf=false',
+  // CI runner 上没有全局 git 身份，`git commit` 会以“unable to auto-detect email address”
+  // 失败，后面的幂等断言就成了假的。身份只活在这几条 `-c` 里，不写任何配置。
+  '-c',
+  'user.name=sheetdown-ci',
+  '-c',
+  'user.email=sheetdown-ci',
 ];
 
 let problems = 0;
