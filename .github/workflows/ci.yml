@@ -4,19 +4,32 @@ on:
   push:
     branches: [main]
   pull_request:
+  # 需要重跑（或手动验一次）时不用等下一次 push
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # 代码对不对：单测 + 黄金用例 + fmt 冒烟。三个平台都跑，因为"只在 Windows 上验证过"不是验证。
   verify:
     name: typecheck / lint / test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        include:
+          - os: windows-latest
+            tz: America/Los_Angeles
+          - os: macos-latest
+            tz: Asia/Kolkata
+          - os: ubuntu-latest
+            tz: Pacific/Kiritimati
+    env:
+      # runner 默认 UTC，而"日期按 UTC 文本化"的用例在 UTC 下永远看不出本机时区泄漏。
+      # 三个平台各给一个非 UTC 时区（含 +14 与半个小时的 India），同一批断言才有意义。
+      TZ: ${{ matrix.tz }}
     steps:
       - uses: actions/checkout@v4
 
@@ -51,9 +64,23 @@ jobs:
       - name: sd fmt --check
         run: npm run check:fmt
 
+  # 真启动 Electron 跑全量 e2e（开发形态）。Linux 要虚拟显示器；macOS 的 Cmd 与 Ctrl 差异
+  # 由 e2e 的 shortcuts.mjs 统一处理。
   e2e:
-    name: e2e / Electron (ubuntu, xvfb)
-    runs-on: ubuntu-latest
+    name: e2e (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            tz: America/Los_Angeles
+          - os: macos-latest
+            tz: Asia/Kolkata
+          - os: ubuntu-latest
+            tz: Pacific/Kiritimati
+    env:
+      TZ: ${{ matrix.tz }}
     steps:
       - uses: actions/checkout@v4
 
@@ -65,9 +92,11 @@ jobs:
       - name: Install
         run: npm ci
 
-      - name: Build
-        run: npm run build
-
-      # 真的启动 Electron：Linux 上要虚拟显示器，也要放开容器里的 sandbox
-      - name: e2e
+      # `npm run e2e` 自己会 build；用例收集器排除 packaged.test（那条只对着真产物跑）。
+      - name: e2e (Linux, xvfb)
+        if: runner.os == 'Linux'
         run: xvfb-run --auto-servernum npm run e2e
+
+      - name: e2e
+        if: runner.os != 'Linux'
+        run: npm run e2e

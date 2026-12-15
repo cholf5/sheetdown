@@ -5,8 +5,11 @@
  * 资源用了 `process.cwd()`、渲染层用绝对路径、asar 里拿不到 preload、图标外的 exe 少了
  * 某个 dll 文件……这些在 `npm run dev` 下一条都看不见。
  *
- * 由 `scripts/e2e-packaged.mjs` 通过环境变量 `SHEETDOWN_PACKAGED_APP` 指过来；没这个变量
- * 就跳过（`npm run e2e` 不该因为没打包而红）。四件事：
+ * 由 `scripts/e2e-packaged.mjs` 通过环境变量 `SHEETDOWN_PACKAGED_APP` 指过来。跳过的条件只有一种：
+ * **不在 CI、也没有指定产物**（开发态直接 `npm run e2e` 不该因为没打包而红）。反过来，CI 里没有
+ * 产物就是失败：一条永远 SKIP 的测试等于不存在，打包冒烟被发现“一直没跑”不能靠人记得。
+ *
+ * 四件事：
  * 1. 真的是打包态的进程（`app.isPackaged`）、代码真的在 asar 里；
  * 2. 空状态能画出来（preload / 渲染层资源路径都对）；
  * 3. 打开现造的 fixture，能读到格子内容（IPC + 会话 + 网格都在）；
@@ -19,8 +22,20 @@ import path from 'node:path';
 import test from 'node:test';
 import { _electron as electron } from 'playwright';
 import { createFixtureWorkbook } from './fixture.mjs';
+import { pressShortcut } from './shortcuts.mjs';
 
 const executablePath = process.env.SHEETDOWN_PACKAGED_APP ?? '';
+/**
+ * GitHub Actions 会自动设 `CI=true`。**CI + 没有产物 = 失败**，不是跳过。
+ *
+ * 注意：`npm run e2e` 的开发态用例由 `scripts/e2e-dev.mjs` 收集，不包含这个文件；
+ * 这里只由 `npm run e2e:packaged`（以及 CI 的 packaged job）单独跑。
+ */
+const inCi = process.env.CI === 'true' || process.env.CI === '1';
+const skipReason =
+  executablePath === '' && !inCi
+    ? '没有指定 SHEETDOWN_PACKAGED_APP（开发态跳过；CI 里必须指定）'
+    : false;
 
 /** 物理行切分：`\n` 是行终符的分界，`\r` 留在行内（CRLF / LF 的差别不被吞掉）。 */
 function physicalLines(bytes) {
@@ -76,9 +91,13 @@ async function typeInto(page, a1, text) {
   await page.keyboard.press('Enter');
 }
 
-test('打包产物：打开 → 改一格 → 保存 → 磁盘只变一行', {
-  skip: executablePath === '',
-}, async (t) => {
+test('打包产物：打开 → 改一格 → 保存 → 磁盘只变一行', { skip: skipReason }, async (t) => {
+  if (executablePath === '') {
+    // 只有 CI 能走到这里：skip 在上面已经回了开发态。
+    assert.fail(
+      'CI 里跑打包冒烟必须指定 SHEETDOWN_PACKAGED_APP；没有产物就跳过等于这条测试从来不存在',
+    );
+  }
   const fixture = await createFixtureWorkbook({ eol: '\r\n' });
   t.after(async () => {
     await fixture.cleanup();
@@ -121,7 +140,7 @@ test('打包产物：打开 → 改一格 → 保存 → 磁盘只变一行', {
   // 4. 改一格并保存
   await typeInto(page, 'A2', 'goblin-pkg');
   await page.getByTestId('dirty-badge').waitFor({ timeout: 30_000 });
-  await page.keyboard.press('Control+s');
+  await pressShortcut(page, 's');
   await page.waitForFunction(
     () => document.querySelector('[data-testid="status"]')?.textContent?.includes('已保存'),
     null,
@@ -143,4 +162,18 @@ test('打包产物：打开 → 改一格 → 保存 → 磁盘只变一行', {
   );
 
   assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
+});
+
+/**
+ * 跳过策略本身也要被断言：CI 里“没产物”必须是红的。
+ *
+ * 这条与上面那条分开写，是为了让失败信息直接指向策略，而不是伪装成一次启动失败。
+ */
+test('跳过策略：CI 里没有产物就不许静默跳过', () => {
+  if (!inCi) return;
+  assert.notEqual(
+    executablePath,
+    '',
+    'CI 里 packaged.test 被跳过了：e2e:packaged 没有把 SHEETDOWN_PACKAGED_APP 指到产物上',
+  );
 });

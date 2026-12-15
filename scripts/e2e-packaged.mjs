@@ -1,22 +1,24 @@
 #!/usr/bin/env node
 /**
- * 打包冒烟：**打完包 → 把产物里的东西解出来 → 拿解出来的可执行文件跑 e2e**。
+ * 打包冒烟：**打完包 → 从产物里取出可执行文件 → 用它跑 e2e**。
  *
  * 为什么不是"打包后跑 `electron .`"：那样测的还是仓库。`process.cwd()`、资源绝对路径、
  * asar 里的 preload、少一个 dll 的问题，只有真的从产物启动才看得见。
  *
- * 流程（Windows 优先，其它平台退到 `--dir` 的未打包目录）：
- * 1. `npm run build`——`@sheetdown/*` 要先进 `out/main/index.js`；
- * 2. Windows：`electron-builder --win zip`，用 PowerShell 的 `ZipFile` 列一遍条目（顺手断言
- *    源码 / 测试 / 夹具 / .git 没混进去），再解到临时目录；
- *    其它平台：`electron-builder --dir`，直接用 `release` 下的可执行文件；
- * 3. `node --test apps/desktop/e2e/packaged.test.mjs`，用 `SHEETDOWN_PACKAGED_APP` 指过去。
+ * 三个平台取的是各自**真正会发给用户的那个包**，不是未打包目录：
  *
- * 不需要签名的钥匙串、不需要发布 token：这一步只证明"装之前那个 exe 能跑"。
+ * - Windows：`--win nsis zip`，把 zip 用 .NET 的 `ZipFile` 解开（顺手断言源码 / 测试 / 夹具没混进去）；
+ * - Linux：`--linux AppImage`，用 AppImage 自带的 `--appimage-extract` 解开（不需要 FUSE）；
+ * - macOS：`--mac dmg`，`hdiutil` 挂载只读卷 → 把 `.app` 拷出来 → ad-hoc 签名 → 启动。
+ *   arm64 上未签名 app 会被内核直接拒（不是 Gatekeeper 弹窗）；ad-hoc 签名只改 CI 里这份副本，
+ *   不改变发行语义，原因与发行版的差别写在 `docs/build.md`。
+ *
+ * 不需要签名的钥匙串、不需要发布 token：这一步只证明"发出去的那个包里，程序能跑、能写盘"。
  */
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +27,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DESKTOP = path.join(ROOT, 'apps', 'desktop');
 const RELEASE = path.join(DESKTOP, 'release');
 const isWindows = process.platform === 'win32';
+const isMac = process.platform === 'darwin';
+const require = createRequire(import.meta.url);
 
 /** 打包产物里不该出现的东西。命中就是 `files` 白名单漏了。 */
 const FORBIDDEN = [
@@ -61,10 +65,10 @@ function run(command, args, options = {}) {
   });
 }
 
-function capture(command, args) {
+function capture(command, args, options = {}) {
   return new Promise((resolve, reject) => {
     // 不走 shell：PowerShell 脚本里全是 `|` 与引号，交给 cmd 会被拆得七零八落。
-    const child = spawn(command, args, { cwd: ROOT, shell: false });
+    const child = spawn(command, args, { cwd: options.cwd ?? ROOT, shell: false });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => {
@@ -110,15 +114,31 @@ function newest(pattern) {
   return matches[0] ?? null;
 }
 
-/** 解 zip 并列出条目（Windows 用 .NET 的 ZipFile，不引第三方库）。 */
+/** 递归列出文件（相对 root、POSIX 分隔符），给"产物里混了什么"的断言用。 */
+async function walk(root) {
+  const found = [];
+  const stack = [root];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const relative = path.relative(root, full).split(path.sep).join('/');
+      if (entry.isDirectory()) stack.push(full);
+      else found.push(relative);
+    }
+  }
+  return found;
+}
+
 async function unzipWindows(zipPath, destination) {
+  const quoted = (value) => `'${value.replaceAll("'", "''")}'`;
   const script = [
     '$ErrorActionPreference = "Stop"',
     'Add-Type -AssemblyName System.IO.Compression.FileSystem',
-    `$zip = [IO.Compression.ZipFile]::OpenRead('${zipPath.replaceAll("'", "''")}')`,
+    `$zip = [IO.Compression.ZipFile]::OpenRead(${quoted(zipPath)})`,
     '$zip.Entries | ForEach-Object { $_.FullName }',
     '$zip.Dispose()',
-    `[IO.Compression.ZipFile]::ExtractToDirectory('${zipPath.replaceAll("'", "''")}', '${destination.replaceAll("'", "''")}')`,
+    `[IO.Compression.ZipFile]::ExtractToDirectory(${quoted(zipPath)}, ${quoted(destination)})`,
   ].join('; ');
   const stdout = await capture('powershell.exe', [
     '-NoProfile',
@@ -127,15 +147,6 @@ async function unzipWindows(zipPath, destination) {
     script,
   ]);
   return stdout.split(/\r?\n/u).filter((line) => line !== '');
-}
-
-async function listZipUnix(zipPath) {
-  try {
-    const stdout = await capture('unzip', ['-Z1', zipPath]);
-    return stdout.split(/\r?\n/u).filter((line) => line !== '');
-  } catch {
-    return null;
-  }
 }
 
 function assertClean(entries) {
@@ -148,10 +159,10 @@ function assertClean(entries) {
   if (problems.length > 0) {
     throw new Error(`产物里混进了不该进去的东西：\n  ${problems.join('\n  ')}`);
   }
-  const asar = entries.find((entry) => entry.endsWith('resources/app.asar'));
+  const asar = entries.find((entry) => /(^|\/)resources\/app\.asar$/iu.test(entry));
   if (asar === undefined)
     throw new Error('产物里没有 resources/app.asar：asar 没开或者 entries 变了');
-  log(`产物清单干净：${entries.length} 个条目，含 resources/app.asar`);
+  log(`产物清单干净：${entries.length} 个条目，含 ${asar}`);
 }
 
 /** 在 release 目录里找那个该被启动的可执行文件。 */
@@ -175,45 +186,87 @@ function findExecutable(root) {
   return null;
 }
 
+function findAppBundle(root) {
+  const stack = [root];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory() && entry.name.endsWith('.app')) return path.join(dir, entry.name);
+      if (entry.isDirectory()) stack.push(path.join(dir, entry.name));
+    }
+  }
+  return null;
+}
+
+// electron@45 在第一次 require 时才下载 dist（npm 的 postinstall 不负责它）；electron-builder
+// 只认磁盘上的 electronDist 路径，所以先把这一步落实，否则 CI 上会报 "electronDist does not exist"。
+log('确认 Electron 运行时');
+require('electron');
+
 log('构建 workspace（out/ 是打包的唯一输入）');
 await run('npm', ['run', 'build'], { shell: isWindows });
 
 let executablePath = null;
 let scratch = null;
-
-if (isWindows) {
-  log('打包 Windows 免安装 zip');
-  await electronBuilder(['--win', 'zip']);
-  const zip = newest(/^Sheetdown-.*\.zip$/u);
-  if (zip === null) throw new Error(`${RELEASE} 里没有 zip 产物`);
-  console.log(`  产物：${path.basename(zip.full)} ${humanSize(zip.size)}`);
-  scratch = await mkdtemp(path.join(tmpdir(), 'sheetdown-packaged-'));
-  const entries = await unzipWindows(zip.full, scratch);
-  assertClean(entries);
-  executablePath = findExecutable(scratch);
-} else {
-  log(`打包 ${process.platform} 的未打包目录（--dir）`);
-  await electronBuilder(['--dir']);
-  const archive = newest(/\.(dmg|AppImage)$/u);
-  if (archive !== null) {
-    const entries = await listZipUnix(archive.full);
-    console.log(
-      `  归档：${path.basename(archive.full)} ${humanSize(archive.size)}${
-        entries === null ? '（列不出条目，跳过清单断言）' : `（${entries.length} 个条目）`
-      }`,
-    );
-  }
-  executablePath = findExecutable(RELEASE);
-}
-
-if (executablePath === null) throw new Error('产物里找不到可执行文件');
-console.log(`  启动：${executablePath}`);
-
-const cleanup = async () => {
-  if (scratch !== null) await rm(scratch, { recursive: true, force: true });
-};
+let mountedAt = null;
 
 try {
+  if (isWindows) {
+    log('打包 Windows：NSIS 安装包 + 免安装 zip');
+    await electronBuilder(['--win', 'nsis', 'zip']);
+    const zip = newest(/^Sheetdown-.*\.zip$/u);
+    if (zip === null) throw new Error(`${RELEASE} 里没有 zip 产物`);
+    console.log(`  产物：${path.basename(zip.full)} ${humanSize(zip.size)}`);
+    scratch = await mkdtemp(path.join(tmpdir(), 'sheetdown-packaged-'));
+    const entries = await unzipWindows(zip.full, scratch);
+    assertClean(entries);
+    executablePath = findExecutable(scratch);
+  } else if (isMac) {
+    log('打包 macOS：dmg（arm64，未签名未公证）');
+    await electronBuilder(['--mac', 'dmg']);
+    const dmg = newest(/^Sheetdown-.*\.dmg$/u);
+    if (dmg === null) throw new Error(`${RELEASE} 里没有 dmg 产物`);
+    console.log(`  产物：${path.basename(dmg.full)} ${humanSize(dmg.size)}`);
+
+    scratch = await mkdtemp(path.join(tmpdir(), 'sheetdown-packaged-'));
+    const mount = path.join(scratch, 'mnt');
+    await mkdir(mount, { recursive: true });
+    await run('hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', mount, dmg.full]);
+    mountedAt = mount;
+    try {
+      const bundle = findAppBundle(mount);
+      if (bundle === null) throw new Error('dmg 里没有 .app');
+      const target = path.join(scratch, path.basename(bundle));
+      // 从只读卷拷出来再签：挂载点上不能改字节，而 arm64 需要至少一份 ad-hoc 签名才能 exec。
+      await cp(bundle, target, { recursive: true, verbatimSymlinks: true });
+      await run('xattr', ['-dr', 'com.apple.quarantine', target]).catch(() => undefined);
+      await run('codesign', ['--force', '--deep', '--sign', '-', target]);
+      assertClean(await walk(target));
+      // 从 scratch 找：`Sheetdown.app/Contents/MacOS/Sheetdown` 是相对这个根写的。
+      executablePath = findExecutable(scratch);
+    } finally {
+      await run('hdiutil', ['detach', mount, '-quiet']).catch(() => undefined);
+      mountedAt = null;
+    }
+  } else {
+    log('打包 Linux：AppImage');
+    await electronBuilder(['--linux', 'AppImage']);
+    const appImage = newest(/^Sheetdown-.*\.AppImage$/u);
+    if (appImage === null) throw new Error(`${RELEASE} 里没有 AppImage 产物`);
+    console.log(`  产物：${path.basename(appImage.full)} ${humanSize(appImage.size)}`);
+
+    scratch = await mkdtemp(path.join(tmpdir(), 'sheetdown-packaged-'));
+    await chmod(appImage.full, 0o755);
+    // AppImage 运行时自带解包器：容器里没有 FUSE 也能取到里面的字节。
+    await run(appImage.full, ['--appimage-extract'], { cwd: scratch });
+    const extracted = path.join(scratch, 'squashfs-root');
+    assertClean(await walk(extracted));
+    executablePath = findExecutable(extracted);
+  }
+
+  if (executablePath === null) throw new Error('产物里找不到可执行文件');
+  console.log(`  启动：${executablePath}`);
+
   log('跑打包后的 e2e 冒烟（打开 → 改一格 → 保存 → 磁盘字节）');
   await run(
     process.execPath,
@@ -221,7 +274,10 @@ try {
     { env: { SHEETDOWN_PACKAGED_APP: executablePath, NODE_OPTIONS: '' } },
   );
 } finally {
-  await cleanup();
+  if (mountedAt !== null) {
+    await run('hdiutil', ['detach', mountedAt, '-quiet']).catch(() => undefined);
+  }
+  if (scratch !== null) await rm(scratch, { recursive: true, force: true });
 }
 
 log('打包冒烟通过');

@@ -61,6 +61,9 @@ dmg:
 linux:
   icon: build/icon.png
   category: Office
+  # AppImage 的可执行文件名不能从 scoped package name（@sheetdown/desktop）推：
+  # electron-builder 会拼成 `@sheetdowndesktop` 并拒绝打包（CI 上红过一次）。
+  executableName: sheetdown
   target:
     - target: AppImage
       arch: [x64]

@@ -1,11 +1,14 @@
-# 打包：三平台各产一个可安装产物，**只上传 artifact**。
+# 打包 + 产物冒烟：三平台各产一个可安装产物，**并且真的把它跑一遍**，然后只上传 artifact。
 #
 # 三条边界，与 ci.yml 分开正是为了它们：
 # 1. 不发布：没有 GH_TOKEN、没有 publish 配置、没有 tag 触发；
-# 2. 不签名：Windows / macOS 的产物对用户来说都是"未签名"，见 docs/build.md；
-# 3. 不进 verify：代码对不对（ci.yml）与能不能装（这里）是两件事，失败要能分清。
+# 2. 不签名：Windows / macOS 的产物对用户来说都是"未签名"。macOS 的 ad-hoc 签名只发生在
+#    CI 的临时副本上（arm64 不签连 exec 都过不去），不改发行语义，见 docs/build.md；
+# 3. 不进 verify：代码对不对（ci.yml）与能不能装、装出来的东西能不能跑（这里）是两件事。
 #
-# 「不要产出往哪放」的答案在这个文件的最后：upload-artifact，仅此而已。
+# 冒烟不是"打包后跑 `electron .`"：`npm run e2e:packaged` 会从 zip / AppImage / dmg 里
+# 取出可执行文件，用 `SHEETDOWN_PACKAGED_APP` 指给 packaged.test。CI 里没有产物 = 失败，
+# 不存在"悄悄地 SKIP"。
 name: Package
 
 on:
@@ -21,7 +24,7 @@ concurrency:
 
 jobs:
   package:
-    name: package (${{ matrix.os }})
+    name: package + packaged smoke (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -38,13 +41,15 @@ jobs:
       - name: Install
         run: npm ci
 
-      # `@sheetdown/*` 要先有 dist 才能进 out/main 的 bundle；electron-builder 只吃 out/
-      - name: Build
-        run: npm run build
+      # 一次跑完：build → 当前平台的正式产物（win: nsis+zip / mac: dmg / linux: AppImage）
+      # → 从产物里取出可执行文件 → 打开 fixture → 改一格 → 保存 → 断言磁盘字节。
+      - name: Package + smoke (Linux, xvfb)
+        if: runner.os == 'Linux'
+        run: xvfb-run --auto-servernum npm run e2e:packaged
 
-      # 当前平台的产物：windows = nsis + zip、macOS = dmg(arm64)、linux = AppImage
-      - name: Package
-        run: npm run dist
+      - name: Package + smoke
+        if: runner.os != 'Linux'
+        run: npm run e2e:packaged
 
       # 只上传产物本身：把 blockmap / builder-debug 这类中间文件挡在外面
       - name: Upload artifact
