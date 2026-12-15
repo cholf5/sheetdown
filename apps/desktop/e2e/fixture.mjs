@@ -439,3 +439,55 @@ export async function createExtentFixtureWorkbook() {
     },
   };
 }
+
+/**
+ * 保存冲突 e2e 的夹具：一张 **4 行 × 3 列** 的 `items` 表，没有样式 / 公式（少一点噪音）。
+ *
+ * ```
+ * id  name      hp
+ * 1   史莱姆     30
+ * 2   哥布林     50
+ * 3   哥布林王   70
+ * ```
+ *
+ * e2e 在应用打开之后**直接改磁盘上的 `items/data.tsv`**（改一行 / 删一行），
+ * 于是"外部改动"是真的外部改动，不是桩的。
+ */
+export async function createConflictFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-conflict-e2e-'));
+  const dir = path.join(root, 'conflict-book');
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'items',
+        rows: [
+          row('id', 'name', 'hp'),
+          row(1, '史莱姆', 30),
+          row(2, '哥布林', 50),
+          row(3, '哥布林王', 70),
+        ],
+      },
+    ],
+  });
+
+  const dataPath = path.join(dir, 'items', 'data.tsv');
+  return {
+    dir,
+    dataPath,
+    /** `items/data.tsv` 的当前字节（e2e 拿它做字节级比对） */
+    async data() {
+      return readFile(dataPath);
+    },
+    async dataText() {
+      return readFile(dataPath, 'utf8');
+    },
+    /** 外部改动：整份重写 data.tsv（删行 / 改行都在这里发生） */
+    async writeDataText(text) {
+      await writeFile(dataPath, text, 'utf8');
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
