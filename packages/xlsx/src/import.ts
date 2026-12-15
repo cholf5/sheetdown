@@ -11,9 +11,13 @@
  * - 错误值 → 显示文本（如 #DIV/0!），记一条丢弃
  * - 富文本 / 超链接 → 显示文本
  * - 公式 → 公式原文（带 =）与缓存值都留下；值不做求值，也不猜
+ * - 共享公式 → 从属格按「主格 → 从属格」偏移用 codec 的 rewriteFormulaForFill 重写相对引用；
+ *   认不出的写法 / 拿不到主格时丢弃从属格公式并报 `共享公式`
+ * - 数组公式 → 不展开，丢弃公式并报 `数组公式`（缓存值照常留下）
  *
  * exceljs 的类型不泄出包外：对外只有 model 里的类型。
  */
+import { rewriteFormulaForFill } from '@sheetdown/codec';
 import type {
   Cell,
   DiscardFeature,
@@ -41,6 +45,8 @@ const FEATURE_ORDER: readonly DiscardFeature[] = [
   '布尔值',
   '错误值',
   '超大数值',
+  '共享公式',
+  '数组公式',
 ];
 
 /**
@@ -93,6 +99,68 @@ function address(sheet: string, row: number, col: number): string {
   return `${sheet}!${colName(col)}${row}`;
 }
 
+/** exceljs 4.x 的公式 value 形状：主格带 formula/ref/shareType，从属格带 sharedFormula。 */
+interface FormulaValueShape {
+  readonly formula?: unknown;
+  readonly sharedFormula?: unknown;
+  readonly shareType?: unknown;
+  readonly result?: unknown;
+}
+
+interface SharedMaster {
+  readonly formula: string;
+  readonly row: number;
+  readonly col: number;
+}
+
+type SharedMasters = ReadonlyMap<string, SharedMaster>;
+
+/** 主格地址键（与 exceljs 交出的 sharedFormula 地址同一口径，统一大写去 $）。 */
+function normalizeAddress(value: string): string {
+  return value.replaceAll('$', '').trim().toUpperCase();
+}
+
+/** 按实际存在的主格建索引；不依赖主格的 `ref` 范围（ref 可能过宽或过期）。 */
+function collectSharedMasters(
+  worksheet: ExcelJS.Worksheet,
+  rowCount: number,
+  colCount: number,
+): SharedMasters {
+  const masters = new Map<string, SharedMaster>();
+  for (let row = 1; row <= rowCount; row += 1) {
+    for (let col = 1; col <= colCount; col += 1) {
+      const cell = worksheet.findCell(row, col);
+      if (cell === undefined || cell.type !== ExcelJS.ValueType.Formula) continue;
+      const value = cell.value as unknown;
+      if (value === null || typeof value !== 'object') continue;
+      const shape = value as FormulaValueShape;
+      if (shape.shareType !== 'shared' || typeof shape.formula !== 'string') continue;
+      masters.set(normalizeAddress(`${colName(col)}${row}`), {
+        formula: shape.formula,
+        row,
+        col,
+      });
+    }
+  }
+  return masters;
+}
+
+/** 公式格缓存值的降级：不求值，只按值类型转成 Cell 并记必要的丢弃。 */
+function formulaResultCell(result: unknown, tally: SheetTally, where: string): Cell {
+  if (result === undefined || result === null) return textCell('');
+  if (result instanceof Date) return textCell(formatDate(result));
+  if (typeof result === 'number') return numberCellOrText(result, tally, where);
+  if (typeof result === 'boolean') {
+    tallyCase(tally, '布尔值', where);
+    return textCell(result ? 'TRUE' : 'FALSE');
+  }
+  if (typeof result === 'object' && 'error' in result) {
+    tallyCase(tally, '错误值', where);
+    return textCell(String((result as { error: unknown }).error));
+  }
+  return textCell(String(result));
+}
+
 /** 把一个 exceljs 单元格降级成我们的 Cell，顺手记丢弃。 */
 function toCell(
   cell: ExcelJS.Cell,
@@ -100,6 +168,7 @@ function toCell(
   row: number,
   col: number,
   tally: SheetTally,
+  masters: SharedMasters,
   formulas: FormulaCell[],
 ): Cell {
   const where = address(sheet, row, col);
@@ -126,23 +195,49 @@ function toCell(
     case ExcelJS.ValueType.Hyperlink:
       return textCell(String((value as { text?: unknown }).text ?? cell.text));
     case ExcelJS.ValueType.Formula: {
-      formulas.push({
-        coordinate: { row, col },
-        source: `=${(value as { formula: string }).formula}`,
-      });
-      const result = (value as { result?: unknown }).result;
-      if (result === undefined || result === null) return textCell('');
-      if (result instanceof Date) return textCell(formatDate(result));
-      if (typeof result === 'number') return numberCellOrText(result, tally, where);
-      if (typeof result === 'boolean') {
-        tallyCase(tally, '布尔值', where);
-        return textCell(result ? 'TRUE' : 'FALSE');
+      const raw = value as unknown as FormulaValueShape;
+      const result = raw.result;
+
+      // 数组公式语义（整块数组求值）与按偏移重写不同：明确丢弃并报告，不当普通公式展开。
+      if (raw.shareType === 'array') {
+        tallyCase(tally, '数组公式', where);
+        return formulaResultCell(result, tally, where);
       }
-      if (typeof result === 'object' && result !== null && 'error' in result) {
-        tallyCase(tally, '错误值', where);
-        return textCell(String((result as { error: unknown }).error));
+
+      // 普通公式与共享公式主格：原文保留。
+      if (typeof raw.formula === 'string') {
+        formulas.push({
+          coordinate: { row, col },
+          source: `=${raw.formula}`,
+        });
+        return formulaResultCell(result, tally, where);
       }
-      return textCell(String(result));
+
+      // 共享公式从属格：按主格 → 从属格偏移重写相对引用（$ 与绝对端不动）。
+      if (typeof raw.sharedFormula === 'string') {
+        const master = masters.get(normalizeAddress(raw.sharedFormula));
+        if (master !== undefined) {
+          const rewritten = rewriteFormulaForFill(master.formula, {
+            rowOffset: row - master.row,
+            colOffset: col - master.col,
+          });
+          if (rewritten.ok) {
+            formulas.push({
+              coordinate: { row, col },
+              source: `=${rewritten.source}`,
+            });
+            return formulaResultCell(result, tally, where);
+          }
+        }
+        // 主格拿不到，或主格写法扫描器不认识 / 偏移越界：宁可不写公式，明确报丢弃。
+        tallyCase(tally, '共享公式', where);
+        return formulaResultCell(result, tally, where);
+      }
+
+      // ValueType.Formula 却既没有 formula 也没有 sharedFormula：exceljs 解析共享公式时
+      // 主格缺失 / 顺序异常导致指针丢了。绝不能写成 `=undefined`。
+      tallyCase(tally, '共享公式', where);
+      return formulaResultCell(result, tally, where);
     }
     default:
       return textCell(cell.text ?? '');
@@ -344,6 +439,7 @@ export async function importXlsx(data: Uint8Array): Promise<ImportResult> {
 
     const rowCount = worksheet.rowCount;
     const colCount = worksheet.columnCount;
+    const masters = collectSharedMasters(worksheet, rowCount, colCount);
     const grid: Cell[][] = [];
     const formulas: FormulaCell[] = [];
     let noteCount = 0;
@@ -364,7 +460,7 @@ export async function importXlsx(data: Uint8Array): Promise<ImportResult> {
           styleCount += 1;
           if (styleFirst === null) styleFirst = address(name, row, col);
         }
-        cells.push(toCell(cell, name, row, col, tally, formulas));
+        cells.push(toCell(cell, name, row, col, tally, masters, formulas));
       }
       grid.push(cells);
     }

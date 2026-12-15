@@ -11,6 +11,9 @@
   "references": [
     {
       "path": "../model/tsconfig.build.json"
+    },
+    {
+      "path": "../codec/tsconfig.build.json"
     }
   ]
 }

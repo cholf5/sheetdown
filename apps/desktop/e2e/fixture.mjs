@@ -15,6 +15,7 @@ import path from 'node:path';
 import { numberCell, textCell } from '@sheetdown/model';
 import { createFileSystemStorage, writeWorkbook } from '@sheetdown/workbook';
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
 
 function row(...values) {
   return values.map((value) =>
@@ -396,6 +397,60 @@ export async function createXlsxFixture(name = 'fixture-orders') {
   people.getCell('B2').value = 'CEO';
 
   await writeFile(file, Buffer.from(await workbook.xlsx.writeBuffer()));
+  return {
+    root,
+    file,
+    name,
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+function replaceXlsxCell(xml, address, replacement) {
+  const pattern = new RegExp(`<c r="${address}"(?:\\s[^>]*)?(?:/>|>[\\s\\S]*?</c>)`, 'u');
+  if (!pattern.test(xml)) throw new Error(`xlsx 夹具里找不到单元格 ${address}`);
+  return xml.replace(pattern, () => replacement);
+}
+
+/**
+ * 共享公式 e2e 的 xlsx 夹具：主格 `C1` + 从属格 `C2:C5`（公式含 `$A$1` 与 `$A$1:B1` 区间），
+ * 外加一个数组公式 `E1:E5`（用来核对丢弃报告里的条数与位置）。
+ */
+export async function createSharedFormulaXlsxFixture(name = 'fixture-shared') {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-shared-xlsx-e2e-'));
+  const file = path.join(root, `${name}.xlsx`);
+  const rows = [
+    [1, 10, 22, 2],
+    [2, 20, 74, 4],
+    [3, 30, 157, 6],
+    [4, 40, 271, 8],
+    [5, 50, 416, 10],
+  ];
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('Calc');
+  for (const row of rows) sheet.addRow(row);
+
+  const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+  const sheetFile = zip.file('xl/worksheets/sheet1.xml');
+  if (sheetFile === null) throw new Error('xlsx 夹具里没有 sheet1.xml');
+  let xml = await sheetFile.async('string');
+  xml = replaceXlsxCell(
+    xml,
+    'C1',
+    `<c r="C1"><f t="shared" ref="C1:C5" si="0">A1*B1+$A$1+SUM($A$1:B1)</f><v>22</v></c>`,
+  );
+  for (let row = 2; row <= 5; row += 1) {
+    xml = replaceXlsxCell(
+      xml,
+      `C${row}`,
+      `<c r="C${row}"><f t="shared" si="0"/><v>${rows[row - 1][2]}</v></c>`,
+    );
+  }
+  xml = replaceXlsxCell(xml, 'D1', `<c r="D1"><f t="array" ref="D1:D5">A1:A5*2</f><v>2</v></c>`);
+  zip.file('xl/worksheets/sheet1.xml', xml);
+  await writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }));
+
   return {
     root,
     file,

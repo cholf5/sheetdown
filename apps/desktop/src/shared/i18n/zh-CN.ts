@@ -348,6 +348,8 @@ export const zhCN = {
   'discard.feature.booleans': '布尔值',
   'discard.feature.errors': '错误值',
   'discard.feature.largeNumbers': '超大数值',
+  'discard.feature.sharedFormulas': '共享公式（未能展开，未导入）',
+  'discard.feature.arrayFormulas': '数组公式（未导入）',
   'discard.hideDetails': '收起详情',
   'discard.showDetails': '查看详情',
   'sidebar.dirty': '未保存 {count} 处',

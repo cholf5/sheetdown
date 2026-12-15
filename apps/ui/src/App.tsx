@@ -136,6 +136,8 @@ const DISCARD_FEATURE_KEYS: Readonly<Record<DiscardFeature, MessageKey>> = {
   布尔值: 'discard.feature.booleans',
   错误值: 'discard.feature.errors',
   超大数值: 'discard.feature.largeNumbers',
+  共享公式: 'discard.feature.sharedFormulas',
+  数组公式: 'discard.feature.arrayFormulas',
 };
 
 function discardFeatureLabel(feature: DiscardFeature): string {

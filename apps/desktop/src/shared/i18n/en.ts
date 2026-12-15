@@ -381,6 +381,8 @@ export const en = {
   'discard.feature.booleans': 'booleans',
   'discard.feature.errors': 'error values',
   'discard.feature.largeNumbers': 'very large numbers',
+  'discard.feature.sharedFormulas': 'shared formulas (could not expand, not imported)',
+  'discard.feature.arrayFormulas': 'array formulas (not imported)',
   'discard.hideDetails': 'Hide Details',
   'discard.showDetails': 'Show Details',
   'sidebar.dirty': 'Unsaved ({count})',

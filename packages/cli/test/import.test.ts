@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { arrayFormulaXlsx, sharedFormulaXlsx } from '../../xlsx/test/xlsx-fixture.js';
 import { run } from '../src/index.js';
 
 let root: string;
@@ -154,5 +155,36 @@ describe('sd import', () => {
     const targetIsFile = await sd(['import', source, fileTarget]);
     expect(targetIsFile.code).toBe(2);
     expect(targetIsFile.err).toContain('不是目录');
+  });
+
+  it('共享公式展开写进 formula.tsv；数组公式在丢弃报告里点名条数与位置', async () => {
+    const sharedSource = path.join(root, 'shared.xlsx');
+    await writeFile(sharedSource, await sharedFormulaXlsx());
+    const sharedTarget = path.join(root, 'shared-out');
+
+    const shared = await sd(['import', sharedSource, sharedTarget]);
+    expect(shared.code).toBe(0);
+    expect(shared.out).toContain('丢弃报告：无。');
+    expect(await readFile(path.join(sharedTarget, 'Calc', 'formula.tsv'), 'utf8')).toBe(
+      `${[
+        'C1\t=A1*B1+$A$1+SUM($A$1:B1)',
+        'C2\t=A2*B2+$A$1+SUM($A$1:B2)',
+        'C3\t=A3*B3+$A$1+SUM($A$1:B3)',
+        'C4\t=A4*B4+$A$1+SUM($A$1:B4)',
+        'C5\t=A5*B5+$A$1+SUM($A$1:B5)',
+      ].join('\n')}\n`,
+    );
+
+    const arraySource = path.join(root, 'array.xlsx');
+    await writeFile(arraySource, await arrayFormulaXlsx());
+    const arrayTarget = path.join(root, 'array-out');
+
+    const array = await sd(['import', arraySource, arrayTarget]);
+    expect(array.code).toBe(0);
+    expect(array.out).toContain('丢弃报告（共 1 条）');
+    expect(array.out).toContain('Array  数组公式  共 1 处，首个在 Array!B1');
+    expect(await readFile(path.join(arrayTarget, 'Array', 'formula.tsv'), 'utf8')).toBe(
+      'C1\t=SUM(A1:A4)\n',
+    );
   });
 });

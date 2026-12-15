@@ -174,7 +174,7 @@ Watcher 事件 → 读磁盘快照 → `reconcile` → 若与 dirty 冲突进入
 
 ### 6.5 导入 / 导出
 
-xlsx → `ImportResult` + 丢弃报告 → Document；Document → xlsx（公式写 `{ formula, result }`）。导入覆盖走备份，不静默。
+xlsx → `ImportResult` + 丢弃报告 → Document：共享公式从属格按主格偏移展开（`rewriteFormulaForFill`），认不出的写法与数组公式丢弃并在丢弃报告点名；Document → xlsx（公式写 `{ formula, result }`）。导入覆盖走备份，不静默。
 
 ### 6.6 草稿
 
@@ -192,7 +192,7 @@ xlsx → `ImportResult` + 丢弃报告 → Document；Document → xlsx（公式
 ## 8. 格式边界
 
 - v2 冻结；不读 v1；`sd migrate` 不进入 v0.1。
-- 已知不支持：合并单元格、条件格式、数字格式、共享公式从属格（v0.1 后展开）、外部引用、数组公式、命名区域。
+- 已知不支持：合并单元格、条件格式、数字格式、外部引用、命名区域；共享公式从属格在导入时展开（导出不重建），数组公式导入时明确丢弃并报告。
 - RFC 清单（先不做）：schema 作为 workbook 受管文件（`schema.toml`；第一版外部只读 `schema.toml` 已由 ADR-015 落地，不是受管文件）；外部工作簿引用、数组公式、命名区域；公式进 `data.tsv` / 下游导表带公式（不建议）；按列 / 按行拆文件（不建议）。
 
 ## 9. 质量与验证
