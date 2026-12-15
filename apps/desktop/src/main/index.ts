@@ -1,14 +1,16 @@
 /**
- * Electron 主进程：窗口、菜单、IPC、会话。
+ * Electron 主进程：窗口、菜单、IPC、标签会话。
  *
  * 四条边界：
- * 1. **一个窗口一个 workbook**，不做标签页；同一个目录再打开一次就聚焦已有窗口。
- *    唯一例外是**导入**：它永远开新窗口，当前窗口的 workbook 不动（导入不能盖住谁）。
+ * 1. **一个窗口一个标签栏**，每个标签是一份独立的 `WorkbookSession`。主进程持有
+ *    `Map<tabId, WorkbookSession>`；任何碰工作簿的 IPC 都显式带 `tabId`，没有"当前会话"。
+ *    菜单 / 快捷键作用于**活动标签**。
  * 2. 渲染层不碰 fs：打开 / 重载 / 事务 / 保存 / 导入 / 导出全在这里做，只把纯 JSON 快照与结论发过去。
  * 3. 菜单从共享的命令元数据生成，标题与快捷键没有第二份。
- * 4. **有未保存改动就不默默丢**：关窗、重新加载、导出都先问一句，取消就什么都不做。
- *    导出还要求"先存再导"——导出的是当前快照，不是盘上那份旧内容。
+ * 4. **有未保存改动就不默默丢**：关标签、关窗口、重新加载、导出都先问一句，取消就什么都不做。
+ *    关窗口时**所有**脏标签一起列出来，不是只看当前一个。
  */
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -32,6 +34,7 @@ import {
 import { getLocale, type Locale, resolveLocale, setLocale, t } from '../shared/i18n/index.js';
 import {
   type ApplyOutcome,
+  type CloseTabOutcome,
   type ExportOutcome,
   type HistoryOutcome,
   type ImportOutcome,
@@ -50,6 +53,9 @@ import {
   type SaveConflict,
   type SaveOutcome,
   type SaveSummary,
+  type TabId,
+  type TabInfo,
+  type TabList,
   type ViewState,
   type WorkbookSnapshot,
 } from '../shared/ipc.js';
@@ -91,18 +97,31 @@ const recent = createRecentStore(path.join(app.getPath('userData'), RECENT_FILE_
 /** 用户设置（界面语言）住在同一个 userData 下，与最近列表同级。 */
 const settings = createSettingsStore(path.join(app.getPath('userData'), SETTINGS_FILE_NAME));
 
-/** 窗口 id → 会话。窗口关掉就随之消失（没有全局"当前 workbook"）。 */
-const sessions = new Map<number, WorkbookSession>();
-/** 窗口 id → 渲染层同步来的视图状态（选区左上格 / 当前表冻结值）。 */
-const viewStates = new Map<number, ViewState>();
-const windowByDir = new Map<string, BrowserWindow>();
+/**
+ * 标签会话：`tabId → WorkbookSession`。**没有**"当前 session"——所有碰工作簿的入口先拿 tabId，
+ * 找不到就报错，绝不落到某个隐式选择上。标签关掉，会话跟着消失。
+ */
+const sessions = new Map<TabId, WorkbookSession>();
+/** 标签 → 它所在的窗口 id。 */
+const tabWindow = new Map<TabId, number>();
+/** 窗口 id → 标签顺序 + 活动标签。 */
+const windowTabs = new Map<number, TabOrder>();
+/** 绝对路径 → 标签：已经打开过的 workbook 再"打开"只激活，不重复加载。 */
+const tabByDir = new Map<string, TabId>();
+/** 标签 id → 渲染层同步来的视图状态（选区左上格 / 当前表冻结值）。 */
+const viewStates = new Map<TabId, ViewState>();
 const windows = new Set<BrowserWindow>();
 
+interface TabOrder {
+  readonly order: TabId[];
+  active: TabId | null;
+}
+
 /**
- * 导入出来的窗口 → 那份丢弃报告（key 是 workbook 目录）。
+ * 导入出来的 workbook 目录 → 那份丢弃报告。
  *
- * 放在目录上而不是窗口 id 上：新窗口的 id 在 `createWindow()` 之后才有，而报告在写盘成功时
- * 就已经知道了。渲染层挂载时按自己会话的目录取一次，取完即删（一次性结论，不是持久状态）。
+ * 放在目录上而不是标签 id 上：导入写盘成功时标签还没建，而报告那会儿就已经知道了。
+ * 渲染层在标签激活后按会话目录取一次，取完即删（一次性结论，不是持久状态）。
  */
 const importReports = new Map<string, ImportSummary>();
 
@@ -110,13 +129,185 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function sessionOf(win: BrowserWindow | null): WorkbookSession | null {
-  if (win === null) return null;
-  return sessions.get(win.id) ?? null;
-}
-
 function dirKey(dir: string): string {
   return path.resolve(dir);
+}
+
+/* ------------------------------------------------------------------ 标签 */
+
+function orderOf(win: BrowserWindow): TabOrder {
+  let order = windowTabs.get(win.id);
+  if (order === undefined) {
+    order = { order: [], active: null };
+    windowTabs.set(win.id, order);
+  }
+  return order;
+}
+
+/** 窗口的活动标签；没有标签时是 `null`。 */
+function activeTabId(win: BrowserWindow | null): TabId | null {
+  if (win === null || win.isDestroyed()) return null;
+  return windowTabs.get(win.id)?.active ?? null;
+}
+
+function sessionOfTab(tabId: TabId | null): WorkbookSession | null {
+  return tabId === null ? null : (sessions.get(tabId) ?? null);
+}
+
+function windowOfTab(tabId: TabId): BrowserWindow | null {
+  const id = tabWindow.get(tabId);
+  if (id === undefined) return null;
+  const win = BrowserWindow.fromId(id);
+  return win !== null && !win.isDestroyed() ? win : null;
+}
+
+/** 渲染层看到的标签栏：顺序 + 每项标题 / 脏标记（都来自会话快照，不是渲染层猜的）。 */
+function tabList(win: BrowserWindow): TabList {
+  const order = windowTabs.get(win.id);
+  if (order === undefined) return { tabs: [], activeId: null };
+  const tabs: TabInfo[] = [];
+  for (const id of order.order) {
+    const session = sessions.get(id);
+    if (session === undefined) continue;
+    tabs.push({
+      id,
+      dir: session.dir,
+      title: session.payload.title,
+      dirty: session.payload.dirty.length > 0,
+    });
+  }
+  return { tabs, activeId: order.active };
+}
+
+/** 只有标签内容真的变了才推：编辑期间每次快照都可能触发 publish，别拿标签栏刷屏。 */
+function tabSignature(list: TabList): string {
+  return `${list.activeId ?? '-'}|${list.tabs
+    .map((tab) => `${tab.id}:${tab.title}:${tab.dirty ? '1' : '0'}`)
+    .join(',')}`;
+}
+
+function sendTabs(win: BrowserWindow, force = false): void {
+  if (win.isDestroyed()) return;
+  const list = tabList(win);
+  const signature = tabSignature(list);
+  if (!force && tabSignatures.get(win.id) === signature) return;
+  tabSignatures.set(win.id, signature);
+  win.webContents.send(IPC.tabsChanged, list);
+}
+
+const tabSignatures = new Map<number, string>();
+
+/** 窗口标题跟**活动标签**：`<目录名> • — Sheetdown`（`•` 是未保存标记）。 */
+function updateWindowTitle(win: BrowserWindow): void {
+  if (win.isDestroyed()) return;
+  const session = sessionOfTab(activeTabId(win));
+  const base =
+    session === null
+      ? 'Sheetdown'
+      : `${session.payload.title}${session.payload.dirty.length > 0 ? ' •' : ''} — Sheetdown`;
+  win.setTitle(base);
+}
+
+/**
+ * 一份会话的内容变了：必要时更新活动标签的快照与标题，顺手刷标签栏 / 菜单。
+ *
+ * 后台标签只更新自己的 payload（`publish` 不发快照），切回来时发的是最新那份。
+ */
+function publish(tabId: TabId): void {
+  const session = sessions.get(tabId);
+  const win = windowOfTab(tabId);
+  if (session === undefined || win === null) return;
+  if (activeTabId(win) === tabId) {
+    updateWindowTitle(win);
+    win.webContents.send(IPC.snapshotChanged, { tabId, snapshot: session.payload });
+  }
+  sendTabs(win);
+  refreshMenuState();
+}
+
+/** 新建一个标签、绑定诊断、设为活动标签。 */
+function addTab(win: BrowserWindow, session: WorkbookSession): TabId {
+  const tabId = randomUUID();
+  sessions.set(tabId, session);
+  tabWindow.set(tabId, win.id);
+  tabByDir.set(dirKey(session.dir), tabId);
+  const order = orderOf(win);
+  order.order.push(tabId);
+  order.active = tabId;
+  // 编辑期间的诊断：300ms 防抖后按当前快照重算，再走同一条 publish（标题 / 标签栏也一起更新）。
+  session.live.bind({
+    compute: () => refreshLiveDiagnostics(session),
+    publish: () => publish(tabId),
+  });
+  updateWindowTitle(win);
+  sendTabs(win, true);
+  publish(tabId);
+  return tabId;
+}
+
+/** 切换活动标签（不重建会话、不动任何 Document）。 */
+function activateTab(win: BrowserWindow, tabId: TabId): boolean {
+  const order = orderOf(win);
+  if (!order.order.includes(tabId)) return false;
+  order.active = tabId;
+  sendTabs(win);
+  publish(tabId);
+  return true;
+}
+
+/** 用一份新会话替换某个标签（重新加载）：撤销栈、诊断缓存都跟着换掉。 */
+function replaceSession(tabId: TabId, session: WorkbookSession, next: WorkbookSession): void {
+  session.live.unbind();
+  sessions.set(tabId, next);
+  tabByDir.set(dirKey(next.dir), tabId);
+  next.live.bind({
+    compute: () => refreshLiveDiagnostics(next),
+    publish: () => publish(tabId),
+  });
+  const win = windowOfTab(tabId);
+  if (win === null) return;
+  updateWindowTitle(win);
+  sendTabs(win, true);
+  publish(tabId);
+}
+
+/**
+ * 关掉一个标签。脏的话先问一句——问的是**这个标签**，别的标签不受影响。
+ * 关掉活动标签就激活右邻，没有右邻取左邻；最后一个关掉就回到空状态。
+ */
+function closeTab(tabId: TabId): CloseTabOutcome {
+  const session = sessions.get(tabId);
+  const win = windowOfTab(tabId);
+  if (session === undefined || win === null) {
+    return { status: 'error', message: t('error.noWorkbook') };
+  }
+  if (session.payload.dirty.length > 0) {
+    const discard = dialogs.confirmDiscard(
+      win,
+      t('dialog.dirtyTabClose', {
+        title: session.payload.title,
+        count: session.payload.dirty.length,
+      }),
+    );
+    if (!discard) return { status: 'canceled', tabs: tabList(win) };
+  }
+
+  const order = orderOf(win);
+  const index = order.order.indexOf(tabId);
+  if (index >= 0) order.order.splice(index, 1);
+  session.live.unbind();
+  sessions.delete(tabId);
+  tabWindow.delete(tabId);
+  viewStates.delete(tabId);
+  if (tabByDir.get(dirKey(session.dir)) === tabId) tabByDir.delete(dirKey(session.dir));
+
+  if (order.active === tabId) {
+    order.active = order.order[index] ?? order.order[index - 1] ?? null;
+  }
+  updateWindowTitle(win);
+  sendTabs(win, true);
+  if (order.active !== null) publish(order.active);
+  return { status: 'ok', tabs: tabList(win) };
 }
 
 /* ------------------------------------------------------------ 最近打开的列表 */
@@ -156,13 +347,14 @@ async function refreshRecentSurfaces(): Promise<void> {
  *
  * 不在了就移除这条记录并给一句人话——不是静默删掉，也不是崩掉。
  */
-async function openRecent(dir: string): Promise<RecentOpenOutcome> {
+async function openRecent(dir: string, win: BrowserWindow | null): Promise<RecentOpenOutcome> {
   if (!(await directoryExists(dir))) {
     await recent.remove(dir);
     await refreshRecentSurfaces();
     return { status: 'missing', message: t('notice.recentMissing', { dir }) };
   }
-  const opened = await openDir(dir);
+  if (win === null) return { status: 'error', message: t('error.noNewWindow') };
+  const opened = await openDir(win, dir);
   // `openDir` 不会取消（取消只发生在选目录框里，这里没有框）；类型上收掉那一支。
   if (opened.outcome.status === 'canceled') {
     return { status: 'error', message: t('notice.openCanceled') };
@@ -178,9 +370,10 @@ async function clearRecentList(): Promise<void> {
   if (win !== null) notice(win, 'info', t('notice.recentCleared'));
 }
 
-function contextOf(session: WorkbookSession | null, view?: ViewState): CommandContext {
-  const matched =
-    session !== null && view !== undefined && view.dir === session.dir ? view : undefined;
+function contextOf(tabId: TabId | null): CommandContext {
+  const session = sessionOfTab(tabId);
+  const view = tabId === null ? undefined : viewStates.get(tabId);
+  const matched = session !== null && view !== undefined && view.tabId === tabId ? view : undefined;
   return {
     hasWorkbook: session !== null,
     sheetCount: session?.payload.sheets.length ?? 0,
@@ -195,24 +388,6 @@ function contextOf(session: WorkbookSession | null, view?: ViewState): CommandCo
     freezeRows: matched?.freezeRows ?? null,
     freezeCols: matched?.freezeCols ?? null,
   };
-}
-
-/** 标题带未保存标记：`fixture-book • — Sheetdown`。标记只有一个来源——`dirtyUnits()`。 */
-function windowTitle(payload: WorkbookSnapshot): string {
-  return `${payload.title}${payload.dirty.length > 0 ? ' •' : ''} — Sheetdown`;
-}
-
-function sendSnapshot(win: BrowserWindow, session: WorkbookSession): void {
-  if (win.isDestroyed()) return;
-  win.webContents.send(IPC.snapshotChanged, session.payload);
-}
-
-/** 快照变了之后要一起更新的三样：标题、渲染层、菜单可用状态。 */
-function publish(win: BrowserWindow, session: WorkbookSession): void {
-  if (win.isDestroyed()) return;
-  win.setTitle(windowTitle(session.payload));
-  sendSnapshot(win, session);
-  refreshMenuState();
 }
 
 function notice(win: BrowserWindow, level: Notice['level'], message: string): void {
@@ -239,29 +414,47 @@ function createWindow(): BrowserWindow {
 
   windows.add(win);
   win.once('ready-to-show', () => win.show());
-  // 标题只由会话快照决定（`workbook • — Sheetdown`）。不拦这一下的话，渲染层
-  // `<title>` 会把刚设好的标题盖回“Sheetdown”——导入开新窗口时最明显。
+  // 标题只由**活动标签**的快照决定（`workbook • — Sheetdown`）。不拦这一下的话，渲染层
+  // `<title>` 会把刚设好的标题盖回“Sheetdown”——打开 / 导入 / 切标签时最明显。
   win.on('page-title-updated', (event) => event.preventDefault());
   win.on('focus', refreshMenuState);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.on('close', (event) => {
-    const session = sessionOf(win);
-    if (session === null || session.payload.dirty.length === 0) return;
-    const count = session.payload.dirty.length;
-    const discard = dialogs.confirmDiscard(
-      win,
-      t('dialog.dirtyClose', { title: session.payload.title, count }),
-    );
+    // 关窗口 = 关掉这个窗口里的**所有**标签：脏标签一次列全，一次确认才放行。
+    const order = windowTabs.get(win.id);
+    if (order === undefined) return;
+    const dirty = order.order
+      .map((id) => sessions.get(id))
+      .filter((session): session is WorkbookSession => session !== undefined)
+      .filter((session) => session.payload.dirty.length > 0);
+    if (dirty.length === 0) return;
+    const list = dirty
+      .map((session) =>
+        t('dialog.dirtyTabList', {
+          title: session.payload.title,
+          count: session.payload.dirty.length,
+        }),
+      )
+      .join(t('common.listSep'));
+    const discard = dialogs.confirmDiscard(win, t('dialog.dirtyCloseWindow', { list }));
     if (!discard) event.preventDefault();
   });
   win.on('closed', () => {
-    const session = sessions.get(win.id);
-    if (session !== undefined) {
-      session.live.unbind();
-      windowByDir.delete(dirKey(session.dir));
+    const order = windowTabs.get(win.id);
+    if (order !== undefined) {
+      for (const id of order.order) {
+        const session = sessions.get(id);
+        if (session !== undefined) {
+          session.live.unbind();
+          if (tabByDir.get(dirKey(session.dir)) === id) tabByDir.delete(dirKey(session.dir));
+        }
+        sessions.delete(id);
+        tabWindow.delete(id);
+        viewStates.delete(id);
+      }
     }
-    sessions.delete(win.id);
-    viewStates.delete(win.id);
+    windowTabs.delete(win.id);
+    tabSignatures.delete(win.id);
     windows.delete(win);
     refreshMenuState();
   });
@@ -275,81 +468,70 @@ function createWindow(): BrowserWindow {
   return win;
 }
 
-/** 优先用"空窗口"：当前聚焦的窗口还没打开东西就用它，否则新开一个。 */
+/** 优先用"没有标签的窗口"：当前聚焦的窗口还空着就用它，否则新开一个。 */
 function targetWindow(): BrowserWindow {
   const focused = BrowserWindow.getFocusedWindow();
-  if (focused !== null && !sessions.has(focused.id)) return focused;
+  if (focused !== null && (windowTabs.get(focused.id)?.order.length ?? 0) === 0) return focused;
   for (const win of windows) {
-    if (!sessions.has(win.id)) return win;
+    if ((windowTabs.get(win.id)?.order.length ?? 0) === 0) return win;
   }
   return createWindow();
 }
 
-function bind(win: BrowserWindow, session: WorkbookSession): void {
-  const previous = sessions.get(win.id);
-  if (previous !== undefined) {
-    previous.live.unbind();
-    if (dirKey(previous.dir) !== dirKey(session.dir)) {
-      windowByDir.delete(dirKey(previous.dir));
-    }
-  }
-  sessions.set(win.id, session);
-  // 编辑期间的诊断：300ms 防抖后按当前快照重算，再走同一条 publish（标题 / 菜单也一起更新）。
-  session.live.bind({
-    compute: () => refreshLiveDiagnostics(session),
-    publish: () => publish(win, session),
-  });
-  windowByDir.set(dirKey(session.dir), win);
-  publish(win, session);
-}
-
-interface OpenedAt {
+interface OpenedTab {
   readonly outcome: OpenOutcome;
-  /** 拿到工作簿的窗口；`outcome` 不是 `ok` 时为 `null` */
-  readonly win: BrowserWindow | null;
+  /** 标签 id；`outcome` 不是 `ok` 时为 `null` */
+  readonly tabId: TabId | null;
 }
 
 /**
- * 打开一个目录。`alwaysNewWindow` 只有导入用：它必须**另开一个窗口**，当前窗口的 workbook 不动。
- * 新窗口与普通打开走同一条路径（同一个 `loadSession` / `bind` / `publish`），标题、侧栏、诊断都一样。
+ * 打开一个目录，在**指定窗口**里开成标签（或激活已经打开的那个标签）。
+ *
+ * 去重的判据是绝对路径：同一个目录永远只有一个标签。已经打开时不重新加载——
+ * 那份会话（含未保存改动、撤销栈）原样保留，只是切过去。
  */
-async function openDir(
-  dir: string,
-  options: { alwaysNewWindow?: boolean } = {},
-): Promise<OpenedAt> {
+async function openDir(win: BrowserWindow, dir: string): Promise<OpenedTab> {
   const key = dirKey(dir);
-  const existing = windowByDir.get(key);
-  if (existing !== undefined && !existing.isDestroyed()) {
-    if (existing.isMinimized()) existing.restore();
-    existing.show();
-    existing.focus();
-    const session = sessionOf(existing);
-    if (session !== null) {
+  const existing = tabByDir.get(key);
+  if (existing !== undefined) {
+    const session = sessions.get(existing);
+    const existingWin = windowOfTab(existing);
+    if (session !== undefined && existingWin !== null) {
+      if (existingWin.isMinimized()) existingWin.restore();
+      existingWin.show();
+      existingWin.focus();
+      activateTab(existingWin, existing);
       // 再次打开同一个目录也算一次"打开"：更新时间并提到最近列表顶部。
       await rememberWorkbook(session.dir);
-      sendSnapshot(existing, session);
-      return { outcome: { status: 'ok', snapshot: session.payload }, win: existing };
+      return {
+        outcome: { status: 'ok', tabId: existing, snapshot: session.payload },
+        tabId: existing,
+      };
     }
+    tabByDir.delete(key);
   }
 
   let loaded: WorkbookSession;
   try {
     loaded = await loadSession(dir);
   } catch (error) {
-    return { outcome: { status: 'error', message: messageOf(error) }, win: null };
+    return { outcome: { status: 'error', message: messageOf(error) }, tabId: null };
   }
 
-  const win = options.alwaysNewWindow === true ? createWindow() : targetWindow();
-  // 先落最近列表再 bind：界面看到 workbook 时，列表这件事已经写完了（e2e 直读磁盘不赌时序）。
+  // 先落最近列表再建标签：界面看到 workbook 时，列表这件事已经写完了（e2e 直读磁盘不赌时序）。
   await rememberWorkbook(loaded.dir);
-  bind(win, loaded);
-  return { outcome: { status: 'ok', snapshot: loaded.payload }, win };
+  if (win.isDestroyed()) {
+    return { outcome: { status: 'error', message: t('error.newWindowClosed') }, tabId: null };
+  }
+  const tabId = addTab(win, loaded);
+  return { outcome: { status: 'ok', tabId, snapshot: loaded.payload }, tabId };
 }
 
-async function openViaDialog(parent: BrowserWindow | null): Promise<OpenOutcome> {
-  const dir = await dialogs.pickWorkbookDir(parent);
+async function openViaDialog(win: BrowserWindow | null): Promise<OpenOutcome> {
+  if (win === null) return { status: 'error', message: t('error.noNewWindow') };
+  const dir = await dialogs.pickWorkbookDir(win);
   if (dir === null) return { status: 'canceled' };
-  return (await openDir(dir)).outcome;
+  return (await openDir(win, dir)).outcome;
 }
 
 /** 新建时的默认位置：用户的文档目录下叫 `untitled`。真正的名字由保存框里的输入决定。 */
@@ -358,13 +540,13 @@ function defaultNewWorkbookPath(): string {
 }
 
 /**
- * 新建一个 workbook，并在**发起窗口**里打开它。
+ * 新建一个 workbook，并在**发起窗口**里开成新标签。
  *
- * 与"打开"的差别只有一条：打开另一个目录会另开窗口（当前窗口的 workbook 不动），
- * 而新建是"换掉手上这份文档"——所以有未保存改动时先问一句，取消就一个目录都不建。
+ * 新建不是"换掉手上这份文档"：原来的标签（连同未保存改动）原样留着，所以这里**不需要**
+ * dirty 守卫——一个字节都不会被覆盖。用户不想要那个标签，关掉它就行。
  *
  * 目录语义全部交给 `createWorkbookDir` / `writeWorkbook`：不存在就建、空目录允许、
- * 非空或是一个文件就拒且零写入。写完之后走同一条 `loadSession` / `bind` / `publish`，
+ * 非空或是一个文件就拒且零写入。写完之后走同一条 `loadSession` / `addTab` / `publish`，
  * 标题、侧栏、诊断与普通打开完全一致。
  */
 async function newWorkbookIn(win: BrowserWindow | null): Promise<NewWorkbookOutcome> {
@@ -372,19 +554,9 @@ async function newWorkbookIn(win: BrowserWindow | null): Promise<NewWorkbookOutc
     return { status: 'error', code: null, message: t('error.noNewWindow') };
   }
 
-  const session = sessionOf(win);
-  if (session !== null && session.payload.dirty.length > 0) {
-    const count = session.payload.dirty.length;
-    const discard = dialogs.confirmDiscard(
-      win,
-      t('dialog.dirtyNew', { title: session.payload.title, count }),
-    );
-    if (!discard) return { status: 'canceled', reason: 'dirty' };
-  }
-
   const target = await dialogs.pickNewWorkbookPath(win, defaultNewWorkbookPath());
   if (target === null) return { status: 'canceled', reason: 'path' };
-  // 对话框期间窗口可能被关掉：不要再往一个死窗口上 bind。
+  // 对话框期间窗口可能被关掉：不要再往一个死窗口上建标签。
   if (win.isDestroyed()) {
     return { status: 'error', code: null, message: t('error.newWindowClosed') };
   }
@@ -413,24 +585,27 @@ async function newWorkbookIn(win: BrowserWindow | null): Promise<NewWorkbookOutc
 
   // 新建成功也是一次成功载入：与打开 / 导入一样进最近列表。
   await rememberWorkbook(loaded.dir);
-  bind(win, loaded);
-  return { status: 'ok', snapshot: loaded.payload };
+  const tabId = addTab(win, loaded);
+  return { status: 'ok', tabId, snapshot: loaded.payload };
 }
 
 /**
- * 重新加载。**有未保存改动就先问一句**：`reload` 是"整份重读磁盘"，等于把内存里的改动扔掉，
- * 那是用户最不希望默默发生的一件事。
+ * 重新加载**某个标签**。**有未保存改动就先问一句**：`reload` 是"整份重读磁盘"，
+ * 等于把内存里的改动扔掉，那是用户最不希望默默发生的一件事。
  */
-async function reloadWindow(win: BrowserWindow | null): Promise<OpenOutcome> {
-  const session = sessionOf(win);
-  if (win === null || session === null) {
+async function reloadTab(tabId: TabId): Promise<OpenOutcome> {
+  const session = sessionOfTab(tabId);
+  const win = windowOfTab(tabId);
+  if (session === null || win === null) {
     return { status: 'error', message: t('error.noWorkbook') };
   }
   if (session.payload.dirty.length > 0) {
-    const count = session.payload.dirty.length;
     const discard = dialogs.confirmDiscard(
       win,
-      t('dialog.dirtyReload', { title: session.payload.title, count }),
+      t('dialog.dirtyReload', {
+        title: session.payload.title,
+        count: session.payload.dirty.length,
+      }),
     );
     if (!discard) return { status: 'canceled', reason: 'dirty' };
   }
@@ -441,8 +616,8 @@ async function reloadWindow(win: BrowserWindow | null): Promise<OpenOutcome> {
   } catch (error) {
     return { status: 'error', message: messageOf(error) };
   }
-  bind(win, loaded);
-  return { status: 'ok', snapshot: loaded.payload };
+  replaceSession(tabId, session, loaded);
+  return { status: 'ok', tabId, snapshot: loaded.payload };
 }
 
 /**
@@ -494,16 +669,20 @@ function saveOutcomeOf(
 }
 
 /**
- * 一次保存。
+ * 一次保存（作用于**指定的标签**）。
  *
  * 冲突时把单元清单推给渲染层（`IPC.saveConflict`）：不管保存是渲染层命令还是菜单快捷键
  * 发起的，面板都在同一个地方打开。导出路径不推（它会自己报“保存没成功，导出已中止”）。
  */
 async function runSave(
-  win: BrowserWindow,
-  session: WorkbookSession,
+  tabId: TabId,
   options: { readonly pushConflict?: boolean } = {},
 ): Promise<SaveOutcome> {
+  const session = sessionOfTab(tabId);
+  const win = windowOfTab(tabId);
+  if (session === null || win === null) {
+    return { status: 'error', snapshot: null, message: t('error.noWorkbook'), code: null };
+  }
   let detail: Awaited<ReturnType<typeof saveSession>>;
   try {
     detail = await saveSession(session);
@@ -511,7 +690,7 @@ async function runSave(
     return { status: 'error', snapshot: session.payload, message: messageOf(error), code: null };
   }
 
-  publish(win, session);
+  publish(tabId);
   const outcome = saveOutcomeOf(session, detail);
   if (outcome.status === 'conflict' && options.pushConflict === true) {
     win.webContents.send(IPC.saveConflict, outcome.conflict);
@@ -520,17 +699,22 @@ async function runSave(
 }
 
 /** 撤销 / 重做一步：主进程唯一栈 → Document 快照恢复 → 推新快照。 */
-function runHistory(
-  win: BrowserWindow,
-  session: WorkbookSession,
-  direction: 'undo' | 'redo',
-): HistoryOutcome {
+function runHistory(tabId: TabId, direction: 'undo' | 'redo'): HistoryOutcome {
+  const session = sessionOfTab(tabId);
+  if (session === null) {
+    return {
+      status: 'error',
+      direction,
+      snapshot: null,
+      message: t('error.noWorkbook'),
+    };
+  }
   try {
     const snapshot = direction === 'undo' ? undoSession(session) : redoSession(session);
     if (snapshot === null) {
       return { status: 'empty', direction, snapshot: session.payload };
     }
-    publish(win, session);
+    publish(tabId);
     if (session.payload.dirty.length > 0) session.live.request();
     return { status: 'ok', direction, snapshot };
   } catch (error) {
@@ -543,7 +727,7 @@ function runHistory(
   }
 }
 
-/** 菜单（没有调用方接返回值）发起撤销 / 重做时补一句人话。 */
+/** 菜单没有调用方接返回值时用：把一次撤销 / 重做翻成一句话。 */
 function historyNotice(outcome: HistoryOutcome): Notice {
   if (outcome.status === 'ok') {
     return {
@@ -561,14 +745,18 @@ function historyNotice(outcome: HistoryOutcome): Notice {
 }
 
 /** “保留本地（覆盖磁盘）”：同一条保存路径，只跳过冲突闸门。 */
-async function runKeepMine(win: BrowserWindow, session: WorkbookSession): Promise<SaveOutcome> {
+async function runKeepMine(tabId: TabId): Promise<SaveOutcome> {
+  const session = sessionOfTab(tabId);
+  if (session === null) {
+    return { status: 'error', snapshot: null, message: t('error.noWorkbook'), code: null };
+  }
   let detail: Awaited<ReturnType<typeof saveSession>>;
   try {
     detail = await saveSession(session, { force: true });
   } catch (error) {
     return { status: 'error', snapshot: session.payload, message: messageOf(error), code: null };
   }
-  publish(win, session);
+  publish(tabId);
   return saveOutcomeOf(session, detail);
 }
 
@@ -578,10 +766,13 @@ async function runKeepMine(win: BrowserWindow, session: WorkbookSession): Promis
  * 漏选一个结果不等的单元 -> `ReconcileChoiceError`，没有任何状态变化、一个字节不写。
  */
 async function runResolveMerge(
-  win: BrowserWindow,
-  session: WorkbookSession,
+  tabId: TabId,
   choices: Readonly<Record<string, MergeSide>>,
 ): Promise<MergeOutcome> {
+  const session = sessionOfTab(tabId);
+  if (session === null) {
+    return { status: 'error', snapshot: null, message: t('error.noWorkbook'), code: null };
+  }
   let merged: Awaited<ReturnType<typeof mergeSession>>;
   try {
     merged = await mergeSession(session, choices);
@@ -593,7 +784,7 @@ async function runResolveMerge(
       code: error instanceof ReconcileChoiceError ? 'save/conflict' : null,
     };
   }
-  publish(win, session);
+  publish(tabId);
 
   let detail: Awaited<ReturnType<typeof saveSession>>;
   try {
@@ -601,7 +792,7 @@ async function runResolveMerge(
   } catch (error) {
     return { status: 'error', snapshot: session.payload, message: messageOf(error), code: null };
   }
-  publish(win, session);
+  publish(tabId);
 
   const saved = saveOutcomeOf(session, detail);
   if (saved.status === 'ok') {
@@ -634,10 +825,11 @@ async function runResolveMerge(
 }
 
 /** “重新加载（丢弃本地）”：整份重读磁盘 → Ready(clean)。 */
-async function runResolveReload(
-  win: BrowserWindow,
-  session: WorkbookSession,
-): Promise<ResolveReloadOutcome> {
+async function runResolveReload(tabId: TabId): Promise<ResolveReloadOutcome> {
+  const session = sessionOfTab(tabId);
+  if (session === null) {
+    return { status: 'error', message: t('error.noWorkbook'), code: null };
+  }
   try {
     await reloadSession(session);
   } catch (error) {
@@ -647,7 +839,7 @@ async function runResolveReload(
       code: error instanceof DocumentOpenError ? error.code : null,
     };
   }
-  publish(win, session);
+  publish(tabId);
   return { status: 'ok', snapshot: session.payload };
 }
 
@@ -691,41 +883,41 @@ async function beginImport(win: BrowserWindow | null): Promise<ImportPlanOutcome
 }
 
 /**
- * 第二步：写一棵新目录，然后在**新窗口**里用普通打开路径打开它。
+ * 第二步：写一棵新目录，然后在**发起窗口**里开成新标签并激活。
  *
- * 当前窗口不 bind、不 reload、不动快照——导入不可能盖住谁的 workbook。
- * 写盘失败（目标非空 / 容量超限 / sheet 名非法）时一个字节也没写，把 code 与一句人话交回去。
+ * 导入不碰其它标签：不 reload、不动它们的快照。写盘失败（目标非空 / 容量超限 / sheet 名非法）
+ * 时一个字节也没写，把 code 与一句人话交回去。
  */
 async function runImport(
   win: BrowserWindow | null,
   request: ImportRequest,
 ): Promise<ImportOutcome> {
-  if (win === null) {
+  if (win === null || win.isDestroyed()) {
     return { status: 'error', code: null, message: t('import.noWindow') };
   }
 
-  let outcome: ImportOutcome;
+  let written: Awaited<ReturnType<typeof importXlsxToWorkbook>>;
   try {
-    outcome = await importXlsxToWorkbook(request);
+    written = await importXlsxToWorkbook(request);
   } catch (error) {
     return { status: 'error', code: null, message: messageOf(error) };
   }
-  if (outcome.status !== 'ok') return outcome;
+  if (written.status !== 'ok') return written;
 
-  importReports.set(dirKey(outcome.summary.dir), outcome.summary);
-  const opened = await openDir(outcome.summary.dir, { alwaysNewWindow: true });
-  if (opened.outcome.status !== 'ok' || opened.win === null) {
+  importReports.set(dirKey(written.summary.dir), written.summary);
+  const opened = await openDir(win, written.summary.dir);
+  if (opened.outcome.status !== 'ok' || opened.tabId === null) {
     const detail =
       opened.outcome.status === 'error' ? opened.outcome.message : t('import.unknownReason');
     return {
       status: 'error',
       code: 'open-failed',
-      message: t('import.openFailed', { dir: outcome.summary.dir, detail }),
+      message: t('import.openFailed', { dir: written.summary.dir, detail }),
     };
   }
 
-  notice(win, 'info', t('import.done', { dir: outcome.summary.dir }));
-  return outcome;
+  notice(win, 'info', t('import.done', { dir: written.summary.dir }));
+  return { status: 'ok', tabId: opened.tabId, summary: written.summary };
 }
 
 function isImportRequest(value: unknown): value is ImportRequest {
@@ -769,10 +961,9 @@ function exportNotice(outcome: ExportOutcome): Notice {
  * 导出内容不读盘：`session.document.snapshot()` 才是"用户眼前这份"。存不下去就中止，
  * 绝不退回"导刚才盘上那份旧内容"——那是用户最看不见的一种数据错。
  */
-async function runExport(
-  win: BrowserWindow | null,
-  session: WorkbookSession | null,
-): Promise<ExportOutcome> {
+async function runExport(tabId: TabId): Promise<ExportOutcome> {
+  const session = sessionOfTab(tabId);
+  const win = windowOfTab(tabId);
   if (win === null || session === null) {
     return { status: 'error', code: null, message: t('error.noWorkbook') };
   }
@@ -785,7 +976,7 @@ async function runExport(
     );
     if (!proceed) return { status: 'canceled', reason: 'dirty' };
 
-    const saved = await runSave(win, session);
+    const saved = await runSave(tabId);
     if (saved.status !== 'ok') {
       return {
         status: 'error',
@@ -849,7 +1040,7 @@ function recentSubmenu(): MenuItemConstructorOptions {
           toolTip: entry.path,
           click: () => {
             const focused = BrowserWindow.getFocusedWindow();
-            void openRecent(entry.path).then((outcome) => {
+            void openRecent(entry.path, focused).then((outcome) => {
               if (outcome.status === 'ok') return;
               const win = focused !== null && !focused.isDestroyed() ? focused : null;
               if (win !== null) {
@@ -902,9 +1093,9 @@ function menuTemplate(): MenuItemConstructorOptions[] {
     enabled: false,
     click: () => {
       const win = BrowserWindow.getFocusedWindow();
-      const session = sessionOf(win);
-      if (win === null || session === null) return;
-      void runSave(win, session, { pushConflict: true }).then((outcome) =>
+      const tabId = activeTabId(win);
+      if (win === null || tabId === null) return;
+      void runSave(tabId, { pushConflict: true }).then((outcome) =>
         notice(win, ...noticePair(outcome)),
       );
     },
@@ -919,10 +1110,7 @@ function menuTemplate(): MenuItemConstructorOptions[] {
         const win = BrowserWindow.getFocusedWindow() ?? targetWindow();
         void newWorkbookIn(win).then((outcome) => {
           if (win.isDestroyed()) return;
-          // 菜单（含快捷键）发起时没有调用方接返回值：被拦下 / 失败都要说一句。
-          if (outcome.status === 'canceled' && outcome.reason === 'dirty') {
-            notice(win, 'info', t('menu.newCanceledDirty'));
-          }
+          // 菜单（含快捷键）发起时没有调用方接返回值：失败 / 新建成功都说一句。
           if (outcome.status === 'error') {
             notice(
               win,
@@ -942,7 +1130,7 @@ function menuTemplate(): MenuItemConstructorOptions[] {
       id: open.id,
       label: t(open.titleKey),
       ...(open.shortcut === null ? {} : { accelerator: open.shortcut }),
-      click: () => void openViaDialog(BrowserWindow.getFocusedWindow()),
+      click: () => void openViaDialog(BrowserWindow.getFocusedWindow() ?? targetWindow()),
     },
     recentSubmenu(),
     {
@@ -973,8 +1161,10 @@ function menuTemplate(): MenuItemConstructorOptions[] {
       enabled: false,
       click: () => {
         const win = BrowserWindow.getFocusedWindow();
-        void runExport(win, sessionOf(win)).then((outcome) => {
-          if (win !== null) notice(win, ...exportNoticePair(outcome));
+        const tabId = activeTabId(win);
+        if (win === null || tabId === null) return;
+        void runExport(tabId).then((outcome) => {
+          notice(win, ...exportNoticePair(outcome));
         });
       },
     },
@@ -988,10 +1178,11 @@ function menuTemplate(): MenuItemConstructorOptions[] {
       enabled: false,
       click: () => {
         const win = BrowserWindow.getFocusedWindow();
-        if (win === null) return;
+        const tabId = activeTabId(win);
+        if (win === null || tabId === null) return;
         // 菜单（含快捷键）发起时没有调用方接返回值，结论得推回渲染层；
         // 被“有未保存改动”拦下是正常路径，不是错误，只是要让用户看见。
-        void reloadWindow(win).then((outcome) => {
+        void reloadTab(tabId).then((outcome) => {
           if (outcome.status === 'error') notice(win, 'error', outcome.message);
           if (outcome.status === 'canceled' && outcome.reason === 'dirty') {
             notice(win, 'info', t('menu.reloadCanceledDirty'));
@@ -1037,9 +1228,9 @@ function menuTemplate(): MenuItemConstructorOptions[] {
       enabled: false,
       click: () => {
         const win = BrowserWindow.getFocusedWindow();
-        const session = sessionOf(win);
-        if (win === null || session === null) return;
-        const outcome = runHistory(win, session, 'undo');
+        const tabId = activeTabId(win);
+        if (win === null || tabId === null) return;
+        const outcome = runHistory(tabId, 'undo');
         notice(win, ...([historyNotice(outcome).level, historyNotice(outcome).message] as const));
       },
     },
@@ -1049,9 +1240,9 @@ function menuTemplate(): MenuItemConstructorOptions[] {
       enabled: false,
       click: () => {
         const win = BrowserWindow.getFocusedWindow();
-        const session = sessionOf(win);
-        if (win === null || session === null) return;
-        const outcome = runHistory(win, session, 'redo');
+        const tabId = activeTabId(win);
+        if (win === null || tabId === null) return;
+        const outcome = runHistory(tabId, 'redo');
         notice(win, ...([historyNotice(outcome).level, historyNotice(outcome).message] as const));
       },
     },
@@ -1121,10 +1312,7 @@ function refreshMenuState(): void {
   const menu = Menu.getApplicationMenu();
   if (menu === null) return;
   const focused = BrowserWindow.getFocusedWindow();
-  const context = contextOf(
-    sessionOf(focused),
-    focused === null ? undefined : viewStates.get(focused.id),
-  );
+  const context = contextOf(activeTabId(focused));
   for (const command of COMMANDS) {
     const item = menu.getMenuItemById(command.id);
     if (item !== null) item.enabled = command.isEnabled(context);
@@ -1148,7 +1336,7 @@ function isViewState(value: unknown): value is ViewState {
   const nullableCount = (input: unknown): boolean =>
     input === null || (typeof input === 'number' && Number.isInteger(input) && input >= 0);
   return (
-    nullableString(record.dir) &&
+    nullableString(record.tabId) &&
     nullableString(record.sheet) &&
     nullableInteger(record.selectionRow) &&
     nullableInteger(record.selectionCol) &&
@@ -1157,17 +1345,54 @@ function isViewState(value: unknown): value is ViewState {
   );
 }
 
+/** 来自渲染层的 tabId：只接受非空字符串；认不出来就是"没有这个标签"，不落到任何会话上。 */
+function tabIdOf(value: unknown): TabId | null {
+  return typeof value === 'string' && value !== '' ? value : null;
+}
+
 ipcMain.on(IPC.viewState, (event, state: unknown) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (win === null || !isViewState(state)) return;
-  viewStates.set(win.id, state);
+  if (state.tabId !== null) viewStates.set(state.tabId, state);
   refreshMenuState();
 });
 
-ipcMain.handle(IPC.getSnapshot, (event) => {
-  const session = sessionOf(BrowserWindow.fromWebContents(event.sender));
-  return session === null ? null : session.payload;
+/* ------------------------------------------------------------------ 标签 */
+
+ipcMain.handle(IPC.getTabs, (event): TabList => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  return win === null ? { tabs: [], activeId: null } : tabList(win);
 });
+
+ipcMain.handle(IPC.getSnapshot, (event, tab: unknown): WorkbookSnapshot | null => {
+  const tabId = tabIdOf(tab);
+  const win = BrowserWindow.fromWebContents(event.sender);
+  // 只给这个窗口自己的标签：跨窗口的 id 等于"没有这个标签"。
+  if (tabId === null || win === null || tabWindow.get(tabId) !== win.id) return null;
+  return sessionOfTab(tabId)?.payload ?? null;
+});
+
+ipcMain.handle(IPC.switchTab, (event, tab: unknown): OpenOutcome => {
+  const tabId = tabIdOf(tab);
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (tabId === null || win === null || tabWindow.get(tabId) !== win.id) {
+    return { status: 'error', message: t('error.noWorkbook') };
+  }
+  if (!activateTab(win, tabId)) {
+    return { status: 'error', message: t('error.noWorkbook') };
+  }
+  const session = sessionOfTab(tabId);
+  if (session === null) return { status: 'error', message: t('error.noWorkbook') };
+  return { status: 'ok', tabId, snapshot: session.payload };
+});
+
+ipcMain.handle(IPC.closeTab, (_event, tab: unknown): CloseTabOutcome => {
+  const tabId = tabIdOf(tab);
+  if (tabId === null) return { status: 'error', message: t('error.noWorkbook') };
+  return closeTab(tabId);
+});
+
+/* ------------------------------------------------------------------ 工作簿 */
 
 ipcMain.handle(
   IPC.newWorkbook,
@@ -1179,14 +1404,14 @@ ipcMain.handle(IPC.open, (event) => openViaDialog(BrowserWindow.fromWebContents(
 
 ipcMain.handle(IPC.recentList, (): Promise<readonly RecentItem[]> => recentItems());
 
-ipcMain.handle(IPC.recentOpen, (_event, target: unknown): Promise<RecentOpenOutcome> => {
+ipcMain.handle(IPC.recentOpen, (event, target: unknown): Promise<RecentOpenOutcome> => {
   if (typeof target !== 'string' || target.trim() === '') {
     return Promise.resolve({
       status: 'error',
       message: t('ipc.recentInvalid'),
     });
   }
-  return openRecent(target);
+  return openRecent(target, BrowserWindow.fromWebContents(event.sender));
 });
 
 ipcMain.handle(
@@ -1200,7 +1425,13 @@ ipcMain.handle(
   },
 );
 
-ipcMain.handle(IPC.reload, (event) => reloadWindow(BrowserWindow.fromWebContents(event.sender)));
+ipcMain.handle(IPC.reload, (_event, tab: unknown): Promise<OpenOutcome> => {
+  const tabId = tabIdOf(tab);
+  if (tabId === null) {
+    return Promise.resolve({ status: 'error', message: t('error.noWorkbook') });
+  }
+  return reloadTab(tabId);
+});
 
 ipcMain.handle(IPC.importXlsx, (event) => beginImport(BrowserWindow.fromWebContents(event.sender)));
 
@@ -1216,8 +1447,9 @@ ipcMain.handle(IPC.importConfirm, (event, request: unknown): Promise<ImportOutco
   return runImport(win, request);
 });
 
-ipcMain.handle(IPC.importReport, (event): ImportSummary | null => {
-  const session = sessionOf(BrowserWindow.fromWebContents(event.sender));
+ipcMain.handle(IPC.importReport, (_event, tab: unknown): ImportSummary | null => {
+  const tabId = tabIdOf(tab);
+  const session = sessionOfTab(tabId);
   if (session === null) return null;
   const key = dirKey(session.dir);
   const summary = importReports.get(key);
@@ -1227,15 +1459,18 @@ ipcMain.handle(IPC.importReport, (event): ImportSummary | null => {
   return summary;
 });
 
-ipcMain.handle(IPC.exportXlsx, async (event): Promise<ExportOutcome> => {
-  const win = BrowserWindow.fromWebContents(event.sender);
-  return runExport(win, sessionOf(win));
+ipcMain.handle(IPC.exportXlsx, (_event, tab: unknown): Promise<ExportOutcome> => {
+  const tabId = tabIdOf(tab);
+  if (tabId === null) {
+    return Promise.resolve({ status: 'error', code: null, message: t('error.noWorkbook') });
+  }
+  return runExport(tabId);
 });
 
-ipcMain.handle(IPC.apply, (event, transaction: unknown): ApplyOutcome => {
-  const win = BrowserWindow.fromWebContents(event.sender);
-  const session = sessionOf(win);
-  if (win === null || session === null) {
+ipcMain.handle(IPC.apply, (_event, tab: unknown, transaction: unknown): ApplyOutcome => {
+  const tabId = tabIdOf(tab);
+  const session = sessionOfTab(tabId);
+  if (tabId === null || session === null) {
     return { status: 'error', message: t('error.noWorkbook') };
   }
   if (!isTransaction(transaction)) {
@@ -1245,27 +1480,25 @@ ipcMain.handle(IPC.apply, (event, transaction: unknown): ApplyOutcome => {
   if (!result.ok) {
     return { status: 'rejected', problems: result.problems };
   }
-  publish(win, session);
+  publish(tabId);
   if (session.payload.dirty.length > 0) session.live.request();
   return { status: 'ok', snapshot: session.payload, warnings: result.warnings };
 });
 
-ipcMain.handle(IPC.undo, (event): HistoryOutcome => {
-  const win = BrowserWindow.fromWebContents(event.sender);
-  const session = sessionOf(win);
-  if (win === null || session === null) {
+ipcMain.handle(IPC.undo, (_event, tab: unknown): HistoryOutcome => {
+  const tabId = tabIdOf(tab);
+  if (tabId === null) {
     return { status: 'error', direction: 'undo', snapshot: null, message: t('error.noWorkbook') };
   }
-  return runHistory(win, session, 'undo');
+  return runHistory(tabId, 'undo');
 });
 
-ipcMain.handle(IPC.redo, (event): HistoryOutcome => {
-  const win = BrowserWindow.fromWebContents(event.sender);
-  const session = sessionOf(win);
-  if (win === null || session === null) {
+ipcMain.handle(IPC.redo, (_event, tab: unknown): HistoryOutcome => {
+  const tabId = tabIdOf(tab);
+  if (tabId === null) {
     return { status: 'error', direction: 'redo', snapshot: null, message: t('error.noWorkbook') };
   }
-  return runHistory(win, session, 'redo');
+  return runHistory(tabId, 'redo');
 });
 
 /** 冲突面板的选择表：只接受 `ours` / `theirs`（不认识的边直接拒，不猜）。 */
@@ -1276,60 +1509,9 @@ function isMergeChoices(value: unknown): value is Record<string, MergeSide> {
   );
 }
 
-ipcMain.handle(IPC.save, async (event): Promise<SaveOutcome> => {
-  const win = BrowserWindow.fromWebContents(event.sender);
-  const session = sessionOf(win);
-  if (win === null || session === null) {
-    return { status: 'error', snapshot: null, message: t('error.noWorkbook'), code: null };
-  }
-  // 两种发起方式（渲染层命令 / 菜单快捷键）要拿到同一个面板：冲突一律推送，
-  // 渲染层只在一个地方 `onSaveConflict()` 里开面板，不各写一遍。
-  return runSave(win, session, { pushConflict: true });
-});
-
-/**
- * 保存前审阅：只比较内存里的快照与 baseline（`Document.review()`），
- * **不读盘、不写盘、不 publish 快照、不动 dirty / revision / 撤销栈**。
- */
-ipcMain.handle(IPC.review, (event): ReviewOutcome => {
-  const win = BrowserWindow.fromWebContents(event.sender);
-  const session = sessionOf(win);
-  if (win === null || session === null) {
-    return { status: 'error', message: t('error.noWorkbook') };
-  }
-  return { status: 'ok', model: session.document.review() };
-});
-
-ipcMain.handle(IPC.resolveMerge, async (event, choices: unknown): Promise<MergeOutcome> => {
-  const win = BrowserWindow.fromWebContents(event.sender);
-  const session = sessionOf(win);
-  if (win === null || session === null) {
-    return { status: 'error', snapshot: null, message: t('error.noWorkbook'), code: null };
-  }
-  if (!isMergeChoices(choices)) {
-    return {
-      status: 'error',
-      snapshot: session.payload,
-      message: t('ipc.mergeChoicesInvalid'),
-      code: 'save/conflict',
-    };
-  }
-  return runResolveMerge(win, session, choices);
-});
-
-ipcMain.handle(IPC.resolveReload, (event): Promise<ResolveReloadOutcome> => {
-  const win = BrowserWindow.fromWebContents(event.sender);
-  const session = sessionOf(win);
-  if (win === null || session === null) {
-    return Promise.resolve({ status: 'error', message: t('error.noWorkbook'), code: null });
-  }
-  return runResolveReload(win, session);
-});
-
-ipcMain.handle(IPC.resolveKeepMine, (event): Promise<SaveOutcome> => {
-  const win = BrowserWindow.fromWebContents(event.sender);
-  const session = sessionOf(win);
-  if (win === null || session === null) {
+ipcMain.handle(IPC.save, (_event, tab: unknown): Promise<SaveOutcome> => {
+  const tabId = tabIdOf(tab);
+  if (tabId === null) {
     return Promise.resolve({
       status: 'error',
       snapshot: null,
@@ -1337,7 +1519,62 @@ ipcMain.handle(IPC.resolveKeepMine, (event): Promise<SaveOutcome> => {
       code: null,
     });
   }
-  return runKeepMine(win, session);
+  // 两种发起方式（渲染层命令 / 菜单快捷键）要拿到同一个面板：冲突一律推送，
+  // 渲染层只在一个地方 `onSaveConflict()` 里开面板，不各写一遍。
+  return runSave(tabId, { pushConflict: true });
+});
+
+/**
+ * 保存前审阅：只比较内存里的快照与 baseline（`Document.review()`），
+ * **不读盘、不写盘、不 publish 快照、不动 dirty / revision / 撤销栈**。
+ */
+ipcMain.handle(IPC.review, (_event, tab: unknown): ReviewOutcome => {
+  const session = sessionOfTab(tabIdOf(tab));
+  if (session === null) {
+    return { status: 'error', message: t('error.noWorkbook') };
+  }
+  return { status: 'ok', model: session.document.review() };
+});
+
+ipcMain.handle(
+  IPC.resolveMerge,
+  async (_event, tab: unknown, choices: unknown): Promise<MergeOutcome> => {
+    const tabId = tabIdOf(tab);
+    const session = sessionOfTab(tabId);
+    if (tabId === null || session === null) {
+      return { status: 'error', snapshot: null, message: t('error.noWorkbook'), code: null };
+    }
+    if (!isMergeChoices(choices)) {
+      return {
+        status: 'error',
+        snapshot: session.payload,
+        message: t('ipc.mergeChoicesInvalid'),
+        code: 'save/conflict',
+      };
+    }
+    return runResolveMerge(tabId, choices);
+  },
+);
+
+ipcMain.handle(IPC.resolveReload, (_event, tab: unknown): Promise<ResolveReloadOutcome> => {
+  const tabId = tabIdOf(tab);
+  if (tabId === null) {
+    return Promise.resolve({ status: 'error', message: t('error.noWorkbook'), code: null });
+  }
+  return runResolveReload(tabId);
+});
+
+ipcMain.handle(IPC.resolveKeepMine, (_event, tab: unknown): Promise<SaveOutcome> => {
+  const tabId = tabIdOf(tab);
+  if (tabId === null) {
+    return Promise.resolve({
+      status: 'error',
+      snapshot: null,
+      message: t('error.noWorkbook'),
+      code: null,
+    });
+  }
+  return runKeepMine(tabId);
 });
 
 void app.whenReady().then(async () => {

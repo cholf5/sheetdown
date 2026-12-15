@@ -2753,6 +2753,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   function projectionKey(grid: Grid): string {
     // 样式、行高、隐藏、列宽都不参与重建判定：它们走 sync 就地增量推给 Univer。
     return [
+      grid.workbook,
       grid.sheet,
       grid.title,
       grid.freeze.rows,

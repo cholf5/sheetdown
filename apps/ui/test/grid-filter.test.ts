@@ -20,6 +20,7 @@ function gridOf(rows: readonly (readonly string[])[], overrides: Partial<Grid> =
   const rowCount = rows.length;
   const columnCount = rows.reduce((max, row) => Math.max(max, row.length), 0);
   return {
+    workbook: 'test-book',
     sheet: 'grid',
     title: 'grid',
     rows: rows.map((row) => row.map((text): GridCell => ['text', text])),

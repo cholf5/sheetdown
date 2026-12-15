@@ -24,10 +24,39 @@ import type { CommandId } from './commands.js';
 import type { Locale } from './i18n/index.js';
 import type { UpdateState } from './updater.js';
 
+/**
+ * 一个标签的 id（主进程生成，进程内有效）。
+ *
+ * 它只标识"这一份打开的会话"，不是 workbook 的身份：目录路径才是。关掉标签再打开同一个目录，
+ * 拿到的是新的 tabId、新的撤销栈。
+ */
+export type TabId = string;
+
+/** 标签栏要画的一项。`dirty` 来自该会话的 `dirtyUnits()`，渲染层不自己推断。 */
+export interface TabInfo {
+  readonly id: TabId;
+  readonly dir: string;
+  /** 目录名（与窗口标题同口径） */
+  readonly title: string;
+  readonly dirty: boolean;
+}
+
+/** 一个窗口的标签栏状态：顺序 + 活动标签。 */
+export interface TabList {
+  readonly tabs: readonly TabInfo[];
+  readonly activeId: TabId | null;
+}
+
 /** IPC 频道名。主进程与 preload 共用，避免字符串各写一份。 */
 export const IPC = {
   /** 渲染层拉当前快照（挂载时用，绕开推送时序） */
   getSnapshot: 'sheetdown:get-snapshot',
+  /** 渲染层拉标签栏状态（挂载时用） */
+  getTabs: 'sheetdown:get-tabs',
+  /** 渲染层请求切到某个标签（主进程换活动标签并推送快照） */
+  switchTab: 'sheetdown:switch-tab',
+  /** 渲染层请求关掉某个标签（脏守卫在主进程；取消则什么都不变） */
+  closeTab: 'sheetdown:close-tab',
   /** 渲染层请求新建 workbook（弹"另存为"式目录框），返回 NewWorkbookOutcome */
   newWorkbook: 'sheetdown:new-workbook',
   /** 渲染层请求打开（弹目录选择框），返回 OpenOutcome */
@@ -66,8 +95,10 @@ export const IPC = {
   importReport: 'sheetdown:import-report',
   /** 渲染层请求导出 xlsx（先查 check、必要时先存、再选目标文件），返回 ExportOutcome */
   exportXlsx: 'sheetdown:export-xlsx',
-  /** 主进程推送快照（菜单 / 快捷键 / 打开完成之后） */
+  /** 主进程推送**活动标签**的快照（菜单 / 快捷键 / 事务 / 切标签之后）；载荷带 tabId */
   snapshotChanged: 'sheetdown:snapshot-changed',
+  /** 主进程推送标签栏变化（打开 / 关闭 / 切换 / 脏标记或标题变化） */
+  tabsChanged: 'sheetdown:tabs-changed',
   /** 主进程推送一句人话（菜单触发的保存结果、被拦下的操作） */
   notice: 'sheetdown:notice',
   /** 主进程推来一份待确认的导入计划（菜单发起时要让渲染层有机会改目录名） */
@@ -99,10 +130,10 @@ export const IPC = {
 /**
  * 渲染层的视图状态（纯值）：主进程算原生菜单项的 `enabled` 时需要知道选区与当前表。
  *
- * `dir` 与会话目录对不上时主进程忽略它（换 workbook 的瞬间不拿旧状态判断新文档）。
+ * `tabId` 与活动标签对不上时主进程忽略它（切标签的瞬间不拿旧状态判断新文档）。
  */
 export interface ViewState {
-  readonly dir: string | null;
+  readonly tabId: TabId | null;
   readonly sheet: string | null;
   /** 当前选区左上格（0 起算）；没有选区时为 `null` */
   readonly selectionRow: number | null;
@@ -124,7 +155,7 @@ export interface Notice {
  * `error` 带一句给人看的话（不抛异常穿过 IPC：抛出去的栈是主进程的，渲染层拿来没用）。
  */
 export type OpenOutcome =
-  | { readonly status: 'ok'; readonly snapshot: WorkbookSnapshot }
+  | { readonly status: 'ok'; readonly tabId: TabId; readonly snapshot: WorkbookSnapshot }
   /** `reason: 'dirty'` = 有未保存改动，用户在确认框里选了取消 */
   | { readonly status: 'canceled'; readonly reason?: 'dirty' }
   | { readonly status: 'error'; readonly message: string };
@@ -136,7 +167,7 @@ export type OpenOutcome =
  * 其余与 `OpenOutcome` 完全一致（走的是同一条 `openDir`）。
  */
 export type RecentOpenOutcome =
-  | { readonly status: 'ok'; readonly snapshot: WorkbookSnapshot }
+  | { readonly status: 'ok'; readonly tabId: TabId; readonly snapshot: WorkbookSnapshot }
   | { readonly status: 'missing'; readonly message: string }
   | { readonly status: 'error'; readonly message: string };
 
@@ -151,14 +182,14 @@ export interface RecentItem {
 /**
  * 一次"新建 workbook"的结果。
  *
- * `canceled.reason`：`dirty` = 当前窗口的 workbook 还有未保存改动，用户在确认框里选了取消；
- * `path` = 用户在保存框里取消了。两种取消都**一个字节都没建**。
+ * `canceled.reason`：`path` = 用户在保存框里取消了（一个目录都没建）。
+ * 新建不再替换当前文档，也不再需要 dirty 守卫（它开的是新标签，原来的标签原样留着）。
  *
  * 失败带一个 code（`target-not-empty` / `target-is-file` / `invalid-name` / `write-failed`）与一句人话；
- * 成功时把新目录已经 bind 到发起窗口，所以快照就是那个新 workbook 的。
+ * 成功时新目录已经在**发起窗口**开成标签并激活，所以 `snapshot` 就是那个新 workbook 的。
  */
 export type NewWorkbookOutcome =
-  | { readonly status: 'ok'; readonly snapshot: WorkbookSnapshot }
+  | { readonly status: 'ok'; readonly tabId: TabId; readonly snapshot: WorkbookSnapshot }
   | { readonly status: 'canceled'; readonly reason?: 'dirty' | 'path' }
   | { readonly status: 'error'; readonly code: string | null; readonly message: string };
 
@@ -341,12 +372,24 @@ export type ResolveReloadOutcome =
   | { readonly status: 'ok'; readonly snapshot: WorkbookSnapshot }
   | { readonly status: 'error'; readonly message: string; readonly code: string | null };
 
+/** 关一个标签：`canceled` = 那个标签有未保存改动、用户在确认框里选了取消。 */
+export type CloseTabOutcome =
+  | { readonly status: 'ok'; readonly tabs: TabList }
+  | { readonly status: 'canceled'; readonly tabs: TabList }
+  | { readonly status: 'error'; readonly message: string };
+
 /** preload 通过 `contextBridge` 暴露给渲染层的全部能力。 */
 export interface SheetdownApi {
   /** 当前界面语言（preload 同步取一次；之后靠 `onLocaleChanged`） */
   readonly locale: Locale;
-  getSnapshot(): Promise<WorkbookSnapshot | null>;
-  /** 新建 workbook：选位置（默认 `untitled`）→ 写 index.sd → 在**当前窗口**打开 */
+  /** 标签栏状态（挂载时拉一次；之后靠 `onTabsChanged`） */
+  getTabs(): Promise<TabList>;
+  /** 切到某个标签；结果里带着新活动标签的快照 */
+  switchTab(tabId: TabId): Promise<OpenOutcome>;
+  /** 关掉某个标签（脏守卫在主进程；取消则什么都不变） */
+  closeTab(tabId: TabId): Promise<CloseTabOutcome>;
+  getSnapshot(tabId: TabId): Promise<WorkbookSnapshot | null>;
+  /** 新建 workbook：选位置（默认 `untitled`）→ 写 index.sd → 在**当前窗口**开成新标签 */
   newWorkbook(): Promise<NewWorkbookOutcome>;
   open(): Promise<OpenOutcome>;
   /** 最近打开的列表（主进程当场 stat 过，`exists` 是这一刻的事实） */
@@ -355,30 +398,30 @@ export interface SheetdownApi {
   openRecent(path: string): Promise<RecentOpenOutcome>;
   /** 从最近列表移除一项（只删记录，不碰磁盘），返回新列表 */
   removeRecent(path: string): Promise<readonly RecentItem[]>;
-  reload(): Promise<OpenOutcome>;
+  reload(tabId: TabId): Promise<OpenOutcome>;
   /** 提交一笔事务（一次用户动作）。`true` = 收下了，`false` 或 `rejected` = 快照没变 */
-  apply(transaction: Transaction): Promise<ApplyOutcome>;
+  apply(tabId: TabId, transaction: Transaction): Promise<ApplyOutcome>;
   /** 撤销一步（主进程唯一撤销栈；引擎自带的撤销栈始终为空） */
-  undo(): Promise<HistoryOutcome>;
+  undo(tabId: TabId): Promise<HistoryOutcome>;
   /** 重做一步 */
-  redo(): Promise<HistoryOutcome>;
-  save(): Promise<SaveOutcome>;
+  redo(tabId: TabId): Promise<HistoryOutcome>;
+  save(tabId: TabId): Promise<SaveOutcome>;
   /** 保存前审阅（只读内存快照与 baseline 的比较，不读盘、不写盘、不改状态） */
-  review(): Promise<ReviewOutcome>;
+  review(tabId: TabId): Promise<ReviewOutcome>;
   /** 冲突面板的逐项选边：`choices` 缺一个结果不等的单元就报错，一个字节都不写 */
-  resolveMerge(choices: Readonly<Record<string, MergeSide>>): Promise<MergeOutcome>;
+  resolveMerge(tabId: TabId, choices: Readonly<Record<string, MergeSide>>): Promise<MergeOutcome>;
   /** 冲突面板的"重新加载（丢弃本地）" */
-  resolveReload(): Promise<ResolveReloadOutcome>;
+  resolveReload(tabId: TabId): Promise<ResolveReloadOutcome>;
   /** 冲突面板的"保留本地（覆盖磁盘）" */
-  resolveKeepMine(): Promise<SaveOutcome>;
+  resolveKeepMine(tabId: TabId): Promise<SaveOutcome>;
   /** 选 xlsx 文件 + 目标父目录（只选，不写盘）；目录名由用户确认时给 */
   importXlsx(): Promise<ImportPlanOutcome>;
-  /** 确认导入：写一棵新目录，并在**新窗口**打开它（当前窗口不动） */
+  /** 确认导入：写一棵新目录，并在**当前窗口**开成新标签（原来的标签不动） */
   importConfirm(request: ImportRequest): Promise<ImportOutcome>;
-  /** 这个窗口是不是刚导入出来的；是的就给一份丢弃报告，否则 null */
-  getImportReport(): Promise<ImportSummary | null>;
+  /** 这个标签是不是刚导入出来的；是的就给一份丢弃报告，否则 null */
+  getImportReport(tabId: TabId): Promise<ImportSummary | null>;
   /** 导出：有未保存改动先问一句再存、跑 check、选目标文件、默认拒绝覆盖 */
-  exportXlsx(): Promise<ExportOutcome>;
+  exportXlsx(tabId: TabId): Promise<ExportOutcome>;
   /** 当前更新状态（挂载时拉一次；之后靠 `onUpdateStateChanged`） */
   getUpdateState(): Promise<UpdateState>;
   /** 检查更新。检查中 / 下载中重复调用不会发第二个请求 */
@@ -394,7 +437,11 @@ export interface SheetdownApi {
   /** 界面语言切换（菜单里改了语言）；返回取消订阅的函数 */
   onLocaleChanged(listener: (locale: Locale) => void): () => void;
   /** 返回取消订阅的函数 */
-  onSnapshotChanged(listener: (snapshot: WorkbookSnapshot | null) => void): () => void;
+  onSnapshotChanged(
+    listener: (payload: { tabId: TabId; snapshot: WorkbookSnapshot }) => void,
+  ): () => void;
+  /** 标签栏变了（打开 / 关闭 / 切换 / 脏标记变化）；返回取消订阅的函数 */
+  onTabsChanged(listener: (tabs: TabList) => void): () => void;
   /** 最近列表变了（打开 / 新建 / 导入 / 移除 / 清除之后）；返回取消订阅的函数 */
   onRecentChanged(listener: (items: readonly RecentItem[]) => void): () => void;
   /** 主进程推来的一句话（菜单触发的保存、被拦下的操作）；返回取消订阅的函数 */
@@ -465,7 +512,7 @@ export interface ImportSummary {
  * 与一句人话；不留半成品目录（`writeWorkbook` 保证目标不存在时先临时目录再 rename）。
  */
 export type ImportOutcome =
-  | { readonly status: 'ok'; readonly summary: ImportSummary }
+  | { readonly status: 'ok'; readonly tabId: TabId; readonly summary: ImportSummary }
   | { readonly status: 'error'; readonly code: string | null; readonly message: string };
 
 /* ------------------------------------------------------------------ 导出 */

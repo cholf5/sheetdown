@@ -28,6 +28,8 @@ export interface GridFreeze {
 }
 
 export interface Grid {
+  /** workbook 目录（绝对路径）。切标签时用它区分"同名同形状的另一本"，逼出整份重建。 */
+  readonly workbook: string;
   /** sheet 目录名（身份） */
   readonly sheet: string;
   /** 显示名：`meta.name`，缺省是目录名 */
@@ -86,6 +88,8 @@ export interface Grid {
 
 /** `toGrid` 需要的最小输入：快照 + 主进程算好的层叠样式。`WorkbookSnapshot` 天然满足它。 */
 export interface GridSource {
+  /** workbook 目录（绝对路径）；只有切标签判定需要它，单测可以不给。 */
+  readonly dir?: string;
   readonly sheets: readonly SheetSnapshot[];
   readonly styles: Readonly<Record<string, ResolvedSheetStyle>>;
 }
@@ -153,6 +157,7 @@ export function toGrid(source: GridSource, sheet: string, draft: GridDraft = {})
   );
 
   return {
+    workbook: source.dir ?? '',
     sheet: found.dir,
     title: sheetTitle(found),
     rows,

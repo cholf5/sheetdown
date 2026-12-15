@@ -32,6 +32,9 @@ import type {
   RecentItem,
   SaveConflict,
   SaveOutcome,
+  TabId,
+  TabInfo,
+  TabList,
   WorkbookSnapshot,
 } from '../../desktop/src/shared/ipc';
 import { type ConflictConfirmation, ConflictDialog } from './ConflictDialog';
@@ -294,6 +297,31 @@ const VALIGN_LABEL_KEYS = {
 } as const;
 
 /**
+ * 一个标签的视图状态（渲染层自己的，不是文档事实）：切走时存、切回来时恢复。
+ *
+ * 文档事实（快照、dirty、撤销栈、诊断）在主进程那一份会话里，这里只放"看哪一格 / 筛哪些行"。
+ * 按 `tabId` 存，同名表在两张 workbook 里也不会串。
+ */
+interface TabConflictState {
+  readonly panel: ConflictPanel;
+  readonly choices: ConflictChoices;
+  readonly source: {
+    readonly units: SaveConflict['units'];
+    readonly sheets: readonly SheetSnapshot[];
+  } | null;
+  readonly confirm: ConflictConfirmation | null;
+  readonly error: UiText | null;
+}
+
+interface TabViewState {
+  readonly sheet: string | null;
+  readonly selection: { readonly row: number; readonly col: number } | null;
+  readonly filters: Readonly<Record<string, readonly ColumnFilter[]>>;
+  readonly draftColumns: Readonly<Record<string, number>>;
+  readonly conflict: TabConflictState | null;
+}
+
+/**
  * 一个 workbook 的视图：左边 sheet 列表、中间网格、底下诊断与状态栏。
  *
  * 渲染层不认识格式：进来的是快照（纯 JSON），抓到的改动交给 `fromGrid` 折成一笔事务、
@@ -305,6 +333,20 @@ export function App(): JSX.Element {
   const [activeSheet, setActiveSheet] = useState<string | null>(null);
   const [message, setMessage] = useState<UiText | null>(null);
   const [status, setStatus] = useState<UiText | null>(null);
+  /** 标签栏（主进程是唯一事实源；这里只画） */
+  const [tabs, setTabs] = useState<readonly TabInfo[]>([]);
+  const [activeTabId, setActiveTabId] = useState<TabId | null>(null);
+  const activeTabIdRef = useRef<TabId | null>(null);
+  /** 每个标签自己的视图状态：切走时存，切回来时恢复（选区 / 筛选 / 加列宽度 / 冲突面板）。 */
+  const tabViewsRef = useRef(new Map<TabId, TabViewState>());
+  /** 已经问过丢弃报告的标签（每个标签只问一次）。 */
+  const importFetchedRef = useRef(new Set<TabId>());
+  /** 切标签后要在下一轮投影里落下的选区。 */
+  const pendingSelectionRef = useRef<{
+    readonly tabId: TabId;
+    readonly row: number;
+    readonly col: number;
+  } | null>(null);
   /** 最近打开（空状态才显示；主进程已经 stat 过，`exists` 是这一刻的事实） */
   const [recentItems, setRecentItems] = useState<readonly RecentItem[]>([]);
   /** 待确认的导入计划（已选好文件与父目录，就差一个目录名） */
@@ -377,6 +419,8 @@ export function App(): JSX.Element {
    * `Grid.filterHiddenRows` 交给适配器；`style.css` 里的手动隐藏（`Grid.hiddenRows`）一个字节不动。
    */
   const [sheetFilters, setSheetFilters] = useState<Record<string, readonly ColumnFilter[]>>({});
+  const sheetFiltersRef = useRef(sheetFilters);
+  sheetFiltersRef.current = sheetFilters;
   /** 筛选面板开着没有（模态浮层：Esc 关闭，开着时其它快捷键不跑）。 */
   const [filterOpen, setFilterOpen] = useState(false);
   const filterRef = useRef<{ readonly open: true } | null>(null);
@@ -390,12 +434,26 @@ export function App(): JSX.Element {
   /** 审阅面板：`null` = 没打开。模型来自主进程对内存快照 vs baseline 的比较，是一面镜子 */
   const [reviewModel, setReviewModel] = useState<ReviewModel | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
-  const workbookDirRef = useRef<string | null>(null);
   /** 冲突面板的原始投影输入：语言切换时按同一份单元重投影，选边状态不丢。 */
   const conflictSourceRef = useRef<{
     readonly units: SaveConflict['units'];
     readonly sheets: readonly SheetSnapshot[];
   } | null>(null);
+  /**
+   * 这一刻的完整冲突面板状态：切标签时整个存进 `TabViewState`，切回来时原样恢复。
+   * 只读镜像，所有写仍然走上面那组 setState。
+   */
+  const conflictLiveRef = useRef<TabConflictState | null>(null);
+  conflictLiveRef.current =
+    conflictPanel === null
+      ? null
+      : {
+          panel: conflictPanel,
+          choices: conflictChoices,
+          source: conflictSourceRef.current,
+          confirm: conflictConfirm,
+          error: conflictError,
+        };
 
   useEffect(() => {
     const unsubscribe = window.sheetdown.onLocaleChanged((next) => {
@@ -452,22 +510,135 @@ export function App(): JSX.Element {
   /** 打开浮条前网格里获得焦点的元素；Esc 关闭时把键盘焦点还回去。 */
   const findReturnFocusRef = useRef<HTMLElement | null>(null);
 
-  const applySnapshot = useCallback((next: WorkbookSnapshot | null) => {
-    // 换了一个 workbook：加列拓出来的宽度不再属于新文档（D 列存不存在是每张表自己的事）。
-    // 筛选条件同理：它按 sheet 目录名记，换文档之后那些名字不再有含义。
-    if ((next?.dir ?? null) !== workbookDirRef.current) {
-      workbookDirRef.current = next?.dir ?? null;
-      setDraftColumns({});
-      setSheetFilters({});
-      setFilterOpen(false);
-    }
+  /** 把一份快照落到界面上；`tabId` 与当前活动标签对不上就丢掉（旧请求的结果）。 */
+  const applyTabSnapshot = useCallback((tabId: TabId, next: WorkbookSnapshot) => {
+    if (tabId !== activeTabIdRef.current) return;
     setSnapshot(next);
     setActiveSheet((current) => {
-      if (next === null) return null;
       if (current !== null && next.sheets.some((sheet) => sheet.dir === current)) return current;
       return next.sheets[0]?.dir ?? null;
     });
   }, []);
+
+  /** 存下这一刻的视图状态（切走之前）。 */
+  const captureTabView = useCallback((): TabViewState => {
+    const selection = adapterRef.current?.selection() ?? null;
+    return {
+      sheet: stateRef.current.activeSheet,
+      selection: selection === null ? null : { row: selection.row, col: selection.col },
+      filters: sheetFiltersRef.current,
+      draftColumns: draftColumnsRef.current,
+      conflict: conflictLiveRef.current,
+    };
+  }, []);
+
+  /**
+   * 恢复一个标签自己的视图：筛选 / 加列宽度 / 冲突面板，并把选区记成"下一轮投影落下去"。
+   *
+   * 公式栏草稿不跨文档带走（切走即放弃，不提交）；冲突面板只恢复条目、选边与错误，
+   * 二次确认框与忙碌状态不恢复——复活一个"确认"框只会让人误以为刚才那一下还算数。
+   */
+  const restoreTabView = useCallback((tabId: TabId, saved: TabViewState | undefined) => {
+    if (barRef.current.target !== null) {
+      barRef.current = FORMULA_BAR_DISPLAY;
+      setBar(FORMULA_BAR_DISPLAY);
+      adapterRef.current?.endSheetPick();
+    }
+    setFilterOpen(false);
+    setSheetFilters(saved?.filters ?? {});
+    setDraftColumns(saved?.draftColumns ?? {});
+    setActiveSheet(saved?.sheet ?? null);
+
+    const conflict = saved?.conflict ?? null;
+    conflictSourceRef.current = conflict?.source ?? null;
+    setConflictPanel(conflict?.panel ?? null);
+    setConflictChoices(conflict?.choices ?? {});
+    setConflictConfirm(null);
+    setConflictError(conflict?.error ?? null);
+    setConflictBusy(false);
+
+    pendingSelectionRef.current =
+      saved?.selection === null || saved?.selection === undefined
+        ? null
+        : { tabId, row: saved.selection.row, col: saved.selection.col };
+  }, []);
+
+  /**
+   * 标签栏变了：主进程是唯一事实源，这里只做三件事——
+   * 存走旧标签的视图、恢复新标签的视图、把属于已关标签的那份视图丢掉。
+   */
+  const applyTabs = useCallback(
+    (next: TabList) => {
+      const previous = activeTabIdRef.current;
+      const nextActive = next.activeId;
+      if (previous !== null && previous !== nextActive) {
+        tabViewsRef.current.set(previous, captureTabView());
+      }
+      const alive = new Set(next.tabs.map((tab) => tab.id));
+      for (const id of [...tabViewsRef.current.keys()]) {
+        if (!alive.has(id)) tabViewsRef.current.delete(id);
+      }
+
+      activeTabIdRef.current = nextActive;
+      setActiveTabId(nextActive);
+      setTabs(next.tabs);
+
+      if (nextActive === null) {
+        // 最后一个标签关掉：回到空状态（欢迎面板 / 最近列表）。
+        setSnapshot(null);
+        setActiveSheet(null);
+        setSheetFilters({});
+        setDraftColumns({});
+        setFilterOpen(false);
+        conflictSourceRef.current = null;
+        setConflictPanel(null);
+        setConflictChoices({});
+        setConflictConfirm(null);
+        setConflictError(null);
+        setConflictBusy(false);
+        pendingSelectionRef.current = null;
+        setImportReport(null);
+        setMessage(null);
+        return;
+      }
+      if (nextActive !== previous) {
+        restoreTabView(nextActive, tabViewsRef.current.get(nextActive));
+        setImportReport(null);
+      }
+    },
+    [captureTabView, restoreTabView],
+  );
+
+  // e2e 需要拿活动标签 id 去调 `getSnapshot(tabId)`（主进程不接受省略 tabId）。
+  // 业务代码不读它；与 `sheetdownProbe` 同属只读测试面。
+  useEffect(() => {
+    window.sheetdownActiveTabId = activeTabId;
+  }, [activeTabId]);
+
+  /** 点标签：切过去（主进程换活动标签并推送快照；结果回来时再兜一次底）。 */
+  const selectTab = useCallback(
+    async (tabId: TabId): Promise<void> => {
+      if (tabId === activeTabIdRef.current) return;
+      const outcome = await window.sheetdown.switchTab(tabId);
+      if (outcome.status === 'ok') applyTabSnapshot(outcome.tabId, outcome.snapshot);
+      else if (outcome.status === 'error') setStatus(rawText(outcome.message));
+    },
+    [applyTabSnapshot],
+  );
+
+  /**
+   * 关标签：脏守卫在主进程（问的是**这个标签**）。取消就什么都不变；
+   * 关掉活动标签时主进程会把邻接的那个设成活动标签，快照由推送发过来。
+   */
+  const closeTab = useCallback(
+    async (tabId: TabId): Promise<void> => {
+      const outcome = await window.sheetdown.closeTab(tabId);
+      if (outcome.status === 'ok' || outcome.status === 'canceled') applyTabs(outcome.tabs);
+      if (outcome.status === 'canceled') setStatus(keyText('tab.closeCanceled'));
+      else if (outcome.status === 'error') setStatus(rawText(outcome.message));
+    },
+    [applyTabs],
+  );
 
   /**
    * 从诊断条目跳到目标格：只切表 / 选区（视图动作），不产生事务、不改 dirty、不进撤销栈。
@@ -638,7 +809,7 @@ export function App(): JSX.Element {
   const reportOutcome = useCallback(
     (outcome: OpenOutcome) => {
       if (outcome.status === 'ok') {
-        applySnapshot(outcome.snapshot);
+        applyTabSnapshot(outcome.tabId, outcome.snapshot);
         setMessage(null);
         setStatus(null);
         return;
@@ -649,7 +820,7 @@ export function App(): JSX.Element {
       }
       setMessage(rawText(outcome.message));
     },
-    [applySnapshot],
+    [applyTabSnapshot],
   );
 
   /**
@@ -658,51 +829,49 @@ export function App(): JSX.Element {
    * 返回值这样分是因为 `sheet.rename` 会带 warnings（旧目录名仍被公式引用）：调用方要能把它
    * 拼进自己那句结论里，而不是被覆盖掉。`null` 同时就是"没成功"。
    */
-  const reportApply = useCallback(
-    (outcome: ApplyOutcome): readonly string[] | null => {
-      if (outcome.status === 'ok') {
-        applySnapshot(outcome.snapshot);
-        if (outcome.warnings.length > 0) {
-          setStatus(rawText(outcome.warnings.join(t('common.sentenceSep'))));
-        } else setStatus(null);
-        return outcome.warnings;
-      }
-      if (outcome.status === 'rejected') {
-        const first = outcome.problems[0];
-        setStatus(
-          keyText('apply.rejected', {
-            reason: first?.message ?? t('common.unknownReason'),
-          }),
-        );
-        return null;
-      }
-      setStatus(rawText(outcome.message));
+  const reportApply = useCallback((outcome: ApplyOutcome): readonly string[] | null => {
+    if (outcome.status === 'ok') {
+      // 快照不从这里落：主进程已经把**活动标签**的新快照推过来了（带 tabId），
+      // 这里只处理"这一笔的结论"。免得用户中途切走时把旧标签的结果画到新标签上。
+      if (outcome.warnings.length > 0) {
+        setStatus(rawText(outcome.warnings.join(t('common.sentenceSep'))));
+      } else setStatus(null);
+      return outcome.warnings;
+    }
+    if (outcome.status === 'rejected') {
+      const first = outcome.problems[0];
+      setStatus(
+        keyText('apply.rejected', {
+          reason: first?.message ?? t('common.unknownReason'),
+        }),
+      );
       return null;
-    },
-    [applySnapshot],
-  );
+    }
+    setStatus(rawText(outcome.message));
+    return null;
+  }, []);
 
   /**
    * 撤销 / 重做一步：都交给主进程唯一的快照栈；引擎自带的 undo 栈始终为空。
    * 结果回来按新快照重投影（形状变了整份重建，同形状就地同步值与样式 / 公式）。
    */
-  const runHistory = useCallback(
-    async (direction: 'undo' | 'redo'): Promise<void> => {
-      const outcome =
-        direction === 'undo' ? await window.sheetdown.undo() : await window.sheetdown.redo();
-      if (outcome.snapshot !== null) applySnapshot(outcome.snapshot);
-      if (outcome.status === 'ok') {
-        setStatus(keyText(direction === 'undo' ? 'history.undone' : 'history.redone'));
-        return;
-      }
-      if (outcome.status === 'empty') {
-        setStatus(keyText(direction === 'undo' ? 'history.nothingUndo' : 'history.nothingRedo'));
-        return;
-      }
-      setStatus(rawText(outcome.message));
-    },
-    [applySnapshot],
-  );
+  const runHistory = useCallback(async (direction: 'undo' | 'redo'): Promise<void> => {
+    const tabId = activeTabIdRef.current;
+    if (tabId === null) return;
+    const outcome =
+      direction === 'undo'
+        ? await window.sheetdown.undo(tabId)
+        : await window.sheetdown.redo(tabId);
+    if (outcome.status === 'ok') {
+      setStatus(keyText(direction === 'undo' ? 'history.undone' : 'history.redone'));
+      return;
+    }
+    if (outcome.status === 'empty') {
+      setStatus(keyText(direction === 'undo' ? 'history.nothingUndo' : 'history.nothingRedo'));
+      return;
+    }
+    setStatus(rawText(outcome.message));
+  }, []);
 
   /** 开面板：条目从单元三元投影出来，选边状态一律清空（**没有默认边**）。 */
   const openConflict = useCallback((conflict: SaveConflict, sheets: readonly SheetSnapshot[]) => {
@@ -746,12 +915,17 @@ export function App(): JSX.Element {
   /** 确认：调和 → 回到保存。漏选不会走到这里（按钮是灰的），到了也会被 `ReconcileChoiceError` 挡住。 */
   const submitConflictMerge = useCallback(async (): Promise<void> => {
     const panel = conflictPanel;
-    if (panel === null || conflictBusy) return;
+    const tabId = activeTabIdRef.current;
+    if (panel === null || conflictBusy || tabId === null) return;
     if (!completeOf(panel, conflictChoices)) return;
     setConflictBusy(true);
     setConflictError(null);
-    const outcome = await window.sheetdown.resolveMerge(mergeChoicesOf(panel, conflictChoices));
-    if (outcome.snapshot !== null) applySnapshot(outcome.snapshot);
+    const outcome = await window.sheetdown.resolveMerge(
+      tabId,
+      mergeChoicesOf(panel, conflictChoices),
+    );
+    // 中途切走了：这份结果属于另一个标签，不画到当前界面上（新标签的快照由推送负责）。
+    if (tabId !== activeTabIdRef.current) return;
     if (outcome.status === 'ok') {
       setConflictBusy(false);
       closeConflict();
@@ -777,31 +951,33 @@ export function App(): JSX.Element {
     }
     setConflictBusy(false);
     setConflictError(codeText(outcome.code, outcome.message));
-  }, [conflictPanel, conflictChoices, conflictBusy, applySnapshot, closeConflict, openConflict]);
+  }, [conflictPanel, conflictChoices, conflictBusy, closeConflict, openConflict]);
 
   /** 冲突面板的“重新加载（丢弃本地）”：走 Document 的 `resolveReload()`（不是重新打开）。 */
   const submitConflictReload = useCallback(async (): Promise<void> => {
-    if (conflictBusy) return;
+    const tabId = activeTabIdRef.current;
+    if (conflictBusy || tabId === null) return;
     setConflictBusy(true);
     setConflictError(null);
-    const outcome = await window.sheetdown.resolveReload();
+    const outcome = await window.sheetdown.resolveReload(tabId);
+    if (tabId !== activeTabIdRef.current) return;
     setConflictBusy(false);
     if (outcome.status === 'ok') {
-      applySnapshot(outcome.snapshot);
       closeConflict();
       setStatus(keyText('conflict.reloadDone'));
       return;
     }
     setConflictError(codeText(outcome.code, outcome.message));
-  }, [conflictBusy, applySnapshot, closeConflict]);
+  }, [conflictBusy, closeConflict]);
 
   /** 冲突面板的“保留本地（覆盖磁盘）”：同一条保存路径，只跳过冲突闸门。 */
   const submitConflictKeepMine = useCallback(async (): Promise<void> => {
-    if (conflictBusy) return;
+    const tabId = activeTabIdRef.current;
+    if (conflictBusy || tabId === null) return;
     setConflictBusy(true);
     setConflictError(null);
-    const outcome = await window.sheetdown.resolveKeepMine();
-    if (outcome.snapshot !== null) applySnapshot(outcome.snapshot);
+    const outcome = await window.sheetdown.resolveKeepMine(tabId);
+    if (tabId !== activeTabIdRef.current) return;
     if (outcome.status === 'ok') {
       setConflictBusy(false);
       closeConflict();
@@ -820,7 +996,7 @@ export function App(): JSX.Element {
     }
     setConflictBusy(false);
     setConflictError(codeText(outcome.code, outcome.message));
-  }, [conflictBusy, applySnapshot, closeConflict, openConflict]);
+  }, [conflictBusy, closeConflict, openConflict]);
 
   const beginImport = useCallback(async (): Promise<void> => {
     const outcome = await window.sheetdown.importXlsx();
@@ -843,8 +1019,10 @@ export function App(): JSX.Element {
    * 事务的**内容**按端分开构造（值 / 样式 / 隐藏 / 宽高），这里的职责只是发出去与记账。
    */
   const applyTransaction = useCallback(async (transaction: Transaction): Promise<ApplyOutcome> => {
+    const tabId = activeTabIdRef.current;
+    if (tabId === null) return { status: 'error', message: t('error.noWorkbook') };
     adapterRef.current?.noteApply();
-    return window.sheetdown.apply(transaction);
+    return window.sheetdown.apply(tabId, transaction);
   }, []);
 
   /**
@@ -1005,7 +1183,7 @@ export function App(): JSX.Element {
     }
   }, [applyTransaction, reportApply]);
 
-  /** 目录名由用户确认后才写盘；目标是新窗口，所以这里只报结果、不换当前快照。 */
+  /** 目录名由用户确认后才写盘；目标是新标签，所以这里只报结果、不动别的标签。 */
   const submitImport = useCallback(async (): Promise<void> => {
     if (importRequest === null) return;
     const outcome = await window.sheetdown.importConfirm({ ...importRequest, name: importName });
@@ -1020,7 +1198,9 @@ export function App(): JSX.Element {
   }, [importRequest, importName]);
 
   const runExport = useCallback(async (): Promise<void> => {
-    const outcome = await window.sheetdown.exportXlsx();
+    const tabId = activeTabIdRef.current;
+    if (tabId === null) return;
+    const outcome = await window.sheetdown.exportXlsx(tabId);
     if (outcome.status === 'ok') {
       setStatus(keyText('export.noticeDone', { count: outcome.sheets.length, path: outcome.path }));
       return;
@@ -1035,29 +1215,25 @@ export function App(): JSX.Element {
   }, []);
 
   /**
-   * 新建 workbook：主进程选位置、写 `index.sd`、在**这个窗口**打开它。
+   * 新建 workbook：主进程选位置、写 `index.sd`、在**这个窗口**开成新标签。
    *
-   * 有未保存改动时是主进程弹的确认框（与关窗 / 重新加载同一个守卫）；取消则什么都没建。
+   * 新建不再替换当前文档，所以没有 dirty 守卫：原来的标签（连同未保存改动）原样留着。
    * 新建出来的 workbook **没有表**（`sd init` 的口径），所以状态栏要接着说下一步。
    */
   const runNewWorkbook = useCallback(async (): Promise<void> => {
     const outcome = await window.sheetdown.newWorkbook();
     if (outcome.status === 'ok') {
-      applySnapshot(outcome.snapshot);
+      applyTabSnapshot(outcome.tabId, outcome.snapshot);
       setMessage(null);
       setStatus(keyText('newWorkbook.doneUi', { title: outcome.snapshot.title }));
       return;
     }
     if (outcome.status === 'canceled') {
-      setStatus(
-        outcome.reason === 'dirty'
-          ? keyText('newWorkbook.canceledDirty')
-          : keyText('newWorkbook.canceled'),
-      );
+      setStatus(keyText('newWorkbook.canceled'));
       return;
     }
     setMessage(codeText(outcome.code, outcome.message));
-  }, [applySnapshot]);
+  }, [applyTabSnapshot]);
 
   /**
    * 点一个最近项：主进程走**与「打开」完全相同**的 `openDir`（失败 / 目录不在时它自己会说人话）。
@@ -1067,7 +1243,7 @@ export function App(): JSX.Element {
     async (target: string): Promise<void> => {
       const outcome = await window.sheetdown.openRecent(target);
       if (outcome.status === 'ok') {
-        applySnapshot(outcome.snapshot);
+        applyTabSnapshot(outcome.tabId, outcome.snapshot);
         setMessage(null);
         setStatus(null);
         return;
@@ -1078,7 +1254,7 @@ export function App(): JSX.Element {
       }
       setMessage(rawText(outcome.message));
     },
-    [applySnapshot],
+    [applyTabSnapshot],
   );
 
   /** 从最近列表移除一项：只删记录，磁盘上的目录一个字节都不动。 */
@@ -1479,7 +1655,7 @@ export function App(): JSX.Element {
    * 新建表：默认名 `Sheet1` / `Sheet2` …，跳过快照里与磁盘上还占着的名字。
    *
    * 一笔 `sheet.create` 事务，不直接动磁盘：进 dirty，`Ctrl/Cmd+S` 才落盘。新建 / 删除会改变
-   * 形状，`applySnapshot` 之后网格整份重建；这里再把焦点切到新表。
+   * 形状，快照推送之后网格整份重建；这里再把焦点切到新表。
    */
   const createSheet = useCallback(async (): Promise<void> => {
     const snapshot = stateRef.current.snapshot;
@@ -1531,7 +1707,6 @@ export function App(): JSX.Element {
       ops: [{ op: 'sheet.rename', sheet: current.dir, to: current.value }],
     });
     if (outcome.status === 'ok') {
-      applySnapshot(outcome.snapshot);
       setRenaming(null);
       setActiveSheet(current.value);
       // 筛选条件跟着 sheet 身份走：改名不丢筛选，也不留给旧目录名。
@@ -1552,7 +1727,7 @@ export function App(): JSX.Element {
       busy: false,
       error: rawText(problem ?? t('sheet.renameFailed')),
     });
-  }, [renaming, applyTransaction, applySnapshot]);
+  }, [renaming, applyTransaction]);
 
   const beginDelete = useCallback((dir: string): void => {
     setSheetMenu(null);
@@ -1612,8 +1787,11 @@ export function App(): JSX.Element {
     const recalculated = recalculatedDirtyCells(
       stateRef.current.snapshot ?? { sheets: [], dirty: [] },
     );
-    const outcome = await window.sheetdown.save();
-    if (outcome.snapshot !== null) applySnapshot(outcome.snapshot);
+    const tabId = activeTabIdRef.current;
+    if (tabId === null) return;
+    const outcome = await window.sheetdown.save(tabId);
+    // 中途切走了：结论属于另一个标签，不覆盖当前状态栏。
+    if (tabId !== activeTabIdRef.current) return;
     // 冲突面板不在这里开：主进程统一推送（命令与菜单两条路径共用一处）。
     if (outcome.status === 'conflict') {
       setStatus(codeText(outcome.code, outcome.message));
@@ -1628,11 +1806,14 @@ export function App(): JSX.Element {
             parts: [keyText('save.recalculatedPrefix', { count: recalculated }), verdict],
           },
     );
-  }, [applySnapshot, saveStatus]);
+  }, [saveStatus]);
 
   /** 打开审阅面板：只向主进程要一份内存比较模型，不动快照 / dirty / 撤销栈，也不写盘。 */
   const openReview = useCallback(async (): Promise<void> => {
-    const outcome = await window.sheetdown.review();
+    const tabId = activeTabIdRef.current;
+    if (tabId === null) return;
+    const outcome = await window.sheetdown.review(tabId);
+    if (tabId !== activeTabIdRef.current) return;
     if (outcome.status !== 'ok') {
       setStatus(rawText(outcome.message));
       return;
@@ -1664,7 +1845,9 @@ export function App(): JSX.Element {
       reportOutcome(await window.sheetdown.open());
     });
     registry.register(COMMAND_ID.reload, async () => {
-      reportOutcome(await window.sheetdown.reload());
+      const tabId = activeTabIdRef.current;
+      if (tabId === null) return;
+      reportOutcome(await window.sheetdown.reload(tabId));
     });
     registry.register(COMMAND_ID.save, runSaveNow);
     registry.register(COMMAND_ID.review, openReview);
@@ -1762,8 +1945,11 @@ export function App(): JSX.Element {
   // 挂载时拉一次 + 订阅推送：推送与拉取谁先到都不会把界面留空。
   useEffect(() => {
     let alive = true;
-    const unsubscribe = window.sheetdown.onSnapshotChanged((next) => {
-      if (alive) applySnapshot(next);
+    const unsubscribeTabs = window.sheetdown.onTabsChanged((next) => {
+      if (alive) applyTabs(next);
+    });
+    const unsubscribeSnapshot = window.sheetdown.onSnapshotChanged((payload) => {
+      if (alive) applyTabSnapshot(payload.tabId, payload.snapshot);
     });
     // 最近列表随打开 / 新建 / 导入 / 移除而变：推送到达就更新空状态，不靠重新挂载。
     const unsubscribeRecent = window.sheetdown.onRecentChanged((items) => {
@@ -1795,26 +1981,29 @@ export function App(): JSX.Element {
       if (barInputRef.current !== null && document.activeElement === barInputRef.current) return;
       void registry.run(id);
     });
-    // 这个窗口是导入出来的：取一次丢弃报告（取完主进程就删，不会跟着目录长期留着）。
-    void window.sheetdown.getImportReport().then((report) => {
-      if (alive && report !== null) setImportReport(report);
-    });
-    void window.sheetdown.getSnapshot().then((next) => {
-      if (alive) applySnapshot(next);
+    // 先拿标签栏，再按活动标签取一次快照：推送与拉取谁先到都不会把界面留空。
+    void window.sheetdown.getTabs().then(async (list) => {
+      if (!alive) return;
+      applyTabs(list);
+      if (list.activeId === null) return;
+      const active = list.activeId;
+      const snapshot = await window.sheetdown.getSnapshot(active);
+      if (alive && snapshot !== null) applyTabSnapshot(active, snapshot);
     });
     void window.sheetdown.listRecent().then((items) => {
       if (alive) setRecentItems(items);
     });
     return () => {
       alive = false;
-      unsubscribe();
+      unsubscribeTabs();
+      unsubscribeSnapshot();
       unsubscribeRecent();
       unsubscribeNotice();
       unsubscribePlan();
       unsubscribeConflict();
       unsubscribeCommand();
     };
-  }, [applySnapshot, openConflict, registry]);
+  }, [applyTabs, applyTabSnapshot, openConflict, registry]);
 
   useEffect(() => {
     // **捕获阶段**拦下我们的快捷键：网格引擎自己也有一批同名的键位（Ctrl+R 是"向右填充"、
@@ -2001,10 +2190,13 @@ export function App(): JSX.Element {
   // 先取成局部变量，memo 的依赖就是它真正读的那两份引用，不是整个 snapshot 对象。
   const sheetList = snapshot?.sheets ?? null;
   const styleMap = snapshot?.styles ?? null;
+  const workbookDir = snapshot?.dir ?? null;
   const gridSource = useMemo(
     () =>
-      sheetList === null || styleMap === null ? null : { sheets: sheetList, styles: styleMap },
-    [sheetList, styleMap],
+      sheetList === null || styleMap === null
+        ? null
+        : { dir: workbookDir ?? '', sheets: sheetList, styles: styleMap },
+    [sheetList, styleMap, workbookDir],
   );
   const grid = useMemo(
     () =>
@@ -2056,6 +2248,17 @@ export function App(): JSX.Element {
   useEffect(() => {
     const adapter = adapterRef.current;
     if (adapter === null || projectGrid === null) return;
+    // 切标签之后要落的那一格：**先**交给适配器，再投影——重建 / 同步路径会在收尾时应用它。
+    // 放在投影之后调用的话，这一轮投影已经用旧的待生效选区跑完了，得等下一次推送才落。
+    const pending = pendingSelectionRef.current;
+    if (
+      pending !== null &&
+      pending.tabId === activeTabIdRef.current &&
+      projectGrid.sheet === activeSheet
+    ) {
+      pendingSelectionRef.current = null;
+      adapter.selectCellAfterRebuild(pending.row, pending.col);
+    }
     adapter.project(projectGrid);
     // 当前选中行被筛选藏起来时，选区落到第一个可见的**数据行**，不能悬空
     // （表头永远可见，但不拿它当落点）。只处理筛选藏起来的行：手动隐藏的既有行为不变。
@@ -2065,7 +2268,7 @@ export function App(): JSX.Element {
     const first = firstVisibleDataRow(projectGrid);
     if (first === null) return;
     adapter.selectCell(first, Math.min(current.col, Math.max(projectGrid.columnCount - 1, 0)));
-  }, [projectGrid]);
+  }, [projectGrid, activeSheet]);
 
   // 查找防抖：输入停顿 120ms 后再重算命中，5000 行的表不会每敲一个字符就扫一遍。
   // Enter / Shift+Enter / 替换动作会同步重算一次（见 syncFind / replaceOne / replaceAll），不依赖这个定时器。
@@ -2083,6 +2286,23 @@ export function App(): JSX.Element {
     return () => clearTimeout(timer);
   }, [findUi.open, findUi.query, findUi.caseSensitive, grid, syncFind]);
 
+  /**
+   * 导入出来的标签：激活后取一次丢弃报告（主进程取完即删，不会跟着目录长期留着）。
+   * 每个标签只问一次；不是导入出来的标签得到 null。
+   */
+  useEffect(() => {
+    const tabId = activeTabId;
+    if (tabId === null) {
+      setImportReport(null);
+      return;
+    }
+    if (importFetchedRef.current.has(tabId)) return;
+    importFetchedRef.current.add(tabId);
+    void window.sheetdown.getImportReport(tabId).then((report) => {
+      if (activeTabIdRef.current === tabId) setImportReport(report);
+    });
+  }, [activeTabId]);
+
   // 没有 workbook / 没表时浮条不再显示：同步收起，避免键盘还被一条看不见的浮条截走。
   useEffect(() => {
     if (findUi.open && (snapshot === null || snapshot.sheets.length === 0)) closeFind();
@@ -2093,14 +2313,14 @@ export function App(): JSX.Element {
   useEffect(() => {
     const active = snapshot?.sheets.find((sheet) => sheet.dir === activeSheet);
     window.sheetdown.setViewState({
-      dir: snapshot?.dir ?? null,
+      tabId: activeTabId,
       sheet: activeSheet,
       selectionRow: selection?.row ?? null,
       selectionCol: selection?.col ?? null,
       freezeRows: active?.meta?.freezeRows ?? null,
       freezeCols: active?.meta?.freezeCols ?? null,
     });
-  }, [snapshot, activeSheet, selection]);
+  }, [snapshot, activeSheet, selection, activeTabId]);
 
   // 菜单开着的时候，点别处 / 按 Esc / 窗口变化都关掉它。
   useEffect(() => {
@@ -2394,6 +2614,45 @@ export function App(): JSX.Element {
       </aside>
 
       <main className="main">
+        {tabs.length > 0 && (
+          <div className="tabs" data-testid="tab-bar" role="tablist" aria-label={t('tab.barAria')}>
+            {tabs.map((tab) => (
+              <div
+                key={tab.id}
+                className={tab.id === activeTabId ? 'tab tab-active' : 'tab'}
+                data-tab-dir={tab.dir}
+                data-tab-id={tab.id}
+              >
+                <button
+                  type="button"
+                  className="tab-label"
+                  data-testid={`tab-${tab.title}`}
+                  title={t('tab.switchTitle', { title: tab.title })}
+                  aria-current={tab.id === activeTabId ? 'page' : undefined}
+                  onClick={() => void selectTab(tab.id)}
+                >
+                  <span className="tab-title">{tab.title}</span>
+                  {tab.dirty && (
+                    <span className="tab-dirty" data-testid={`tab-dirty-${tab.title}`}>
+                      {' '}
+                      •
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="tab-close"
+                  data-testid={`tab-close-${tab.title}`}
+                  title={t('tab.closeTitle', { title: tab.title })}
+                  aria-label={t('tab.closeAria')}
+                  onClick={() => void closeTab(tab.id)}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         {message !== null && (
           <div className="error" data-testid="error" role="alert">
             {textOf(message)}

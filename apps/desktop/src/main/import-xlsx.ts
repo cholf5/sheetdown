@@ -17,9 +17,9 @@ import { type MessageKey, t } from '../shared/i18n/index.js';
 import type {
   DiscardFeatureCount,
   ImportDiscardReport,
-  ImportOutcome,
   ImportRequest,
   ImportSheetSummary,
+  ImportSummary,
 } from '../shared/ipc.js';
 
 /** Windows 上目录名不能含的字符（`sheetNameProblem` 只管 sheet 目录，这里多一条 OS 口径）。 */
@@ -105,7 +105,15 @@ function codeOf(error: unknown): string | null {
   return null;
 }
 
-function failure(code: string | null, error: unknown): ImportOutcome {
+/**
+ * 写新目录的结果。**不含 tabId**：真正的"在哪个窗口、开成哪个标签"是主进程的事
+ * （`runImport` 拿到目录后再开标签），这样这个模块的单测不需要 Electron。
+ */
+export type ImportWritten =
+  | { readonly status: 'ok'; readonly summary: ImportSummary }
+  | { readonly status: 'error'; readonly code: string | null; readonly message: string };
+
+function failure(code: string | null, error: unknown): ImportWritten {
   const raw = error instanceof Error ? error.message : String(error);
   const key = code === null ? undefined : FAILURE_MESSAGE_KEYS[code];
   return {
@@ -130,7 +138,7 @@ function sheetSummaries(
  *
  * 目录名不合法、目标非空、容量超限、sheet 名非法：全部在写第一个字节之前拒。
  */
-export async function importXlsxToWorkbook(request: ImportRequest): Promise<ImportOutcome> {
+export async function importXlsxToWorkbook(request: ImportRequest): Promise<ImportWritten> {
   const problem = directoryNameProblem(request.name);
   if (problem !== null) {
     return { status: 'error', code: 'invalid-name', message: problem };

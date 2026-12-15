@@ -113,10 +113,11 @@ export const en = {
   'dialog.overwriteDetail':
     'Overwriting is refused by default (same as sd export). Click "Overwrite" to replace it.',
   'dialog.overwriteButton': 'Overwrite',
-  'dialog.dirtyClose':
-    '{title} has {count} unsaved change(s). Closing the window will discard them.',
-  'dialog.dirtyNew':
-    '{title} has {count} unsaved change(s). Creating a new workbook will discard them without saving.',
+  'dialog.dirtyTabClose':
+    '{title} has {count} unsaved change(s). Closing this tab will discard them.',
+  'dialog.dirtyCloseWindow':
+    'These workbooks have unsaved changes: {list}. Closing the window will discard them.',
+  'dialog.dirtyTabList': '{title} ({count})',
   'dialog.dirtyReload': '{title} has {count} unsaved change(s). Reloading will discard them.',
   'dialog.dirtyExport':
     '{title} has {count} unsaved change(s). Save first, then export this content?',
@@ -148,9 +149,7 @@ export const en = {
     'Export canceled: the target file already exists and was not overwritten.',
   'export.canceled': 'Export canceled.',
   'export.saveFailed': 'Save failed; export aborted: {detail}',
-  'menu.newCanceledDirty': 'New canceled: there are unsaved changes.',
   'newWorkbook.canceled': 'New canceled.',
-  'newWorkbook.canceledDirty': 'New canceled: there are unsaved changes.',
   'newWorkbook.doneUi':
     'New workbook "{title}": no sheets yet. Click "New Sheet" on the left to start.',
   'menu.newDone': 'New workbook created: {title}',
@@ -408,9 +407,14 @@ export const en = {
   'sidebar.dirty': 'Unsaved ({count})',
   'sidebar.sheets': 'Sheets',
   'sidebar.sheetListAria': 'Sheets',
+  'tab.barAria': 'Open workbooks',
+  'tab.switchTitle': 'Switch to {title}',
+  'tab.closeTitle': 'Close {title}',
+  'tab.closeAria': 'Close tab',
+  'tab.closeCanceled': 'Close canceled: there are unsaved changes.',
   'status.saved': 'Saved',
   'status.dirtyBar': 'Unsaved: {count} change(s) · Ctrl/Cmd+S to save',
-  'action.importTitle': 'Import xlsx (opens in a new window; current workbook is untouched)',
+  'action.importTitle': 'Import xlsx (opens in a new tab; other tabs are untouched)',
   'action.exportTitle': 'Export xlsx (exports from the current snapshot, saving first if needed)',
   'action.sheetNew': 'New Sheet',
   'action.sheetNewTitle': 'Create a sheet (default name SheetN; right-click to rename)',

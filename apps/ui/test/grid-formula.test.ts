@@ -14,6 +14,7 @@ function gridOf(
   formulas: Record<string, string> = {},
 ): Grid {
   return {
+    workbook: 'test-book',
     sheet: 'calc',
     title: 'calc',
     rows,
