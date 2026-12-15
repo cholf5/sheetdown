@@ -46,6 +46,7 @@ import {
   mergeChoicesOf,
 } from './conflict-panel';
 import { diagnosticCellTarget, resolveSheetDir } from './diagnostic-target';
+import { FilterDialog } from './FilterDialog';
 import {
   type FindDirection,
   type FindMatch,
@@ -73,6 +74,15 @@ import {
   selectionAfterColEdit,
 } from './grid-columns';
 import { appendCount, appendedColumns, appendRowsTransaction } from './grid-extent';
+import {
+  type ColumnFilter,
+  filterHiddenRows,
+  filterSummary,
+  firstVisibleRow,
+  normalizeFilters,
+  remapColumnFilters,
+  withFilterHidden,
+} from './grid-filter';
 import { a1Of, recalculatedDirtyCells } from './grid-formula';
 import {
   type FreezeCommand,
@@ -269,6 +279,9 @@ const CLOSED_FIND_VIEW: FindViewStore = {
   caseSensitive: false,
 };
 
+/** 没有筛选条件时的稳定空数组：memo 的依赖不会每次换个新引用。 */
+const NO_FILTERS: readonly ColumnFilter[] = [];
+
 const ALIGN_LABEL_KEYS = {
   left: 'align.left',
   center: 'align.center',
@@ -357,6 +370,17 @@ export function App(): JSX.Element {
   const [draftColumns, setDraftColumns] = useState<Record<string, number>>({});
   const draftColumnsRef = useRef(draftColumns);
   draftColumnsRef.current = draftColumns;
+  /**
+   * 每张表的筛选条件（key = sheet 目录名；每张表一份，切表不串）。
+   *
+   * **纯视图状态**：不进快照、不进 dirty、不进撤销栈、不写盘。它只被 `grid-filter.ts` 变成
+   * `Grid.filterHiddenRows` 交给适配器；`style.css` 里的手动隐藏（`Grid.hiddenRows`）一个字节不动。
+   */
+  const [sheetFilters, setSheetFilters] = useState<Record<string, readonly ColumnFilter[]>>({});
+  /** 筛选面板开着没有（模态浮层：Esc 关闭，开着时其它快捷键不跑）。 */
+  const [filterOpen, setFilterOpen] = useState(false);
+  const filterRef = useRef<{ readonly open: true } | null>(null);
+  filterRef.current = filterOpen ? { open: true } : null;
   /** 冲突面板：`null` = 没打开。面板的条目由 `conflict-panel.ts` 投影，选边状态留在这里。 */
   const [conflictPanel, setConflictPanel] = useState<ConflictPanel | null>(null);
   const [conflictChoices, setConflictChoices] = useState<ConflictChoices>({});
@@ -430,9 +454,12 @@ export function App(): JSX.Element {
 
   const applySnapshot = useCallback((next: WorkbookSnapshot | null) => {
     // 换了一个 workbook：加列拓出来的宽度不再属于新文档（D 列存不存在是每张表自己的事）。
+    // 筛选条件同理：它按 sheet 目录名记，换文档之后那些名字不再有含义。
     if ((next?.dir ?? null) !== workbookDirRef.current) {
       workbookDirRef.current = next?.dir ?? null;
       setDraftColumns({});
+      setSheetFilters({});
+      setFilterOpen(false);
     }
     setSnapshot(next);
     setActiveSheet((current) => {
@@ -1120,6 +1147,57 @@ export function App(): JSX.Element {
     [applyTransaction, reportApply],
   );
 
+  /* ------------------------------------------------------------ 筛选（视图层） */
+
+  /**
+   * 打开筛选面板：**纯视图动作**，不读盘、不发事务、不改 dirty、不进撤销栈。
+   */
+  const openFilter = useCallback((): void => {
+    if (gridRef.current === null || stateRef.current.activeSheet === null) return;
+    setFilterOpen(true);
+  }, []);
+
+  /**
+   * 确定筛选：只把条件记进这张表，由投影算出被隐藏的行。
+   *
+   * 这里没有 `applyTransaction`、没有 `style.set`：筛选永远只是 `Grid.filterHiddenRows`，
+   * `hiddenRows`（手动隐藏）原样保留，所以清除筛选只放回被筛掉的行。
+   */
+  const applyFilters = useCallback((filters: readonly ColumnFilter[]): void => {
+    const sheet = stateRef.current.activeSheet;
+    const grid = gridRef.current;
+    if (sheet === null || grid === null) return;
+    const normalized = normalizeFilters(grid, filters);
+    setSheetFilters((current) => {
+      const next = { ...current };
+      if (normalized.length === 0) delete next[sheet];
+      else next[sheet] = normalized;
+      return next;
+    });
+    setFilterOpen(false);
+    setStatus(
+      normalized.length === 0
+        ? keyText('filter.cleared')
+        : keyText('filter.applied', { columns: normalized.length }),
+    );
+  }, []);
+
+  /** 清除筛选：只清这张表的条件；手动隐藏的行（`style.css`）不受影响。 */
+  const clearFilters = useCallback((): void => {
+    const sheet = stateRef.current.activeSheet;
+    if (sheet === null) return;
+    setSheetFilters((current) => {
+      if (!(sheet in current)) return current;
+      const next = { ...current };
+      delete next[sheet];
+      return next;
+    });
+    setFilterOpen(false);
+    setStatus(keyText('filter.cleared'));
+  }, []);
+
+  const closeFilter = useCallback((): void => setFilterOpen(false), []);
+
   /** 冻结 / 取消冻结的结果落到界面：复用 `applyTransaction` 与 `reportApply` 的同一条路径。 */
   const applyFreezeOutcome = useCallback(
     async (result: FreezeOutcome): Promise<boolean> => {
@@ -1273,6 +1351,18 @@ export function App(): JSX.Element {
       const outcome = await applyTransaction(transaction);
       const warnings = reportApply(outcome);
       if (warnings === null) return false;
+      // 列插入 / 删除之后挪一挪筛选条件的列号：不挪，条件会悄悄指向相邻的另一列。
+      if (request.axis === 'col' && outcome.status === 'ok') {
+        setSheetFilters((current) => {
+          const filters = current[request.sheet];
+          if (filters === undefined) return current;
+          const remapped = remapColumnFilters(filters, request.kind, request.at, request.count);
+          const next = { ...current };
+          if (remapped.length === 0) delete next[request.sheet];
+          else next[request.sheet] = remapped;
+          return next;
+        });
+      }
       const sheetSnapshot =
         outcome.status === 'ok'
           ? outcome.snapshot.sheets.find((sheet) => sheet.dir === request.sheet)
@@ -1444,6 +1534,14 @@ export function App(): JSX.Element {
       applySnapshot(outcome.snapshot);
       setRenaming(null);
       setActiveSheet(current.value);
+      // 筛选条件跟着 sheet 身份走：改名不丢筛选，也不留给旧目录名。
+      setSheetFilters((known) => {
+        if (!(current.dir in known)) return known;
+        const next = { ...known };
+        next[current.value] = next[current.dir] ?? [];
+        delete next[current.dir];
+        return next;
+      });
       setStatus(withWarnings(keyText('sheet.renamed', { name: current.value }), outcome.warnings));
       return;
     }
@@ -1474,6 +1572,15 @@ export function App(): JSX.Element {
     setDeleting(null);
     const warnings = reportApply(outcome);
     if (warnings === null) return;
+    if (outcome.status === 'ok') {
+      // 表没了，它那份筛选条件也一起收掉（留着只会是一份没人认领的视图状态）。
+      setSheetFilters((known) => {
+        if (!(dir in known)) return known;
+        const next = { ...known };
+        delete next[dir];
+        return next;
+      });
+    }
     setStatus(withWarnings(keyText('sheet.deleted', { title }), warnings));
   }, [deleting, applyTransaction, reportApply, sheetBusy]);
 
@@ -1621,6 +1728,7 @@ export function App(): JSX.Element {
     registry.register(COMMAND_ID.hideColumns, () => runVisibility('hide-columns'));
     registry.register(COMMAND_ID.showRows, () => runVisibility('show-rows'));
     registry.register(COMMAND_ID.showColumns, () => runVisibility('show-columns'));
+    registry.register(COMMAND_ID.filter, openFilter);
     registry.register(COMMAND_ID.appendRows, (arg) => runAppendRows(arg));
     registry.register(COMMAND_ID.appendColumns, (arg) => runAppendColumns(arg));
     registry.register(COMMAND_ID.insertRowsAbove, (arg) => runRowOp('insert-above', arg));
@@ -1642,6 +1750,7 @@ export function App(): JSX.Element {
     beginImport,
     runExport,
     runVisibility,
+    openFilter,
     runFreeze,
     runAppendRows,
     runAppendColumns,
@@ -1679,6 +1788,8 @@ export function App(): JSX.Element {
     // 原生「视图」菜单里的命令：走渲染层同一份注册表（同一套 enabled / 事务路径）。
     const unsubscribeCommand = window.sheetdown.onCommand((id) => {
       if (!alive || conflictRef.current !== null || reviewRef.current !== null) return;
+      // 筛选面板开着时，原生菜单发来的命令也不跑（模态口径，与审阅面板一致）。
+      if (filterRef.current !== null) return;
       // 公式栏聚焦时，原生菜单的快捷键（Ctrl+F / Ctrl+H 等）也不进网格命令：
       // 键盘归输入框自己，正在敲的草稿不能被一条查找 / 冻结命令打断。
       if (barInputRef.current !== null && document.activeElement === barInputRef.current) return;
@@ -1738,6 +1849,16 @@ export function App(): JSX.Element {
             setReviewModel(null);
             setReviewBusy(false);
           }
+        }
+        return;
+      }
+      // 筛选面板是模态的：Esc 收起；开着时其它快捷键一律不跑（它只是一份视图条件）。
+      // 搜索框里的普通输入不受影响——这里只吞 Esc，其余键盘照常落到输入框。
+      if (filterRef.current !== null) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          setFilterOpen(false);
         }
         return;
       }
@@ -1894,11 +2015,42 @@ export function App(): JSX.Element {
   );
   gridRef.current = grid;
 
+  /** 当前这张表的筛选条件（每张表自己一份，切表不串）。 */
+  const activeFilters =
+    activeSheet === null ? NO_FILTERS : (sheetFilters[activeSheet] ?? NO_FILTERS);
+  /**
+   * 筛选只改**视图**：单独算一份"被筛掉的行"，叠到网格上交给适配器。
+   *
+   * `Grid.hiddenRows`（`style.css` 的手动隐藏）与它互不覆盖——适配器只在出可见性时取并集，
+   * 所以清除筛选（这里回到全 false）只放回被筛掉的行，手动隐藏的行仍是隐藏的。
+   */
+  const filterHidden = useMemo(
+    () => (grid === null ? null : filterHiddenRows(grid, activeFilters)),
+    [grid, activeFilters],
+  );
+  const projectGrid = useMemo(
+    () => (grid === null || filterHidden === null ? grid : withFilterHidden(grid, filterHidden)),
+    [grid, filterHidden],
+  );
+  /** 状态条上的「筛选：N 列 · 显示 M / 共 K 行」；没有筛选时为 `null`（不画那一行）。 */
+  const filterBar = useMemo(() => {
+    if (grid === null || filterHidden === null || activeFilters.length === 0) return null;
+    return filterSummary(grid, activeFilters, filterHidden);
+  }, [grid, activeFilters, filterHidden]);
+
   useEffect(() => {
     const adapter = adapterRef.current;
-    if (adapter === null || grid === null) return;
-    adapter.project(grid);
-  }, [grid]);
+    if (adapter === null || projectGrid === null) return;
+    adapter.project(projectGrid);
+    // 当前选中行被筛选藏起来时，选区落到第一个可见行，不能悬空。
+    // 只处理**筛选**藏起来的行：手动隐藏（style.css）的既有行为保持不变。
+    const current = adapter.selection();
+    if (current === null) return;
+    if (projectGrid.filterHiddenRows[current.row] !== true) return;
+    const first = firstVisibleRow(projectGrid);
+    if (first === null) return;
+    adapter.selectCell(first, Math.min(current.col, Math.max(projectGrid.columnCount - 1, 0)));
+  }, [projectGrid]);
 
   // 查找防抖：输入停顿 120ms 后再重算命中，5000 行的表不会每敲一个字符就扫一遍。
   // Enter / Shift+Enter / 替换动作会同步重算一次（见 syncFind / replaceOne / replaceAll），不依赖这个定时器。
@@ -2389,6 +2541,39 @@ export function App(): JSX.Element {
                 {t(VALIGN_LABEL_KEYS[valign])}
               </button>
             ))}
+            <span className="style-sep" />
+            <button
+              type="button"
+              className="style-btn"
+              data-testid="filter-open"
+              title={t('filter.openTitle')}
+              aria-label={t('filter.button')}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => void registry.run(COMMAND_ID.filter)}
+            >
+              {t('filter.button')}
+            </button>
+          </div>
+        )}
+        {filterBar !== null && (
+          <div className="filter-bar" data-testid="filter-indicator">
+            <span className="filter-bar-title">{t('filter.title')}</span>
+            <span data-testid="filter-summary">
+              {t('filter.summary', {
+                columns: filterBar.columns,
+                visible: filterBar.visible,
+                total: filterBar.total,
+              })}
+            </span>
+            <button
+              type="button"
+              className="filter-clear"
+              data-testid="filter-clear"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={clearFilters}
+            >
+              {t('filter.clear')}
+            </button>
           </div>
         )}
         {hiddenLabels.length > 0 && (
@@ -2989,6 +3174,16 @@ export function App(): JSX.Element {
             </div>
           </div>
         </div>
+      )}
+
+      {filterOpen && grid !== null && (
+        <FilterDialog
+          grid={grid}
+          applied={activeFilters}
+          onApply={applyFilters}
+          onClear={clearFilters}
+          onClose={closeFilter}
+        />
       )}
 
       {reviewModel !== null && (

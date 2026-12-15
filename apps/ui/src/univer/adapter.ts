@@ -56,6 +56,7 @@ import type { ResolvedCellStyle, Transaction } from '@sheetdown/model';
 import { selectorForColumns, selectorForRows } from '@sheetdown/model';
 import { fromGrid, type GridEdit } from '../grid-edit';
 import { a1Of, type CellRect, type FillProblem, fillTransaction, planFill } from '../grid-fill';
+import { isRowHidden } from '../grid-filter';
 import {
   formulaEdits,
   isFormulaErrorValue,
@@ -518,16 +519,21 @@ function toPickSheetData(grid: Grid): Partial<IWorksheetData> {
     columnData[columnIndex] = entry;
   });
   const rowData: Record<number, { h?: number; hd?: BooleanNumber }> = {};
-  grid.rowHeights.forEach((height, rowIndex) => {
-    if (height === null) return;
-    rowData[rowIndex] = { h: height };
-  });
-  grid.hiddenRows.forEach((hidden, rowIndex) => {
-    if (!hidden) return;
-    const entry = rowData[rowIndex] ?? {};
-    entry.hd = BooleanNumber.TRUE;
+  const rowTotal = Math.max(
+    grid.rowHeights.length,
+    grid.hiddenRows.length,
+    grid.filterHiddenRows.length,
+  );
+  for (let rowIndex = 0; rowIndex < rowTotal; rowIndex += 1) {
+    const height = grid.rowHeights[rowIndex] ?? null;
+    // 手动隐藏（style.css）与筛选隐藏（视图）在这里汇合：引擎只需要"这一行看不见"。
+    const hidden = isRowHidden(grid, rowIndex);
+    if (height === null && !hidden) continue;
+    const entry: { h?: number; hd?: BooleanNumber } = {};
+    if (height !== null) entry.h = height;
+    if (hidden) entry.hd = BooleanNumber.TRUE;
     rowData[rowIndex] = entry;
-  });
+  }
   return {
     rowCount,
     columnCount,
@@ -615,18 +621,21 @@ function toWorkbookData(grid: Grid, index: number): Partial<IWorkbookData> {
   });
 
   const rowData: Record<number, { h?: number; hd?: BooleanNumber }> = {};
-  grid.rowHeights.forEach((height, rowIndex) => {
-    if (height === null) return;
-    const entry = rowData[rowIndex] ?? {};
-    entry.h = height;
+  const rowTotal = Math.max(
+    grid.rowHeights.length,
+    grid.hiddenRows.length,
+    grid.filterHiddenRows.length,
+  );
+  for (let rowIndex = 0; rowIndex < rowTotal; rowIndex += 1) {
+    const height = grid.rowHeights[rowIndex] ?? null;
+    // 手动隐藏（style.css）与筛选隐藏（视图）在这里汇合：引擎只需要"这一行看不见"。
+    const hidden = isRowHidden(grid, rowIndex);
+    if (height === null && !hidden) continue;
+    const entry: { h?: number; hd?: BooleanNumber } = {};
+    if (height !== null) entry.h = height;
+    if (hidden) entry.hd = BooleanNumber.TRUE;
     rowData[rowIndex] = entry;
-  });
-  grid.hiddenRows.forEach((hidden, rowIndex) => {
-    if (!hidden) return;
-    const entry = rowData[rowIndex] ?? {};
-    entry.hd = BooleanNumber.TRUE;
-    rowData[rowIndex] = entry;
-  });
+  }
 
   return {
     id: `sheetdown-${index}`,
@@ -2168,14 +2177,18 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       next.rowHeights.length,
       previous.hiddenRows.length,
       next.hiddenRows.length,
+      previous.filterHiddenRows.length,
+      next.filterHiddenRows.length,
     );
     for (let row = 0; row < rowCount; row += 1) {
       const oldHeight = previous.rowHeights[row] ?? null;
       const newHeight = next.rowHeights[row] ?? null;
       if (oldHeight !== newHeight)
         rowSizes.push({ index: row, size: newHeight ?? DEFAULT_ROW_HEIGHT });
-      const oldHidden = previous.hiddenRows[row] ?? false;
-      const newHidden = next.hiddenRows[row] ?? false;
+      // 可见性取"手动隐藏 ∪ 筛选隐藏"的**并集**：清除筛选时只把后一份翻回 false，
+      // 手动隐藏的行在新网格里仍是 true，于是不会被顺带放出来。
+      const oldHidden = isRowHidden(previous, row);
+      const newHidden = isRowHidden(next, row);
       if (oldHidden !== newHidden) (newHidden ? hideRows : showRows).push(row);
     }
     for (const [height, rows] of groupBy(rowSizes)) {

@@ -61,6 +61,17 @@ export interface Grid {
   /** 列是否隐藏（来自隐藏列规则；不是把宽度设成 0） */
   readonly hiddenColumns: readonly boolean[];
   readonly hiddenRows: readonly boolean[];
+  /**
+   * 筛选（视图层）排除掉的行：`true` = 被当前筛选条件隐藏。
+   *
+   * 与上面的 `hiddenRows` 是**两件事**，不要合并：
+   * - `hiddenRows` 来自 `style.css` 的真实隐藏规则，写盘、进 dirty、进撤销栈；
+   * - 这里只是临时视图状态，由 `App` 用 `grid-filter.ts` 算出来再叠到网格上，永不写盘。
+   *
+   * `toGrid` 产出的网格里它恒为空数组；适配器只在算引擎可见性时把它与 `hiddenRows`
+   * 取并集（`isRowHidden`），所以清除筛选只会放回被筛掉的行，手动隐藏的行原样保持。
+   */
+  readonly filterHiddenRows: readonly boolean[];
   /** 稀疏的单元格最终属性（key `row:col`，0 起算；含显式取消 `null`） */
   readonly cellStyles: Readonly<Record<string, ResolvedCellStyle>>;
   /**
@@ -153,6 +164,8 @@ export function toGrid(source: GridSource, sheet: string, draft: GridDraft = {})
     rowHeights,
     hiddenColumns,
     hiddenRows,
+    // 筛选是视图状态，不属于快照投影：由 App 用 `withFilterHidden` 叠一份再交给引擎。
+    filterHiddenRows: [],
     cellStyles: resolved?.cells ?? {},
     formulas: formulasOf(found),
     freeze: {

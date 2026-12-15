@@ -25,6 +25,7 @@ function gridOf(
     rowHeights: [],
     hiddenColumns: [],
     hiddenRows: [],
+    filterHiddenRows: [],
     cellStyles: {},
     formulas,
     freeze: { rows: 0, columns: 0 },

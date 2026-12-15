@@ -262,6 +262,155 @@ body {
   background: #fdf1cf;
 }
 
+/* 筛选状态条：与「已隐藏」提示条同一位置，但说清它只是视图条件（不写盘）。 */
+.filter-bar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-bottom: 1px solid #e4e7eb;
+  background: #eef4ff;
+  font-size: 12px;
+  color: #1e3a8a;
+}
+
+.filter-bar-title {
+  font-weight: 600;
+}
+
+.filter-clear {
+  padding: 2px 8px;
+  border: 1px solid #b6c8ec;
+  border-radius: 10px;
+  background: #ffffff;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.filter-clear:hover {
+  background: #e0eaff;
+}
+
+/* 筛选面板：选列 + 勾值；只改视图，一个字节都不写盘。 */
+.filter-card {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  max-height: 82vh;
+}
+
+.filter-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.filter-head h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.filter-hint {
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.filter-columns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 84px;
+  overflow-y: auto;
+  margin-bottom: 8px;
+}
+
+.filter-column {
+  position: relative;
+  min-width: 34px;
+  padding: 4px 8px;
+  border: 1px solid #d0d5dc;
+  border-radius: 5px;
+  background: #ffffff;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.filter-column:hover {
+  background: #f4f6f9;
+}
+
+.filter-column-active {
+  border-color: #2563eb;
+  background: #eef4ff;
+  color: #1d4ed8;
+}
+
+.filter-dot {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #2563eb;
+}
+
+.filter-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.filter-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid #c7ccd3;
+  border-radius: 5px;
+  font: inherit;
+}
+
+.filter-values {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 120px;
+  max-height: 42vh;
+  overflow-y: auto;
+  padding: 4px 6px;
+  border: 1px solid #e4e7eb;
+  border-radius: 6px;
+}
+
+.filter-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.filter-empty {
+  margin: 8px;
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.filter-actions .filter-clear {
+  margin-right: auto;
+  border-radius: 6px;
+  padding: 5px 14px;
+}
+
 /* 公式栏：左边坐标，右边可编辑的源原文（没公式就是当前格的值）。 */
 .formula-bar {
   flex: 0 0 auto;

@@ -6,9 +6,9 @@
  * `run` 的**实现**按端分开（主进程跑原生动作，渲染层跑状态切换）——同一个 id 在一个进程里
  * 只注册一次，所以不存在"两套菜单各写一遍标题"的机会。
  *
- * 登记三十七个：新建 workbook、打开、重新加载、保存、审阅改动、导入 xlsx、导出 xlsx、切换 sheet（选一张）、
+ * 登记三十八个：新建 workbook、打开、重新加载、保存、审阅改动、导入 xlsx、导出 xlsx、切换 sheet（选一张）、
  * 下一张 sheet，查找 / 替换，十个只走我们自己的样式命令（加粗 / 斜体 / 下划线 / 删除线 / 换行 / 字号 /
- * 字体色 / 背景色 / 水平对齐 / 垂直对齐），四个隐藏 / 取消隐藏行列，
+ * 字体色 / 背景色 / 水平对齐 / 垂直对齐），四个隐藏 / 取消隐藏行列，筛选（视图层），
  * 末尾加行 / 加列，中间插行（上方 / 下方）与删除行，以及中间插列（左侧 / 右侧）与删除列，
  * 最后是冻结窗格 / 取消冻结（视图菜单）。
  * “新建”与“打开”都不要求已有 workbook；“保存”只在有 workbook 且有未保存改动时可用——
@@ -45,6 +45,7 @@ export const COMMAND_ID = {
   hideColumns: 'view.hide-columns',
   showRows: 'view.show-rows',
   showColumns: 'view.show-columns',
+  filter: 'view.filter',
   appendRows: 'sheet.append-rows',
   appendColumns: 'sheet.append-columns',
   insertRowsAbove: 'sheet.insert-rows-above',
@@ -254,6 +255,14 @@ export const COMMANDS: readonly CommandMeta[] = [
     id: COMMAND_ID.showColumns,
     titleKey: 'cmd.showColumns',
     shortcut: 'CmdOrCtrl+Shift+0',
+    isEnabled: (context) => context.hasWorkbook,
+  },
+  // 筛选是**视图层**动作：打开面板、按列值临时隐藏行，不产生事务、不写盘。
+  // 快捷键沿用表格软件的 Ctrl+Shift+L。
+  {
+    id: COMMAND_ID.filter,
+    titleKey: 'cmd.filter',
+    shortcut: 'CmdOrCtrl+Shift+L',
     isEnabled: (context) => context.hasWorkbook,
   },
   // 末尾扩展（只做末尾，不做中间插入）：行是一行真的数据（写了就不丢），列只在有内容时才存在。

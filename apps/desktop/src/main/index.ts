@@ -1060,9 +1060,13 @@ function menuTemplate(): MenuItemConstructorOptions[] {
     rendererCommandItem(commandById(COMMAND_ID.replace)),
   ];
   const viewMenu: MenuItemConstructorOptions[] = [
-    COMMAND_ID.freezePanes,
-    COMMAND_ID.unfreezePanes,
-  ].map((id) => rendererCommandItem(commandById(id)));
+    // 筛选是渲染层的视图动作（打开面板、按列值临时隐藏行），与冻结同属「视图」菜单。
+    rendererCommandItem(commandById(COMMAND_ID.filter)),
+    { type: 'separator' },
+    ...[COMMAND_ID.freezePanes, COMMAND_ID.unfreezePanes].map((id) =>
+      rendererCommandItem(commandById(id)),
+    ),
+  ];
   const template: MenuItemConstructorOptions[] = [
     { label: t('menu.file'), submenu: fileMenu },
     { label: t('menu.edit'), submenu: editMenu },

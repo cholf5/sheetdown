@@ -44,6 +44,7 @@ describe('命令注册表', () => {
       COMMAND_ID.hideColumns,
       COMMAND_ID.showRows,
       COMMAND_ID.showColumns,
+      COMMAND_ID.filter,
       COMMAND_ID.appendRows,
       COMMAND_ID.appendColumns,
       COMMAND_ID.insertRowsAbove,

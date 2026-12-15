@@ -1199,3 +1199,62 @@ export async function createLiveDiagnosticsFixtureWorkbook() {
     },
   };
 }
+
+/**
+ * 筛选 e2e 的夹具：两张表 `grid`（5 行 × 3 列，带一条干净规则）与 `other`（3 行 × 2 列）。
+ *
+ * `grid` 的 B 列有三个不同的值（史莱姆 / 哥布林 / 哥布林王），用来做"按列值筛"；
+ * 第 0 行是表头（`id/kind/hp`）——筛选按**字面值**作用于每一行，表头行同样参与匹配。
+ * `other` 用来验证"每张表自己的筛选状态，不串"。两张表的字节都拿来逐字节比对。
+ */
+const FILTER_FIXTURE_CSS = `/* 筛选夹具 */
+A1:C5 { color: #112233 }
+`;
+
+export async function createFilterFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-filter-e2e-'));
+  const dir = path.join(root, 'filter-book');
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'grid',
+        rows: [
+          row('id', 'kind', 'hp'),
+          row(1, '史莱姆', 30),
+          row(2, '哥布林', 50),
+          row(3, '史莱姆', 70),
+          row(4, '哥布林王', 90),
+        ],
+      },
+      {
+        name: 'other',
+        rows: [row('id', 'kind'), row(1, '史莱姆'), row(2, '哥布林')],
+      },
+    ],
+  });
+  await writeFile(path.join(dir, 'grid', 'style.css'), FILTER_FIXTURE_CSS, 'utf8');
+
+  const file = (sheet, name) => path.join(dir, sheet, name);
+  return {
+    dir,
+    async gridData() {
+      return readFile(file('grid', 'data.tsv'));
+    },
+    async gridDataText() {
+      return readFile(file('grid', 'data.tsv'), 'utf8');
+    },
+    async gridStyle() {
+      return readFile(file('grid', 'style.css'), 'utf8');
+    },
+    async otherData() {
+      return readFile(file('other', 'data.tsv'), 'utf8');
+    },
+    async otherStyle() {
+      return readFile(file('other', 'style.css'), 'utf8').catch(() => null);
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}

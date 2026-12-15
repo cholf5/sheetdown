@@ -14,6 +14,7 @@ apps/ui/
   src/grid-formula.ts    # 重算收尾：引擎算完的值 → 只吸收公式格（纯函数 + 警告）
   src/grid-style.ts      # 样式命令 → style.set Transaction（含取消值与选区边界）
   src/grid-visibility.ts # 隐藏 / 取消隐藏行列 → style.set（行 / 列选择器 + 幂等）
+  src/grid-filter.ts     # 筛选（视图层）：条件 → 被筛掉的行；与手动隐藏互不相干，永不写盘
   src/grid-resize.ts     # 列宽 / 行高拖拽松手 → style.set（钳位 + 无变化不发）
   src/grid-extent.ts     # 末尾加行（rows.append）/ 加列（视图宽度）：两者为什么不对称
   src/grid-rows.ts       # 行插入 / 删除：选区 → 事务、形状重建后的选区落点
@@ -21,6 +22,7 @@ apps/ui/
   src/grid-fill.ts       # 拖拽填充：平铺取源、公式引用偏移、目标越界拒绝、一笔事务
   src/sheet-names.ts     # 新表默认名 SheetN：跳过快照与磁盘上还占着的目录名
   src/find-replace.ts    # 查找 / 替换：命中、绕回、替换计划（纯函数；公式格跳过、空模式串不发事务）
+  src/FilterDialog.tsx   # 筛选面板：列 / 去重值 / 搜索 / 全选反选（纯展示，回调只交条件）
   src/commands.ts        # 命令注册表（run 的渲染层实现 + 快捷键匹配）
   src/ConflictDialog.tsx # 冲突面板：纯展示（三元 / 选边）
   src/conflict-panel.ts  # 冲突投影：ExternalChange → 面板条目 + 选边状态机（纯函数）
@@ -298,6 +300,61 @@ Univer 自带的隐藏 / 显示行列命令（`sheet.command.set-rows-hidden`、
 `set-selected-*-visible`、`hide-*-confirm`）在建工作簿时被**注销**，
 它的 `Ctrl+9` / `Ctrl+Shift+0` 也由我们的命令接走——否则又是一条"改 Univer 模型、不产生事务"的旁路。
 
+## 筛选（视图层）
+
+入口是工具栏最右边的「筛选」、原生「视图 → 筛选…」与 `Ctrl/Cmd+Shift+L`（同一个命令 id
+`view.filter`）。打开的是一个小面板：先点列标（A / B / C…）选列，再勾这一列**要保留**的去重值
+（带搜索框、全选 / 反选）；确定后不匹配的行先从视图上消失。
+
+**筛选不是隐藏。** 这是本节最重要的一条：
+
+| | 隐藏 / 取消隐藏行列 | 筛选 |
+| --- | --- | --- |
+| 真相在哪 | `style.css` 的 `hidden` 规则 | 渲染层的一张条件表 |
+| 走什么路径 | `style.set` 事务 | 不进 Document，零事务 |
+| 写盘 / dirty / 撤销栈 | 都进 | 都不进（`Ctrl+S` 不会因为筛选写出任何字节） |
+| 清除之后 | 写 `hidden: false` | 只是把条件清空，`style.css` 一个字节不动 |
+
+两者在代码里**结构性地分开**：手动隐藏是 `Grid.hiddenRows`（来自 `style.css` 的层叠结果），
+筛选是 `Grid.filterHiddenRows`（`grid-filter.ts` 由条件算出来的纯值）。适配器只在出引擎可见性时
+用 `isRowHidden` 取并集：
+
+```
+引擎可见性 = Grid.hiddenRows ∪ Grid.filterHiddenRows     （isRowHidden）
+```
+
+所以「清除筛选只恢复被筛掉的行」不需要额外判断：条件清空后 `filterHiddenRows` 全 false，
+手动隐藏那几行在 `hiddenRows` 里仍是 true，引擎不会收到把它们放出来的命令。
+反过来说，在筛选状态下再手动隐藏 / 取消隐藏一行，也只动 `hiddenRows` 那一边。
+
+生命周期与重算：
+
+- **条件按 sheet 目录名记**（`App` 的 `sheetFilters`），每张表一份，切表不串；
+  切回来时按当前投影重算一遍可见性。筛选条件列号在**插入 / 删除列**时跟着挪
+  （删除的正是筛选列就丢掉这条条件）；sheet 改名时条件跟着新目录名走，删除 sheet 时一起清掉。
+- **不存盘、不跨窗口**：换个 workbook（新建 / 打开 / 导入）清空；窗口重载（`Ctrl+R`）也清空。
+  它是视图状态，不是数据。
+- **重投影不会静默清掉它**：条件只存"列号 + 允许值"，每次投影都从当前网格重新算
+  `filterHiddenRows`，所以改一格、撤销 / 重做、插入行、加行（形状变化导致整份重建）、
+  保存后推快照之后，筛选都还在，而且**不会把筛选隐藏写成真的隐藏规则**。
+  多列条件之间是 **AND**（任一列不匹配就藏）。
+- **模型里没有独立的"表头行"概念**：筛选按列的显示文本作用于**每一行**，第一行同样参与匹配
+  （`check` 的 `header/*` 只是 schema 视角的约定，不是数据模型里的特殊行）。
+
+界面：
+
+- 状态条（工具栏下方，与「已隐藏」提示条同一位置）常驻一句
+  `筛选：N 列 · 显示 M / 共 K 行` 和一个「清除筛选」按钮；没有筛选时整条不出现。
+  `M` 是没被筛掉的行数（手动隐藏的行照旧由「已隐藏」提示条负责，不算在筛选头上）。
+- 面板里的列标右上角有个小点，表示这一列参与了筛选；`全选` 等价于这一列不筛。
+- **选中行被筛掉时，选区落到第一个可见行**（同时跳过手动隐藏与筛选隐藏的行），不会悬空；
+  只处理被筛选藏起来的行，手动隐藏的既有行为不变。
+- 面板开着时是模态的：`Esc` 关闭，其它快捷键不跑；关闭 = 取消，什么都不改变。
+
+单测在 `test/grid-filter.test.ts`（匹配 / 多列 AND / 去重值排序 / 清除只恢复筛选行 / 列号映射），
+e2e 在 `apps/desktop/e2e/filter.test.mjs`（磁盘零变化、筛选下改一格、手动隐藏与筛选互不影响、
+切表与重建后仍在、选区落点），全部直读磁盘字节。
+
 ## 列宽 / 行高拖拽
 
 把手柄、幽灵线、光标全是**引擎自己的**（没有自叠一层热区：热区得自己复现表头坐标系，
@@ -482,7 +539,7 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 
 `id / title / shortcut / enabled` 只有一份，在 `apps/desktop/src/shared/commands.ts`
 （主进程建菜单也用它）。`run` 按端注册：主进程跑原生动作，渲染层跑状态切换。本轮九个外壳命令
-（外加十个样式命令、四个隐藏行列与两个末尾扩展）：
+（外加十个样式命令、四个隐藏行列、一个筛选与两个末尾扩展）：
 
 | id | 标题 | 快捷键 | 渲染层做什么 |
 | --- | --- | --- | --- |
@@ -504,6 +561,7 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 | `view.hide-columns` | 隐藏列 | CmdOrCtrl+0 | `style.set` `B:C { hidden }` |
 | `view.show-rows` | 取消隐藏行 | CmdOrCtrl+Shift+9 | `style.set` … `{ hidden: false }` |
 | `view.show-columns` | 取消隐藏列 | CmdOrCtrl+Shift+0 | `style.set` … `{ hidden: false }` |
+| `view.filter` | 筛选… | CmdOrCtrl+Shift+L | 打开筛选面板；只改 `Grid.filterHiddenRows`（零事务、不写盘） |
 | `sheet.append-rows` | 在末尾加行 | — | `rows.append`（空行会存盘，它是一行真的数据） |
 | `sheet.append-columns` | 在末尾加列 | — | 只把 `draftColumns` 调大；空列写不进 `data.tsv` |
 | `sheet.insert-rows-above` | 在上方插入行 | — | 按选区行数发 `rows.insert`（`at = selection.row`） |
