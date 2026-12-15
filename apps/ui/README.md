@@ -21,6 +21,7 @@ apps/ui/
   src/grid-resize.ts     # 列宽 / 行高拖拽松手 → style.set（钳位 + 无变化不发）
   src/grid-extent.ts     # 末尾加行（rows.append）/ 加列（视图宽度）：两者为什么不对称
   src/grid-rows.ts       # 行插入 / 删除：选区 → 事务、形状重建后的选区落点
+  src/grid-menu.ts       # 网格右键菜单：分段 + 每项的启用判据（纯函数）
   src/grid-columns.ts    # 列插入 / 删除：选区 → 事务、形状重建后的选区落点
   src/grid-fill.ts       # 拖拽填充：平铺取源、公式引用偏移、目标越界拒绝、一笔事务
   src/sheet-names.ts     # 新表默认名 SheetN：跳过快照与磁盘上还占着的目录名
@@ -621,7 +622,7 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 
 `id / title / shortcut / enabled` 只有一份，在 `apps/desktop/src/shared/commands.ts`
 （主进程建菜单也用它）。`run` 按端注册：主进程跑原生动作，渲染层跑状态切换。本轮九个外壳命令
-（外加十个样式命令、四个隐藏行列、一个筛选与两个末尾扩展）：
+（外加清除内容、三个 sheet 结构命令、十个样式命令、四个隐藏行列、一个筛选与两个末尾扩展）：
 
 | id | 标题 | 快捷键 | 渲染层做什么 |
 | --- | --- | --- | --- |
@@ -632,10 +633,14 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 | `workbook.review` | 审阅改动… | CmdOrCtrl+Shift+S | `window.sheetdown.review()` → 只读审阅面板（不写盘、不改状态） |
 | `edit.undo` | 撤销 | CmdOrCtrl+Z | `window.sheetdown.undo()`（主进程唯一快照栈） |
 | `edit.redo` | 重做 | CmdOrCtrl+Shift+Z（别名 CmdOrCtrl+Y） | `window.sheetdown.redo()` |
+| `edit.clear` | 清除内容 | Delete（归引擎，应用层不抢键） | 转交 `sheet.command.clear-selection-content` → 一笔 `cells.clear` / `formula.set` |
 | `edit.find` | 查找 | CmdOrCtrl+F | 打开查找浮条（不抢网格焦点；`Esc` 关闭并还焦点） |
 | `edit.replace` | 替换 | CmdOrCtrl+H | 打开带替换行的查找浮条，替换走一笔 `cells.set` / `cells.clear` 事务 |
 | `sheet.select` | 切换 sheet | — | 接收 sheet 目录名，切当前表 |
 | `sheet.next` | 下一张 sheet | CmdOrCtrl+PageDown | 循环切下一张 |
+| `sheet.create` | 新建 sheet | — | `sheet.create` 事务（右键菜单与侧栏同一个 id） |
+| `sheet.rename` | 重命名 sheet | — | 接收目录名，进入侧栏的行内重命名（`sheet.rename` 事务） |
+| `sheet.delete` | 删除 sheet | — | 接收目录名，先弹确认框，确认后 `sheet.delete` 事务 |
 | `workbook.import` | 导入 xlsx… | — | `window.sheetdown.importXlsx()` → 弹"改目录名"→ `importConfirm` |
 | `workbook.export` | 导出 xlsx… | — | `window.sheetdown.exportXlsx()`，结论写进状态栏 |
 | `style.*` | 十个样式命令 | 部分有 | 工具栏按钮 → `style.set`（见上） |
@@ -668,10 +673,28 @@ Univer 自带的公式栏（那是**这次不做**的编辑面，不是"只读"�
 见「公式栏：显示与编辑」）。仍然成立的约束：每次只挂一张 sheet（切表就换一份
 工作簿）、数据源是快照的副本、以及**没有写文件的路径**。
 
-右键菜单是**应用层自己的**（Univer 的 `contextMenu` 关着）：一个 `window` 捕获阶段的
-`contextmenu` 监听开菜单。菜单分两段：上面是"末尾加行 / 加列"（不需要选区），
-下面四条是隐藏 / 取消隐藏（作用于当前整行 / 整列选区）。挂在捕获阶段的原因与快捷键一样——
-落在冒泡阶段可能已经被网格引擎挡住。
+## 网格右键菜单
+
+菜单是**应用层自己的**（Univer 的 `contextMenu` 关着）：一个 `window` 捕获阶段的 `contextmenu`
+监听开菜单。挂在捕获阶段的原因与快捷键一样——落在冒泡阶段可能已经被网格引擎挡住。菜单项**只调
+已有命令**：标题、快捷键、禁用判据与原生菜单 / 工具栏同源于
+[`apps/desktop/src/shared/commands.ts`](../desktop/src/shared/commands.ts)，结构在
+[`src/grid-menu.ts`](src/grid-menu.ts)（纯函数，单测在 `test/grid-menu.test.ts`）。
+
+分段（从上往下）：清除内容 → 行 / 列插删 → 排序 / 筛选 → 隐藏 / 取消隐藏 → 冻结 / 取消冻结 →
+末尾加行 / 加列 → sheet 新建 / 改名 / 删除（最后一段，与侧栏 sheet 菜单同一批命令）。
+
+- **右键与选区**：点在当前选区**内部** → 保留原选区（多选之后还能继续操作）；点在**外部** →
+  选区移到那一格（Excel 行为）。这是引擎在 `pointerdown` 里做的，菜单只记下打开那一刻的选区。
+- **禁用态**：整行选区下"插入 / 删除列"和"排序"置灰；整列选区下"插入 / 删除行"置灰；
+  隐藏 / 取消隐藏只认对应轴的整行 / 整列选区；A1 不能冻结；没有选区时清除与行 / 列操作都不可点。
+  不交假按钮。每个项有 `data-testid="menu-<命令 id>"`，标题走中英两套词表。
+- **焦点**：菜单打开与关闭都不拿焦点（按钮的 `mousedown` 阻止默认行为）；`Esc` 关闭并把焦点还给网格。
+- **没有剪切 / 复制 / 粘贴**：引擎的粘贴走 `sheet.mutation.set-range-values`，不经过
+  `sheet.command.set-range-values` 上的公式闸门。实测贴 `=A2*` 会把非法公式写进 `formula.tsv`
+  （值 `#VALUE!`），所以这一轮不把入口接出来——不硬接一条能写出坏公式的手。清除内容走的是
+  `sheet.command.clear-selection-content`（命令入口，`beforeCommandExecuted` 能看到 ranges），
+  照常折成一笔 `cells.clear` / `formula.set` 事务。
 
 ## 脏状态与状态栏
 

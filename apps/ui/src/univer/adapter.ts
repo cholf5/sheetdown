@@ -237,6 +237,8 @@ export interface SheetdownProbe {
   freeze(): { rows: number; columns: number };
   /** 把光标放到某个格子上（等价于点它一下）；**不写任何值** */
   select(a1: string): boolean;
+  /** 选中一块矩形（`A2:B3`）；e2e 用它做"多选之后右键"的起点，不写任何值 */
+  selectRange(a1: string): boolean;
   /** 走引擎插行命令（beforeCommandExecuted 接管成 rows.insert 事务）；0 起算 */
   insertRows(at: number, count: number): boolean;
   /** 走引擎删行命令（beforeCommandExecuted 接管成 rows.delete 事务）；0 起算 */
@@ -349,6 +351,14 @@ export interface GridAdapter {
   requestDeleteRows(at: number, count: number): boolean;
   requestInsertColumns(at: number, count: number): boolean;
   requestDeleteColumns(at: number, count: number): boolean;
+  /**
+   * 清除内容：只转交引擎自己的 `sheet.command.clear-selection-content`，渲染层不另写路径。
+   * 清空落到引擎模型后照常经 `flush` 折成**一笔** `cells.clear` / `formula.set` 事务。
+   *
+   * 剪切 / 复制 / 粘贴**没有**放进适配器：引擎的粘贴走 `sheet.mutation.set-range-values`，
+   * 绕过了 `set-range-values` 命令上的公式闸门（见 `shared/commands.ts` 的说明）。
+   */
+  clearSelectionContents(): Promise<boolean>;
   /** 形状重建之后才落的选区（与 selectCell 一样记待生效，但不抢在旧形状上落） */
   selectCellAfterRebuild(row: number, col: number): void;
   /**
@@ -941,6 +951,12 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       return { rows: freeze?.ySplit ?? 0, columns: freeze?.xSplit ?? 0 };
     },
     select(a1) {
+      const range = univerAPI.getActiveWorkbook()?.getActiveSheet()?.getRange(a1);
+      if (range === undefined) return false;
+      range.activate();
+      return true;
+    },
+    selectRange(a1) {
       const range = univerAPI.getActiveWorkbook()?.getActiveSheet()?.getRange(a1);
       if (range === undefined) return false;
       range.activate();
@@ -2011,6 +2027,25 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     });
   }
 
+  /**
+   * 走引擎的**命令**入口（不是 mutation）：目前只有"清除内容"从这里发。
+   *
+   * 命令入口会经过 `beforeCommandExecuted`（清除的 ranges 在那里被记成用户意图），
+   * 落进引擎模型之后由 `flush` 折成一笔 Document 事务。
+   */
+  function executeSheetCommand(id: string): Promise<boolean> {
+    const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (fWorksheet === undefined) return Promise.resolve(false);
+    const worksheet = fWorksheet.getSheet();
+    const commands = fWorksheet.getInject().get(ICommandService);
+    return commands
+      .executeCommand(id, {
+        unitId: worksheet.getUnitId(),
+        subUnitId: worksheet.getSheetId(),
+      })
+      .catch(() => false);
+  }
+
   /** 拿掉 Univer 自带的隐藏 / 显示行列命令（建工作簿时一次，重复调用幂等）。 */
   function disableNativeVisibilityCommands(): void {
     const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
@@ -2669,6 +2704,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     selectCellAfterRebuild(row: number, col: number): void {
       pendingSelection = { row, col, rows: 1, cols: 1 };
     },
+    clearSelectionContents: () => executeSheetCommand(CLEAR_SELECTION_CONTENT_COMMAND),
     focusGrid(): void {
       const target = lastFocusedInGrid?.isConnected
         ? lastFocusedInGrid

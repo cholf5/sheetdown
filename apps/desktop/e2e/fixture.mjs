@@ -1352,3 +1352,54 @@ export async function createFilterFixtureWorkbook() {
     },
   };
 }
+
+/**
+ * 右键菜单 e2e 的夹具：`calc` 三行数据（id 列故意是 1 / 3 / 2）+ `other!A2 =calc!A2`。
+ *
+ * 公式引用了被排序的行，所以排序（无论从工具栏还是右键菜单）都会先弹引用确认框——
+ * 两个入口的最终字节可以直接对照。行 / 列、清除、插入删除也都在这张表上做。
+ */
+export async function createContextMenuFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-context-menu-e2e-'));
+  const dir = path.join(root, 'menu-book');
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'calc',
+        rows: [
+          row('id', 'name', 'val'),
+          [numberCell('1'), textCell('alpha'), numberCell('10')],
+          [numberCell('3'), textCell('gamma'), numberCell('30')],
+          [numberCell('2'), textCell('beta'), numberCell('20')],
+        ],
+      },
+      {
+        name: 'other',
+        rows: [row('ref', 'v'), row(1, 'placeholder')],
+        // 1 起算：`{row:2, col:1}` = A2；它引用了 `calc` 的第 2 行（被排序范围之外）。
+        formulas: [{ coordinate: { row: 2, col: 1 }, source: '=calc!A2' }],
+      },
+    ],
+  });
+
+  const file = (sheet, name) => path.join(dir, sheet, name);
+  return {
+    dir,
+    async data(sheet = 'calc') {
+      return readFile(file(sheet, 'data.tsv'), 'utf8');
+    },
+    async formula(sheet = 'other') {
+      return readFile(file(sheet, 'formula.tsv'), 'utf8').catch(() => null);
+    },
+    async bytes() {
+      return {
+        data: await readFile(file('calc', 'data.tsv')),
+        formula: await readFile(file('calc', 'formula.tsv')).catch(() => null),
+      };
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}

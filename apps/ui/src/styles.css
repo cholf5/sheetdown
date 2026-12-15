@@ -681,6 +681,8 @@ body {
   position: fixed;
   z-index: 50;
   min-width: 168px;
+  /* 菜单比视口高时在菜单内部滚动（外层是 fixed 定位，不会跟随页面滚动）。 */
+  overflow-y: auto;
   padding: 4px;
   border: 1px solid #d0d5dc;
   border-radius: 6px;

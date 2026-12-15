@@ -8,7 +8,7 @@ import {
   type SortDirection,
   type Transaction,
 } from '@sheetdown/model';
-import { type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   COMMAND_ID,
   type CommandContext,
@@ -92,6 +92,7 @@ import {
   freezeTransactionForCommand,
   freezeTransactionForValues,
 } from './grid-freeze';
+import { GRID_MENU_SECTIONS, gridMenuItemEnabled } from './grid-menu';
 import { type Grid, sheetTitle, toGrid } from './grid-projection';
 import { type ResizeRequest, resizeTransactionForCommand } from './grid-resize';
 import {
@@ -107,7 +108,7 @@ import {
   sortTargetFor,
   sortTransaction,
 } from './grid-sort';
-import { type SelectionKind, type StyleCommand, styleTransactionForCommand } from './grid-style';
+import { type StyleCommand, type StyleSelection, styleTransactionForCommand } from './grid-style';
 import { toolbarStateOf } from './grid-toolbar';
 import {
   type HiddenSpan,
@@ -235,37 +236,6 @@ function labeled(spans: readonly HiddenSpan[]): HiddenLabel[] {
   });
 }
 
-/** 右键菜单里的四项：两个轴 × 隐藏 / 取消隐藏。 */
-const VISIBILITY_ITEMS: readonly { command: VisibilityCommand; id: CommandId }[] = [
-  { command: 'hide-rows', id: COMMAND_ID.hideRows },
-  { command: 'show-rows', id: COMMAND_ID.showRows },
-  { command: 'hide-columns', id: COMMAND_ID.hideColumns },
-  { command: 'show-columns', id: COMMAND_ID.showColumns },
-];
-
-/** 右键菜单末尾的冻结 / 取消冻结（放在原有四项之后，不重排它们）。 */
-const FREEZE_ITEMS: readonly CommandId[] = [COMMAND_ID.freezePanes, COMMAND_ID.unfreezePanes];
-
-/** 右键菜单最上面两项：末尾加行 / 加列（不要求选区，所以永远可用）。 */
-const EXTENT_ITEMS: readonly CommandId[] = [COMMAND_ID.appendRows, COMMAND_ID.appendColumns];
-
-/** 中间插行 / 删行：作用于当前选区的行（整列选区不适用，菜单里置灰）。 */
-const ROW_ITEMS: readonly CommandId[] = [
-  COMMAND_ID.insertRowsAbove,
-  COMMAND_ID.insertRowsBelow,
-  COMMAND_ID.deleteRows,
-];
-
-/** 中间插列 / 删列：作用于当前选区的列（整行选区不适用，菜单里置灰）。 */
-const COLUMN_ITEMS: readonly CommandId[] = [
-  COMMAND_ID.insertColumnsLeft,
-  COMMAND_ID.insertColumnsRight,
-  COMMAND_ID.deleteColumns,
-];
-
-/** 按列排序：取当前选区所在的列，排序整张表的数据行（表头不动）。 */
-const SORT_ITEMS: readonly CommandId[] = [COMMAND_ID.sortAscending, COMMAND_ID.sortDescending];
-
 interface FindUiState {
   readonly open: boolean;
   readonly mode: 'find' | 'replace';
@@ -356,11 +326,16 @@ export function App(): JSX.Element {
   /** 这个窗口是不是导入出来的：是就多一份丢弃报告（完整列表默认收起） */
   const [importReport, setImportReport] = useState<ImportSummary | null>(null);
   const [showDiscards, setShowDiscards] = useState(false);
-  /** 网格上的右键菜单（我们自己的，Univer 的 contextMenu 关掉了）：坐标 + 打开时的选区类别 */
+  /**
+   * 网格上的右键菜单（我们自己的，Univer 的 contextMenu 关掉了）：坐标 + 打开那一刻的选区。
+   *
+   * 选区在**右键按下时**已经由引擎定好（点在选区外 → 引擎把选区移到那一格；点在选区内 →
+   * 保留原选区）。菜单把那一刻的选区存下来，启用态就不会被菜单打开后的其它事件改掉。
+   */
   const [gridMenu, setGridMenu] = useState<{
     readonly x: number;
     readonly y: number;
-    readonly kind: SelectionKind | null;
+    readonly selection: StyleSelection | null;
   } | null>(null);
   /** 侧栏 sheet 的右键菜单：重命名 / 删除（同样是我们自己的菜单） */
   const [sheetMenu, setSheetMenu] = useState<{
@@ -1896,8 +1871,10 @@ export function App(): JSX.Element {
   /** 右键菜单：Univer 的 contextMenu 是关着的，这里开自己的（不拦就什么都弹不出来）。 */
   const openGridMenu = useCallback((event: MouseEvent): void => {
     event.preventDefault();
-    const kind = adapterRef.current?.selection()?.kind ?? null;
-    setGridMenu({ x: event.clientX, y: event.clientY, kind });
+    // 选区取**现在**这一刻的：右键按在选区外时，引擎已经在 pointerdown 里把选区移过去了；
+    // 按在选区内时引擎不动它（多选之后还能接着复制）。
+    const selection = adapterRef.current?.selection() ?? null;
+    setGridMenu({ x: event.clientX, y: event.clientY, selection });
   }, []);
 
   /** 保存的共用实现：`Ctrl/Cmd+S`、菜单与审阅面板里的「保存」都走这一条。 */
@@ -2014,8 +1991,22 @@ export function App(): JSX.Element {
     });
     registry.register(COMMAND_ID.undo, () => runHistory('undo'));
     registry.register(COMMAND_ID.redo, () => runHistory('redo'));
+    // 清除内容只转交引擎命令：与 Delete 键完全同一条（`sheet.command.clear-selection-content`）。
+    registry.register(COMMAND_ID.clear, () => {
+      const adapter = adapterRef.current;
+      if (adapter === null) return;
+      adapter.focusGrid();
+      void adapter.clearSelectionContents();
+    });
     registry.register(COMMAND_ID.find, () => openFind('find'));
     registry.register(COMMAND_ID.replace, () => openFind('replace'));
+    registry.register(COMMAND_ID.createSheet, () => void createSheet());
+    registry.register(COMMAND_ID.renameSheet, (arg) =>
+      beginRename(arg ?? stateRef.current.activeSheet ?? ''),
+    );
+    registry.register(COMMAND_ID.deleteSheet, (arg) =>
+      beginDelete(arg ?? stateRef.current.activeSheet ?? ''),
+    );
     registry.register(COMMAND_ID.styleBold, () => runStyle('bold'));
     registry.register(COMMAND_ID.styleItalic, () => runStyle('italic'));
     registry.register(COMMAND_ID.styleUnderline, () => runStyle('underline'));
@@ -2061,6 +2052,9 @@ export function App(): JSX.Element {
     runAppendColumns,
     runRowOp,
     runColumnOp,
+    createSheet,
+    beginRename,
+    beginDelete,
     openFind,
   ]);
 
@@ -2469,7 +2463,10 @@ export function App(): JSX.Element {
     if (gridMenu === null) return;
     const close = (): void => setGridMenu(null);
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') close();
+      if (event.key !== 'Escape') return;
+      close();
+      // Esc 关闭之后焦点还给网格：菜单本身从不拿焦点，这里兜住"从别处右键 / Tab 进了菜单"的情况。
+      adapterRef.current?.focusGrid();
     };
     window.addEventListener('mousedown', close);
     window.addEventListener('resize', close);
@@ -2515,6 +2512,13 @@ export function App(): JSX.Element {
   }, [deleting]);
 
   const sheets = snapshot?.sheets ?? [];
+  const menuActiveSheet = sheets.find((sheet) => sheet.dir === activeSheet);
+  const gridMenuContext = {
+    hasWorkbook: snapshot !== null,
+    selection: gridMenu?.selection ?? null,
+    freezeRows: menuActiveSheet?.meta?.freezeRows ?? null,
+    freezeCols: menuActiveSheet?.meta?.freezeCols ?? null,
+  };
   const issues = snapshot?.check.issues ?? [];
   const summary = snapshot?.check.summary ?? { errors: 0, warnings: 0 };
   /** `memory` = 面板按当前（未保存）编辑内容算的；保存成功 / 撤销回干净状态后变回 `disk`。 */
@@ -3235,76 +3239,25 @@ export function App(): JSX.Element {
           data-testid="grid-context-menu"
           role="menu"
           aria-label={t('gridMenu.aria')}
-          style={{ left: gridMenu.x, top: gridMenu.y }}
+          style={{
+            left: gridMenu.x,
+            top: gridMenu.y,
+            // 菜单比剩下的视口高时自己滚动：右键点靠下也不会把底部的 sheet 操作挤出窗口。
+            maxHeight: `calc(100vh - ${gridMenu.y + 8}px)`,
+            maxWidth: `calc(100vw - ${gridMenu.x + 8}px)`,
+          }}
           onContextMenu={(event) => event.preventDefault()}
         >
-          {EXTENT_ITEMS.map((id) => {
-            const meta = commandById(id);
-            return (
-              <button
-                key={id}
-                type="button"
-                role="menuitem"
-                className="grid-menu-item"
-                data-testid={`menu-${id}`}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  setGridMenu(null);
-                  void registry.run(id);
-                }}
-              >
-                <span>{t(meta.titleKey)}</span>
-              </button>
-            );
-          })}
-          {ROW_ITEMS.map((id) => {
-            const meta = commandById(id);
-            const enabled = gridMenu.kind === 'cells' || gridMenu.kind === 'rows';
-            return (
-              <button
-                key={id}
-                type="button"
-                role="menuitem"
-                className="grid-menu-item"
-                data-testid={`menu-${id}`}
-                disabled={!enabled}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  setGridMenu(null);
-                  void registry.run(id);
-                }}
-              >
-                <span>{t(meta.titleKey)}</span>
-              </button>
-            );
-          })}
-          {COLUMN_ITEMS.map((id) => {
-            const meta = commandById(id);
-            const enabled = gridMenu.kind === 'cells' || gridMenu.kind === 'columns';
-            return (
-              <button
-                key={id}
-                type="button"
-                role="menuitem"
-                className="grid-menu-item"
-                data-testid={`menu-${id}`}
-                disabled={!enabled}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  setGridMenu(null);
-                  void registry.run(id);
-                }}
-              >
-                <span>{t(meta.titleKey)}</span>
-              </button>
-            );
-          })}
-          {SORT_ITEMS.length > 0 && (
-            <>
-              <hr className="grid-menu-sep" />
-              {SORT_ITEMS.map((id) => {
+          {GRID_MENU_SECTIONS.map((section, index) => (
+            <Fragment key={section.join('|')}>
+              {index > 0 && <hr className="grid-menu-sep" />}
+              {section.map((id) => {
                 const meta = commandById(id);
-                const enabled = gridMenu.kind === 'cells' || gridMenu.kind === 'columns';
+                const enabled = gridMenuItemEnabled(id, gridMenuContext);
+                const argument =
+                  id === COMMAND_ID.renameSheet || id === COMMAND_ID.deleteSheet
+                    ? (activeSheet ?? undefined)
+                    : undefined;
                 return (
                   <button
                     key={id}
@@ -3314,69 +3267,27 @@ export function App(): JSX.Element {
                     data-testid={`menu-${id}`}
                     disabled={!enabled}
                     onMouseDown={(event) => {
+                      // 菜单自己监听 window 的 mousedown 会先关掉它，所以动作就挂在 mousedown 上。
+                      // preventDefault 也保证按钮不抢焦点（焦点留在网格上，菜单关掉就能接着用键盘）。
                       event.preventDefault();
                       setGridMenu(null);
-                      void registry.run(id);
+                      void registry.run(id, argument);
                     }}
                   >
                     <span>{t(meta.titleKey)}</span>
+                    {meta.shortcut !== null && (
+                      <span className="grid-menu-key">
+                        {meta.shortcut.replace('CmdOrCtrl', 'Ctrl')}
+                      </span>
+                    )}
                   </button>
                 );
               })}
-            </>
-          )}
-          <hr className="grid-menu-sep" />
-          {VISIBILITY_ITEMS.map(({ command, id }) => {
-            const meta = commandById(id);
-            const axis = command.endsWith('columns') ? 'columns' : 'rows';
-            const enabled = gridMenu.kind === axis;
-            return (
-              <button
-                key={id}
-                type="button"
-                role="menuitem"
-                className="grid-menu-item"
-                data-testid={`menu-${id}`}
-                disabled={!enabled}
-                onMouseDown={(event) => {
-                  // 菜单自己监听 window 的 mousedown 会先关掉它，所以动作就挂在 mousedown 上。
-                  event.preventDefault();
-                  setGridMenu(null);
-                  void registry.run(id);
-                }}
-              >
-                <span>{t(meta.titleKey)}</span>
-                {meta.shortcut !== null && (
-                  <span className="grid-menu-key">
-                    {meta.shortcut.replace('CmdOrCtrl', 'Ctrl')}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-          <hr className="grid-menu-sep" />
-          {FREEZE_ITEMS.map((id) => {
-            const meta = commandById(id);
-            return (
-              <button
-                key={id}
-                type="button"
-                role="menuitem"
-                className="grid-menu-item"
-                data-testid={`menu-${id}`}
-                disabled={!registry.isEnabled(id)}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  setGridMenu(null);
-                  void registry.run(id);
-                }}
-              >
-                <span>{t(meta.titleKey)}</span>
-              </button>
-            );
-          })}
+            </Fragment>
+          ))}
           <p className="grid-menu-hint" data-testid="grid-menu-hint">
-            {gridMenu.kind === 'rows' || gridMenu.kind === 'columns'
+            {gridMenu.selection !== null &&
+            (gridMenu.selection.kind === 'rows' || gridMenu.selection.kind === 'columns')
               ? t('gridMenu.hintSelected')
               : t('gridMenu.hintDefault')}
           </p>
@@ -3399,7 +3310,7 @@ export function App(): JSX.Element {
             data-testid="menu-sheet-rename"
             onMouseDown={(event) => {
               event.preventDefault();
-              beginRename(sheetMenu.dir);
+              void registry.run(COMMAND_ID.renameSheet, sheetMenu.dir);
             }}
           >
             <span>{t('sheetMenu.rename')}</span>
@@ -3411,7 +3322,7 @@ export function App(): JSX.Element {
             data-testid="menu-sheet-delete"
             onMouseDown={(event) => {
               event.preventDefault();
-              beginDelete(sheetMenu.dir);
+              void registry.run(COMMAND_ID.deleteSheet, sheetMenu.dir);
             }}
           >
             <span>{t('sheetMenu.delete')}</span>

@@ -95,15 +95,25 @@ export class CommandRegistry {
     await handler(arg);
   }
 
-  /** 命中返回命令 id；没命中返回 `null`（让事件继续走）。 */
+  /**
+   * 命中返回命令 id；没命中返回 `null`（让事件继续走）。
+   *
+   * 清除内容的 `Delete` 键位**归引擎所有**：引擎自己的选区控制器要先看到它。
+   * 这里的元数据只给右键菜单显示提示；如果应用层在捕获阶段抢先吞掉，
+   * 网格里的删除 / 编辑器里的 Delete 就都收不到了。
+   */
   matchShortcut(event: KeyEventLike): CommandId | null {
     for (const command of COMMANDS) {
       if (command.shortcut === null) continue;
+      if (ENGINE_OWNED_SHORTCUTS.has(command.id)) continue;
       if (!command.isEnabled(this.#context())) continue;
       if (matchesAccelerator(command.shortcut, event)) return command.id;
     }
     return null;
   }
 }
+
+/** 这些键位由引擎自己处理（见 `matchShortcut` 的注释）；应用层只登记元数据、不抢键。 */
+export const ENGINE_OWNED_SHORTCUTS: ReadonlySet<CommandId> = new Set([COMMAND_ID.clear]);
 
 export { COMMAND_ID };

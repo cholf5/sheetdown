@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { COMMAND_ID, COMMANDS, commandById } from '../../desktop/src/shared/commands';
-import { matchesAccelerator } from '../src/commands';
+import { CommandRegistry, ENGINE_OWNED_SHORTCUTS, matchesAccelerator } from '../src/commands';
 
 function key(
   overrides: Partial<{
@@ -15,7 +15,7 @@ function key(
 }
 
 describe('命令注册表', () => {
-  it('外壳命令 + 样式命令 + 隐藏行列 + 末尾扩展 + 撤销重做，id 唯一；保存的快捷键是 CmdOrCtrl+S', () => {
+  it('外壳命令 + 剪贴板 + sheet 结构 + 样式命令 + 隐藏行列 + 末尾扩展 + 撤销重做，id 唯一；保存的快捷键是 CmdOrCtrl+S', () => {
     expect(COMMANDS.map((command) => command.id)).toEqual([
       COMMAND_ID.newWorkbook,
       COMMAND_ID.open,
@@ -24,12 +24,16 @@ describe('命令注册表', () => {
       COMMAND_ID.review,
       COMMAND_ID.undo,
       COMMAND_ID.redo,
+      COMMAND_ID.clear,
       COMMAND_ID.find,
       COMMAND_ID.replace,
       COMMAND_ID.importXlsx,
       COMMAND_ID.exportXlsx,
       COMMAND_ID.selectSheet,
       COMMAND_ID.nextSheet,
+      COMMAND_ID.createSheet,
+      COMMAND_ID.renameSheet,
+      COMMAND_ID.deleteSheet,
       COMMAND_ID.styleBold,
       COMMAND_ID.styleItalic,
       COMMAND_ID.styleUnderline,
@@ -64,6 +68,8 @@ describe('命令注册表', () => {
     expect(commandById(COMMAND_ID.review).shortcut).toBe('CmdOrCtrl+Shift+S');
     expect(commandById(COMMAND_ID.undo).shortcut).toBe('CmdOrCtrl+Z');
     expect(commandById(COMMAND_ID.redo).shortcut).toBe('CmdOrCtrl+Shift+Z');
+    // 清除内容的 Delete 归引擎所有（见 `ENGINE_OWNED_SHORTCUTS`），这里只登记给右键菜单显示提示。
+    expect(commandById(COMMAND_ID.clear).shortcut).toBe('Delete');
     expect(commandById(COMMAND_ID.find).shortcut).toBe('CmdOrCtrl+F');
     expect(commandById(COMMAND_ID.replace).shortcut).toBe('CmdOrCtrl+H');
     expect(commandById(COMMAND_ID.styleBold).shortcut).toBe('CmdOrCtrl+B');
@@ -82,6 +88,25 @@ describe('命令注册表', () => {
       command.shortcut === null ? [] : [command.shortcut],
     );
     expect(new Set(shortcuts).size).toBe(shortcuts.length);
+  });
+
+  it('清除内容的 Delete 归引擎：应用层不把删除键抢走', () => {
+    const ready = {
+      hasWorkbook: true,
+      sheetCount: 1,
+      sheetIndex: 0,
+      dirty: false,
+      canUndo: false,
+      canRedo: false,
+      selectionTopLeft: { row: 1, col: 1 },
+      freezeRows: null,
+      freezeCols: null,
+    };
+    const registry = new CommandRegistry(() => ready);
+    expect(ENGINE_OWNED_SHORTCUTS).toEqual(new Set([COMMAND_ID.clear]));
+    expect(registry.matchShortcut(key({ key: 'Delete' }))).toBeNull();
+    // 其它应用级快捷键照常命中（别把整个快捷键表都跳过了）。
+    expect(registry.matchShortcut(key({ key: 'f', ctrlKey: true }))).toBe(COMMAND_ID.find);
   });
 
   it('新建 / 打开永远可用；重载要有 workbook；保存只在脏的时候可用；切表要有表', () => {
