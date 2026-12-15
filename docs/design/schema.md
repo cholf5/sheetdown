@@ -29,7 +29,7 @@ boss = { type = "bool" }
 ```
 
 - 顶层只允许 `version`（可选，写了必须是整数 `1`）与 `sheets`。
-- `[sheets.<目录名>]` 的键是 sheet **目录名**（sheet 名 = 目录名，不是 `meta.name` 显示名）。
+- `[sheets.<目录名>]` 的键是 sheet **目录名**（sheet 名 = 目录名）。**不兼容 `meta.name` 显示名**：spec 01 §3 已写死 sheet 身份 = 目录名，`meta.name` 只是显示；兼容两套名字会造出“两个表匹配同一个键”或“改了显示名 schema 突然失效”的双真相。
 - 列定义是内联表（也可以写成 `[sheets.items.hp]` 子表），允许的键只有：
   - `type`（必填）：`string` / `int` / `float` / `bool` / `enum`
   - `required`（可选，布尔，默认 `false`）：非空；空白（纯空格）算空，短行缺列也算空
