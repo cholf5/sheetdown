@@ -5,22 +5,10 @@
  * 并在"这个文件已经有 error"时不重复发 `layout/not-canonical`。
  */
 
-import { buildReport, checkCanonical } from '@sheetdown/check';
-import type { CheckIssue, CheckReport, WorkbookIssue } from '@sheetdown/model';
+import { buildReport, checkCanonical, toCheckIssue } from '@sheetdown/check';
+import type { CheckIssue, CheckReport } from '@sheetdown/model';
 import { openWorkbook } from './open.js';
 import { joinPath, type Storage } from './storage.js';
-
-function toCheckIssue(issue: WorkbookIssue): CheckIssue {
-  return {
-    level: issue.level,
-    code: issue.code,
-    file: issue.file ?? '',
-    ...(issue.sheet === undefined ? {} : { sheet: issue.sheet }),
-    ...(issue.row === undefined ? {} : { row: issue.row }),
-    ...(issue.column === undefined ? {} : { col: issue.column }),
-    message: issue.message,
-  };
-}
 
 export async function checkWorkbook(storage: Storage, dir: string): Promise<CheckReport> {
   const opened = await openWorkbook(storage, dir);

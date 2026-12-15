@@ -468,6 +468,9 @@ export const zhCN = {
   'diagnostics.aria': '诊断',
   'diagnostics.title': '诊断',
   'diagnostics.summary': '{errors} error · {warnings} warn',
+  'diagnostics.unsavedSource': '基于未保存内容',
+  'diagnostics.unsavedHint':
+    '诊断按当前编辑内容计算；保存后回到磁盘诊断。文件形态类问题（格式、编码）仍来自磁盘。',
   'diagnostics.noIssues': '没有诊断问题。',
   'diagnostics.jumpMissingSheet': '引用的表「{sheet}」不存在，无法跳转。',
   'gridMenu.aria': '行 / 列',

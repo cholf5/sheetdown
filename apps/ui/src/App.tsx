@@ -1743,12 +1743,22 @@ export function App(): JSX.Element {
   ]);
 
   const draftOfActive = activeSheet === null ? 0 : (draftColumns[activeSheet] ?? 0);
+  // 投影只吃 sheets / styles：诊断刷新（`check` / `checkSource` 变了）复用这两份引用，
+  // 所以不会重算 toGrid、也不会对引擎 `project` 一次。5000 行的表上这是必须的。
+  // 先取成局部变量，memo 的依赖就是它真正读的那两份引用，不是整个 snapshot 对象。
+  const sheetList = snapshot?.sheets ?? null;
+  const styleMap = snapshot?.styles ?? null;
+  const gridSource = useMemo(
+    () =>
+      sheetList === null || styleMap === null ? null : { sheets: sheetList, styles: styleMap },
+    [sheetList, styleMap],
+  );
   const grid = useMemo(
     () =>
-      snapshot !== null && activeSheet !== null
-        ? toGrid(snapshot, activeSheet, { columns: draftOfActive + 1 })
+      gridSource !== null && activeSheet !== null
+        ? toGrid(gridSource, activeSheet, { columns: draftOfActive + 1 })
         : null,
-    [snapshot, activeSheet, draftOfActive],
+    [gridSource, activeSheet, draftOfActive],
   );
   gridRef.current = grid;
 
@@ -1846,6 +1856,8 @@ export function App(): JSX.Element {
   const sheets = snapshot?.sheets ?? [];
   const issues = snapshot?.check.issues ?? [];
   const summary = snapshot?.check.summary ?? { errors: 0, warnings: 0 };
+  /** `memory` = 面板按当前（未保存）编辑内容算的；保存成功 / 撤销回干净状态后变回 `disk`。 */
+  const checkSource = snapshot?.checkSource ?? 'disk';
   const dirtyCount = snapshot?.dirty.length ?? 0;
   const hiddenLabels =
     grid === null
@@ -2433,7 +2445,19 @@ export function App(): JSX.Element {
           aria-label={t('diagnostics.aria')}
         >
           <header>
-            <span>{t('diagnostics.title')}</span>
+            <span className="diag-title">
+              {t('diagnostics.title')}
+              {checkSource === 'memory' && (
+                <span
+                  className="diag-source"
+                  data-testid="diagnostic-source"
+                  data-source="memory"
+                  title={t('diagnostics.unsavedHint')}
+                >
+                  {t('diagnostics.unsavedSource')}
+                </span>
+              )}
+            </span>
             <span data-testid="diagnostic-summary">
               {t('diagnostics.summary', {
                 errors: summary.errors,

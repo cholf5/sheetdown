@@ -2491,6 +2491,11 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         rebuild(grid, key);
         return;
       }
+      // 公式编辑跨表点选期间，引擎的活动表是 `pickSheetForFormula` 临时挂出来的那张，
+      // 而 `grid` 仍是原表。这时 sync 会拿原表去读写另一张活动表（顶掉编辑器 / 写错表），
+      // 所以等引擎提交或 Esc 切回原表之后再投影。快照推送（包括"未保存内容"诊断的
+      // 防抖刷新）因此在点选期间只是缓冲区里更新，不会碰引擎。
+      if (!activeSheetIsShown()) return;
       sync(grid);
     },
     pickSheetForFormula,

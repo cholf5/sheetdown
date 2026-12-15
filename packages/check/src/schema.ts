@@ -310,16 +310,20 @@ function rangeText(min: number | undefined, max: number | undefined): string {
 
 const INT_LITERAL = /^[+-]?\d+$/u;
 
-/** 按已解析的 schema 校验各表数据。 */
-export function checkSchemaData(
+/**
+ * schema 里声明了、但 workbook 里没有的表（一张一条）。
+ *
+ * 单独一个函数：内存路径按表缓存 schema 诊断，只有表集合变了才需要重算这一块。
+ */
+export function checkUnknownSchemaSheets(
   schema: SchemaDocument,
-  sheets: readonly SchemaSheetData[],
+  sheets: readonly { readonly dir: string }[],
 ): WorkbookIssue[] {
   const issues: WorkbookIssue[] = [];
-  const sheetByDir = new Map(sheets.map((sheet) => [sheet.dir, sheet]));
+  const dirs = new Set(sheets.map((sheet) => sheet.dir));
 
   for (const sheetName of schema.sheets.keys()) {
-    if (!sheetByDir.has(sheetName)) {
+    if (!dirs.has(sheetName)) {
       issues.push({
         level: 'warn',
         code: 'schema/unknown-sheet',
@@ -329,177 +333,198 @@ export function checkSchemaData(
     }
   }
 
-  for (const sheet of sheets) {
-    const rules = schema.sheets.get(sheet.dir);
-    if (rules === undefined) continue; // schema 没提到的表不校验（默认宽容）
+  return issues;
+}
 
-    const header = sheet.data[0] ?? [];
-    const headerWidth = trimmedWidth(header);
-    const columnIndex = new Map<string, number>();
-    for (let col = 0; col < headerWidth; col += 1) {
-      const name = headerText(header[col]);
-      if (name !== '' && !columnIndex.has(name)) columnIndex.set(name, col);
+/**
+ * 按已解析的 schema 校验**一张**表（不检查 schema 声明的表是否存在）。
+ *
+ * 这是 `checkSchemaData` 的逐表实现，也是内存路径按表缓存的单元：表头变了只需要重跑这一张表。
+ */
+export function checkSchemaSheetData(
+  schema: SchemaDocument,
+  sheet: SchemaSheetData,
+): WorkbookIssue[] {
+  const issues: WorkbookIssue[] = [];
+  const rules = schema.sheets.get(sheet.dir);
+  if (rules === undefined) return issues; // schema 没提到的表不校验（默认宽容）
+
+  const header = sheet.data[0] ?? [];
+  const headerWidth = trimmedWidth(header);
+  const columnIndex = new Map<string, number>();
+  for (let col = 0; col < headerWidth; col += 1) {
+    const name = headerText(header[col]);
+    if (name !== '' && !columnIndex.has(name)) columnIndex.set(name, col);
+  }
+
+  const resolved: { name: string; index: number; rule: SchemaColumnRule }[] = [];
+  for (const [columnName, rule] of rules.columns) {
+    const index = columnIndex.get(columnName);
+    if (index === undefined) {
+      issues.push({
+        level: 'warn',
+        code: 'schema/unknown-column',
+        file: SCHEMA_FILE,
+        sheet: sheet.dir,
+        row: 1,
+        column: 1,
+        message: `schema.toml：${sheet.dir} 的 schema 声明了列 “${columnName}”，但表头里没有这一列。`,
+      });
+      continue;
     }
+    resolved.push({ name: columnName, index, rule });
+  }
 
-    const resolved: { name: string; index: number; rule: SchemaColumnRule }[] = [];
-    for (const [columnName, rule] of rules.columns) {
-      const index = columnIndex.get(columnName);
-      if (index === undefined) {
-        issues.push({
-          level: 'warn',
-          code: 'schema/unknown-column',
-          file: SCHEMA_FILE,
-          sheet: sheet.dir,
-          row: 1,
-          column: 1,
-          message: `schema.toml：${sheet.dir} 的 schema 声明了列 “${columnName}”，但表头里没有这一列。`,
-        });
+  // 逐行逐列线性扫一遍（O(单元格)）：schema 已在循环外解析好，每格只做 O(1) 查表。
+  for (let rowIndex = 1; rowIndex < sheet.data.length; rowIndex += 1) {
+    const row = sheet.data[rowIndex] ?? [];
+    for (const { name, index, rule } of resolved) {
+      const cell = row[index] ?? EMPTY_CELL;
+      const value = cellValue(cell);
+      const prefix = `${sheet.dir}!${colName(index + 1)}${rowIndex + 1}`;
+
+      if (value.trim() === '') {
+        if (rule.required) {
+          issues.push({
+            level: 'warn',
+            code: 'schema/required',
+            file: `${sheet.dir}/data.tsv`,
+            sheet: sheet.dir,
+            row: rowIndex + 1,
+            column: index + 1,
+            message: `${prefix}：${name} 是必填列，不能为空。`,
+          });
+        }
         continue;
       }
-      resolved.push({ name: columnName, index, rule });
-    }
 
-    // 逐行逐列线性扫一遍（O(单元格)）：schema 已在循环外解析好，每格只做 O(1) 查表。
-    for (let rowIndex = 1; rowIndex < sheet.data.length; rowIndex += 1) {
-      const row = sheet.data[rowIndex] ?? [];
-      for (const { name, index, rule } of resolved) {
-        const cell = row[index] ?? EMPTY_CELL;
-        const value = cellValue(cell);
-        const prefix = `${sheet.dir}!${colName(index + 1)}${rowIndex + 1}`;
-
-        if (value.trim() === '') {
-          if (rule.required) {
+      let numeric: number | null = null;
+      switch (rule.type) {
+        case 'string':
+          if (cell.kind !== 'text') {
             issues.push({
               level: 'warn',
-              code: 'schema/required',
+              code: 'schema/type-mismatch',
               file: `${sheet.dir}/data.tsv`,
               sheet: sheet.dir,
               row: rowIndex + 1,
               column: index + 1,
-              message: `${prefix}：${name} 是必填列，不能为空。`,
+              message: mismatchMessage(prefix, name, cell, value, 'string（文本）'),
+            });
+          }
+          continue;
+        case 'int':
+          if (cell.kind !== 'number' || !INT_LITERAL.test(cell.literal)) {
+            issues.push({
+              level: 'warn',
+              code: 'schema/type-mismatch',
+              file: `${sheet.dir}/data.tsv`,
+              sheet: sheet.dir,
+              row: rowIndex + 1,
+              column: index + 1,
+              message: mismatchMessage(prefix, name, cell, value, 'int（整数）'),
+            });
+            continue;
+          }
+          numeric = Number(cell.literal);
+          if (!Number.isFinite(numeric)) {
+            issues.push({
+              level: 'warn',
+              code: 'schema/type-mismatch',
+              file: `${sheet.dir}/data.tsv`,
+              sheet: sheet.dir,
+              row: rowIndex + 1,
+              column: index + 1,
+              message: mismatchMessage(prefix, name, cell, value, 'int（整数）'),
+            });
+            continue;
+          }
+          break;
+        case 'float':
+          if (cell.kind !== 'number') {
+            issues.push({
+              level: 'warn',
+              code: 'schema/type-mismatch',
+              file: `${sheet.dir}/data.tsv`,
+              sheet: sheet.dir,
+              row: rowIndex + 1,
+              column: index + 1,
+              message: mismatchMessage(prefix, name, cell, value, 'float（数值）'),
+            });
+            continue;
+          }
+          numeric = Number(cell.literal);
+          if (!Number.isFinite(numeric)) {
+            issues.push({
+              level: 'warn',
+              code: 'schema/type-mismatch',
+              file: `${sheet.dir}/data.tsv`,
+              sheet: sheet.dir,
+              row: rowIndex + 1,
+              column: index + 1,
+              message: mismatchMessage(prefix, name, cell, value, 'float（数值）'),
+            });
+            continue;
+          }
+          break;
+        case 'bool':
+          if (cell.kind !== 'text' || (cell.value !== 'true' && cell.value !== 'false')) {
+            issues.push({
+              level: 'warn',
+              code: 'schema/type-mismatch',
+              file: `${sheet.dir}/data.tsv`,
+              sheet: sheet.dir,
+              row: rowIndex + 1,
+              column: index + 1,
+              message: mismatchMessage(prefix, name, cell, value, 'bool（true / false）'),
+            });
+          }
+          continue;
+        case 'enum': {
+          const allowed = rule.values ?? [];
+          if (!allowed.includes(value)) {
+            issues.push({
+              level: 'warn',
+              code: 'schema/enum',
+              file: `${sheet.dir}/data.tsv`,
+              sheet: sheet.dir,
+              row: rowIndex + 1,
+              column: index + 1,
+              message: `${prefix}：${name} 的值 “${value}” 不在枚举 ${allowed.join('/')} 里。`,
             });
           }
           continue;
         }
+      }
 
-        let numeric: number | null = null;
-        switch (rule.type) {
-          case 'string':
-            if (cell.kind !== 'text') {
-              issues.push({
-                level: 'warn',
-                code: 'schema/type-mismatch',
-                file: `${sheet.dir}/data.tsv`,
-                sheet: sheet.dir,
-                row: rowIndex + 1,
-                column: index + 1,
-                message: mismatchMessage(prefix, name, cell, value, 'string（文本）'),
-              });
-            }
-            continue;
-          case 'int':
-            if (cell.kind !== 'number' || !INT_LITERAL.test(cell.literal)) {
-              issues.push({
-                level: 'warn',
-                code: 'schema/type-mismatch',
-                file: `${sheet.dir}/data.tsv`,
-                sheet: sheet.dir,
-                row: rowIndex + 1,
-                column: index + 1,
-                message: mismatchMessage(prefix, name, cell, value, 'int（整数）'),
-              });
-              continue;
-            }
-            numeric = Number(cell.literal);
-            if (!Number.isFinite(numeric)) {
-              issues.push({
-                level: 'warn',
-                code: 'schema/type-mismatch',
-                file: `${sheet.dir}/data.tsv`,
-                sheet: sheet.dir,
-                row: rowIndex + 1,
-                column: index + 1,
-                message: mismatchMessage(prefix, name, cell, value, 'int（整数）'),
-              });
-              continue;
-            }
-            break;
-          case 'float':
-            if (cell.kind !== 'number') {
-              issues.push({
-                level: 'warn',
-                code: 'schema/type-mismatch',
-                file: `${sheet.dir}/data.tsv`,
-                sheet: sheet.dir,
-                row: rowIndex + 1,
-                column: index + 1,
-                message: mismatchMessage(prefix, name, cell, value, 'float（数值）'),
-              });
-              continue;
-            }
-            numeric = Number(cell.literal);
-            if (!Number.isFinite(numeric)) {
-              issues.push({
-                level: 'warn',
-                code: 'schema/type-mismatch',
-                file: `${sheet.dir}/data.tsv`,
-                sheet: sheet.dir,
-                row: rowIndex + 1,
-                column: index + 1,
-                message: mismatchMessage(prefix, name, cell, value, 'float（数值）'),
-              });
-              continue;
-            }
-            break;
-          case 'bool':
-            if (cell.kind !== 'text' || (cell.value !== 'true' && cell.value !== 'false')) {
-              issues.push({
-                level: 'warn',
-                code: 'schema/type-mismatch',
-                file: `${sheet.dir}/data.tsv`,
-                sheet: sheet.dir,
-                row: rowIndex + 1,
-                column: index + 1,
-                message: mismatchMessage(prefix, name, cell, value, 'bool（true / false）'),
-              });
-            }
-            continue;
-          case 'enum': {
-            const allowed = rule.values ?? [];
-            if (!allowed.includes(value)) {
-              issues.push({
-                level: 'warn',
-                code: 'schema/enum',
-                file: `${sheet.dir}/data.tsv`,
-                sheet: sheet.dir,
-                row: rowIndex + 1,
-                column: index + 1,
-                message: `${prefix}：${name} 的值 “${value}” 不在枚举 ${allowed.join('/')} 里。`,
-              });
-            }
-            continue;
-          }
-        }
-
-        if (numeric !== null && (rule.min !== undefined || rule.max !== undefined)) {
-          const below = rule.min !== undefined && numeric < rule.min;
-          const above = rule.max !== undefined && numeric > rule.max;
-          if (below || above) {
-            issues.push({
-              level: 'warn',
-              code: 'schema/range',
-              file: `${sheet.dir}/data.tsv`,
-              sheet: sheet.dir,
-              row: rowIndex + 1,
-              column: index + 1,
-              message: `${prefix}：${name} 的值 ${value} 超出范围（应 ${rangeText(rule.min, rule.max)}）。`,
-            });
-          }
+      if (numeric !== null && (rule.min !== undefined || rule.max !== undefined)) {
+        const below = rule.min !== undefined && numeric < rule.min;
+        const above = rule.max !== undefined && numeric > rule.max;
+        if (below || above) {
+          issues.push({
+            level: 'warn',
+            code: 'schema/range',
+            file: `${sheet.dir}/data.tsv`,
+            sheet: sheet.dir,
+            row: rowIndex + 1,
+            column: index + 1,
+            message: `${prefix}：${name} 的值 ${value} 超出范围（应 ${rangeText(rule.min, rule.max)}）。`,
+          });
         }
       }
     }
   }
 
+  return issues;
+}
+
+/** 按已解析的 schema 校验各表数据。 */
+export function checkSchemaData(
+  schema: SchemaDocument,
+  sheets: readonly SchemaSheetData[],
+): WorkbookIssue[] {
+  const issues = checkUnknownSchemaSheets(schema, sheets);
+  for (const sheet of sheets) issues.push(...checkSchemaSheetData(schema, sheet));
   return issues;
 }
 

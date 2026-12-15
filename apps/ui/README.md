@@ -533,13 +533,37 @@ Univer 侧只拆了两道闸：`workbook.setEditable(true)`，以及不渲染工
 
 ## 诊断面板
 
-`checkWorkbook` 的输出**原样**展示（级别 / code / 文件与位置 / 消息 / 统计），UI 不新增、
-不合并、不重新判断任何一条。它读的是**磁盘**，所以有未保存改动时它描述的是盘上那份——
-`dirty` 就是在提醒这件事。样式渲染与样式编辑已接入，样式改动同样可以 `Ctrl/Cmd+Z` 撤回；公式编辑已接入。
+面板只有一套诊断，来源由快照的 `checkSource` 指明：
 
-**能从诊断跳过去**：带机器可读格坐标的诊断条目（`formula/ref-*`）在列表里可以点（或聚焦后按 Enter / 空格）——
-切到目标 sheet 并选中目标格，跨表引用就跳到被引用的表与格。坐标直接取 `CheckIssue` 的 `sheet` / `row` / `col`，
-**不解析人读文案**（判定在 `diagnostic-target.ts`；其它诊断的 row / col 是文件行列，不当格坐标用）。
+- **`disk`（干净）**：`checkWorkbook` 的输出原样展示（级别 / code / 文件与位置 / 消息 / 统计），
+  与 `sd check` 同一份实现；UI 不新增、不合并、不重新判断任何一条。
+- **`memory`（有未保存改动）**：面板按**当前编辑内容**重算，标题旁出现「基于未保存内容」标签。
+  编辑停下来 300ms 后更新一次（防抖），并且只重算改动过的那张表；公式引用只在公式或表集合 / 表顺序
+  变化时重算。保存成功、或撤销回干净状态后自然变回 `disk`，标签消失，不会出现"保存了但列表还是旧的"
+  或两套诊断并存。
+
+两条路径**共用同一套纯函数**（`@sheetdown/check` 的 `checkSnapshotData` / `SnapshotCheckCache`），
+不要在 `openWorkbook` 与桌面主进程各写一份校验器。`schema.toml` 只在**打开**与"盘变了"（保存 / 重载）时
+读一次，不会在每次改格时读盘；编辑期间改 `schema.toml` 会在下一次保存（或重载）后生效。
+
+进内存路径的码（`SNAPSHOT_CHECK_CODES`）：
+
+```
+header/duplicate-column  header/empty-column  header/row-too-wide
+schema/bad-file  schema/unknown-sheet  schema/unknown-column  schema/required
+schema/type-mismatch  schema/enum  schema/range
+formula/ref-sheet-missing  formula/ref-self  formula/ref-cycle  formula/ref-unparsed
+```
+
+只属于磁盘路径的码（"关于文件形态"，编辑期无法从快照判断，脏的时候仍显示磁盘那份）：
+`formula/not-verified`、`layout/not-canonical`、`workbook/*`、`file/bom`、`tsv/*`、`style/*`、
+`sheet/*`，以及 `formula.tsv` / `meta.toml` 的解析诊断（`formula/bad-*`、`formula/duplicate-coord` …）。
+脏的时候这些码与内存诊断合并展示；`SNAPSHOT_CHECK_CODES` 里的磁盘条目会被滤掉，同一个问题只出现一遍。
+
+**能从诊断跳过去**：带机器可读格坐标的诊断条目（`formula/ref-*` 与 `schema/*` / `header/*`）在列表里可以点
+（或聚焦后按 Enter / 空格）——切到目标 sheet 并选中目标格，跨表引用就跳到被引用的表与格。
+坐标直接取 `CheckIssue` 的 `sheet` / `row` / `col`，**不解析人读文案**（判定在 `diagnostic-target.ts`；
+其它诊断的 row / col 是文件行列，不当格坐标用）。
 目标表不存在（如 `formula/ref-sheet-missing` 引用的表已被删 / 改名）时不跳转，也不假装跳了，状态栏说明是哪张表不存在。
 跳转只是视图动作：不产生事务、不改 `dirty`、不推进 revision、不进撤销栈，也一个字节都不写盘。
 

@@ -16,6 +16,7 @@
     "dist:linux": "electron-builder --linux --config electron-builder.yml --publish never"
   },
   "devDependencies": {
+    "@sheetdown/check": "*",
     "@sheetdown/codec": "*",
     "@sheetdown/workbook": "*",
     "@sheetdown/xlsx": "*",

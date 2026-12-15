@@ -1154,3 +1154,48 @@ export async function createFindReplaceFixtureWorkbook() {
     },
   };
 }
+
+/**
+ * 实时诊断 e2e 的夹具：**一开始完全合规**的书。
+ *
+ * - `items`：schema 要求 `id` 是 int 必填、`hp` 是 int 且 ≥ 0；A2 = 1、B2 = 30，没有违规；
+ * - `calc`：B2 有一条合法跨表公式 `=items!B2`，用来在编辑期改成不存在的表。
+ *
+ * 用例会在**不保存**的情况下把 A2 改成文本 / 把公式改成 `=Missing!A1`，直读磁盘核对"还没写"。
+ */
+export async function createLiveDiagnosticsFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-live-e2e-'));
+  const dir = path.join(root, 'live-book');
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'items',
+        rows: [row('id', 'hp'), row(1, 30), row(2, 50)],
+      },
+      {
+        name: 'calc',
+        rows: [row('label', 'value'), row('total', 30)],
+        formulas: [{ coordinate: { row: 2, col: 2 }, source: '=items!B2' }],
+      },
+    ],
+  });
+  await writeFile(
+    path.join(dir, 'schema.toml'),
+    'version = 1\n[sheets.items]\nid = { type = "int", required = true }\nhp = { type = "int", min = 0 }\n',
+    'utf8',
+  );
+
+  return {
+    dir,
+    async itemsData() {
+      return readFile(path.join(dir, 'items', 'data.tsv'), 'utf8');
+    },
+    async calcFormula() {
+      return readFile(path.join(dir, 'calc', 'formula.tsv'), 'utf8');
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}

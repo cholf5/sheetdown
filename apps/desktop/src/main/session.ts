@@ -1,37 +1,72 @@
 /**
  * 把磁盘上的一个 workbook 读成"渲染层能画的东西"，并把事务 / 保存翻译成快照。
  *
- * 三件事，都在主进程：`openDocument` 给唯一权威模型（快照 + dirty + 唯一的写路径），
- * `checkWorkbook` 给诊断（UI 只展示，不重新判断），`resolveSheetStyle` 把样式叠成最终属性。
+ * 四件事，都在主进程：`openDocument` 给唯一权威模型（快照 + dirty + 唯一的写路径），
+ * `checkWorkbook` 给**磁盘**诊断，`@sheetdown/check` 的 `SnapshotCheckCache` 给**未保存内容**的诊断
+ * （同一套纯函数，见 `packages/check/src/snapshot.ts`），`resolveSheetStyle` 把样式叠成最终属性。
  * 渲染层因此一个解析器都不认识。
+ *
+ * 诊断的两条路径：
+ * - 干净（`dirty` 为空）→ 面板就是磁盘诊断 `checkWorkbook` 的原样输出；
+ * - 脏 → 面板 = 内存诊断（基于当前快照，300ms 防抖 + 只重算受影响表）+ 磁盘上的**文件级**码。
+ *   同一套码只出现一次（内存覆盖的码会把磁盘那份同名条目滤掉）。
  */
+import {
+  buildReport,
+  composeSnapshotIssues,
+  createSnapshotCheckCache,
+  mergeSnapshotIssues,
+  SCHEMA_FILE,
+  type SnapshotCheckCache,
+  type SnapshotCheckSheet,
+  updateSnapshotCheck,
+} from '@sheetdown/check';
 import { resolveSheetStyle } from '@sheetdown/codec';
 import type {
   ApplyResult,
   CheckReport,
   Document,
+  DocumentSnapshot,
   MergeChoices,
   MergeResult,
   ResolvedSheetStyle,
   SaveResult,
   SheetSnapshot,
   Transaction,
+  WorkbookIssue,
 } from '@sheetdown/model';
 import {
   baseName,
   checkWorkbook,
   compareSheetRefs,
   createFileSystemStorage,
+  joinPath,
   openDocument,
 } from '@sheetdown/workbook';
 import type { SaveSummary, WorkbookSnapshot } from '../shared/ipc.js';
 import { type HistoryCounts, UndoHistory } from './history.js';
+import { LiveDiagnostics } from './live-diagnostics.js';
 
 export interface WorkbookSession {
   readonly dir: string;
   readonly document: Document;
   /** 本会话唯一的撤销 / 重做栈（主进程持有；换 workbook / 重载 / 外部改动吸收时清空） */
   readonly history: UndoHistory;
+  /**
+   * workbook 根目录 `schema.toml` 的原文。
+   *
+   * schema 是外部只读文件、不在快照里；**只在打开与"盘变了"（保存 / 重载）时读**，
+   * 不在每次改格时读盘。编辑期间改 `schema.toml` 会在下一次保存（或重载）后生效。
+   */
+  schemaSource: string | null;
+  /** 300ms 尾部防抖：编辑停下来之后才重算内存诊断并推给渲染层 */
+  readonly live: LiveDiagnostics;
+  /** 磁盘诊断（`checkWorkbook` 原样）：干净时就是面板内容 */
+  diskCheck: CheckReport;
+  /** 内存诊断的按表缓存；只有"受影响的那张表"会被重算 */
+  liveCheck: SnapshotCheckCache;
+  /** 上一次内存诊断对应的快照：按 `SheetSnapshot` 的对象身份比出改动的表 */
+  liveBase: DocumentSnapshot | null;
   /** 每次事务 / 保存 / 重载之后重建；主进程是唯一写它的人 */
   payload: WorkbookSnapshot;
 }
@@ -41,24 +76,36 @@ function sortedSheets(snapshot: { sheets: ReadonlyMap<string, SheetSnapshot> }):
   return [...snapshot.sheets.values()].sort((a, b) =>
     compareSheetRefs(
       { dir: a.dir, order: a.meta?.order ?? null },
-      {
-        dir: b.dir,
-        order: b.meta?.order ?? null,
-      },
+      { dir: b.dir, order: b.meta?.order ?? null },
     ),
   );
+}
+
+/** 诊断只看这三项；顺序必须是显示顺序（`openWorkbook` 也是先排序再校验）。 */
+function snapshotCheckSheets(snapshot: DocumentSnapshot): SnapshotCheckSheet[] {
+  return sortedSheets(snapshot).map((sheet) => ({
+    dir: sheet.dir,
+    data: sheet.data,
+    formulas: sheet.formulas,
+  }));
+}
+
+/** 用当前快照的 sheet 列表拼出缓存里的诊断（缓存里可能还缺新建表的条目）。 */
+function currentLiveIssues(session: WorkbookSession): WorkbookIssue[] {
+  return composeSnapshotIssues(session.liveCheck, snapshotCheckSheets(session.document.snapshot()));
 }
 
 /**
  * 从 Document 现算一份载荷。
  *
- * `check` 是**磁盘**诊断（`checkWorkbook` 读的是文件，不是内存快照），所以事务之后不重跑它——
- * 有未保存改动时它描述的是盘上那份，界面用 `dirty` 提醒这件事。保存 / 重载之后盘变了，调用方重跑。
+ * 诊断只有一处判断：`dirty` 为空就是磁盘诊断；非空就是内存诊断 + 文件级码。
+ * `liveIssues` 是上一次防抖窗口算出来的那份（最多落后一个防抖窗，面板会标"基于未保存内容"）。
  */
 function payloadOf(
   document: Document,
   dir: string,
-  check: CheckReport,
+  diskCheck: CheckReport,
+  liveIssues: readonly WorkbookIssue[],
   history: HistoryCounts,
 ): WorkbookSnapshot {
   const snapshot = document.snapshot();
@@ -78,6 +125,8 @@ function payloadOf(
     if (unit.startsWith('sheet:')) reserved.add(unit.slice('sheet:'.length));
   }
 
+  const { check, checkSource } = checkOf(diskCheck, dirty.length, liveIssues);
+
   return {
     dir,
     title: baseName(dir),
@@ -85,10 +134,59 @@ function payloadOf(
     sheets,
     styles,
     check,
+    checkSource,
     dirty,
     reservedSheetDirs: [...reserved].sort(),
     history,
   };
+}
+
+/** 面板内容的唯一判断：干净 = 磁盘诊断；脏 = 内存诊断 + 磁盘上的文件级码。 */
+function checkOf(
+  diskCheck: CheckReport,
+  dirtyCount: number,
+  liveIssues: readonly WorkbookIssue[],
+): Pick<WorkbookSnapshot, 'check' | 'checkSource'> {
+  if (dirtyCount === 0) return { check: diskCheck, checkSource: 'disk' };
+  return {
+    check: buildReport(mergeSnapshotIssues(diskCheck.issues, liveIssues)),
+    checkSource: 'memory',
+  };
+}
+
+/**
+ * 下一份内存诊断需要重算什么。
+ *
+ * 快照是不可变的：`apply` / `restoreSnapshot` 只替换真正改过的那几张表，其余 `SheetSnapshot`
+ * 保持同一个对象引用。所以按引用比较就能得到"受影响的那张表"，不用看操作日志。
+ */
+function changeOf(base: DocumentSnapshot | null, next: DocumentSnapshot) {
+  if (base === null) return { changedSheets: null, formulasChanged: true };
+  const changed: string[] = [];
+  let formulasChanged = false;
+  for (const [dir, sheet] of next.sheets) {
+    const before = base.sheets.get(dir);
+    if (before === undefined) {
+      changed.push(dir);
+      formulasChanged = true;
+      continue;
+    }
+    if (before === sheet) continue;
+    changed.push(dir);
+    if (before.formulas !== sheet.formulas) formulasChanged = true;
+  }
+  return { changedSheets: changed, formulasChanged };
+}
+
+/** 全量重建内存诊断缓存（打开 / 存盘之后：baseline 换了，按表增量的基点也要一起换）。 */
+function rebuildLiveCheck(
+  session: Pick<WorkbookSession, 'document' | 'schemaSource'>,
+): SnapshotCheckCache {
+  return updateSnapshotCheck(
+    createSnapshotCheckCache(session.schemaSource),
+    snapshotCheckSheets(session.document.snapshot()),
+    { changedSheets: null, formulasChanged: true },
+  );
 }
 
 export async function loadSession(dir: string): Promise<WorkbookSession> {
@@ -97,9 +195,46 @@ export async function loadSession(dir: string): Promise<WorkbookSession> {
   // 由调用方翻成一句给用户看的话——渲染层不该看到栈。
   const document = await openDocument(storage, dir);
   const check = await checkWorkbook(storage, dir);
-  // 让 `payloadOf` 拿到一份 document 来算，声明式地与事务后的刷新共用同一条路径。
+  // schema 不进快照（它不是受管文件）：打开时读一次；保存 / 重载时跟着 checkWorkbook 再读一次。
+  const schemaSource = await storage.readText(joinPath(dir, SCHEMA_FILE));
   const history = new UndoHistory();
-  return { dir, document, history, payload: payloadOf(document, dir, check, history.counts()) };
+  const session: WorkbookSession = {
+    dir,
+    document,
+    history,
+    schemaSource,
+    live: new LiveDiagnostics(),
+    diskCheck: check,
+    liveCheck: createSnapshotCheckCache(schemaSource),
+    liveBase: null,
+    payload: undefined as unknown as WorkbookSnapshot,
+  };
+  session.liveCheck = rebuildLiveCheck(session);
+  session.liveBase = document.snapshot();
+  session.payload = payloadOf(document, dir, check, currentLiveIssues(session), history.counts());
+  return session;
+}
+
+/**
+ * 防抖窗到时：只重算受影响的表，重建载荷并（由 `LiveDiagnostics`）推给渲染层。
+ *
+ * 同步、不读盘、不写盘。5000 行的表连续改格时，只有改动的那一张表会被重新校验。
+ */
+export function refreshLiveDiagnostics(session: WorkbookSession): void {
+  const next = session.document.snapshot();
+  session.liveCheck = updateSnapshotCheck(
+    session.liveCheck,
+    snapshotCheckSheets(next),
+    changeOf(session.liveBase, next),
+  );
+  session.liveBase = next;
+  // 只换诊断字段，**复用** sheets / styles / revision / dirty 的引用：
+  // 诊断更新不该让渲染层重算整张网格（5000 行的表上那是实打实的开销），
+  // 也不该在"跨表点选公式"期间触发一次网格投影。
+  session.payload = {
+    ...session.payload,
+    ...checkOf(session.diskCheck, session.payload.dirty.length, currentLiveIssues(session)),
+  };
 }
 
 /** 事务落进快照之后刷新载荷。拒了就一个字节都不动（返回 `ApplyResult` 让调用方决定说什么）。 */
@@ -111,7 +246,8 @@ export function applyTransaction(session: WorkbookSession, transaction: Transact
     session.payload = payloadOf(
       session.document,
       session.dir,
-      session.payload.check,
+      session.diskCheck,
+      currentLiveIssues(session),
       session.history.counts(),
     );
   }
@@ -126,7 +262,8 @@ export function undoSession(session: WorkbookSession): WorkbookSnapshot | null {
   session.payload = payloadOf(
     session.document,
     session.dir,
-    session.payload.check,
+    session.diskCheck,
+    currentLiveIssues(session),
     session.history.counts(),
   );
   return session.payload;
@@ -140,7 +277,8 @@ export function redoSession(session: WorkbookSession): WorkbookSnapshot | null {
   session.payload = payloadOf(
     session.document,
     session.dir,
-    session.payload.check,
+    session.diskCheck,
+    currentLiveIssues(session),
     session.history.counts(),
   );
   return session.payload;
@@ -153,9 +291,23 @@ export interface SaveOutcomeDetail {
 
 /** 磁盘变了（保存 / 调和 / 重载之后）：重新算诊断与载荷。**唯一**重建载荷的地方。 */
 export async function refreshSession(session: WorkbookSession): Promise<WorkbookSnapshot> {
+  // 先取消待执行的防抖：旧内存诊断不能再盖在新磁盘诊断上。
+  session.live.cancel();
   const storage = createFileSystemStorage();
   const check = await checkWorkbook(storage, session.dir);
-  session.payload = payloadOf(session.document, session.dir, check, session.history.counts());
+  // `checkWorkbook` 每次都会重读 schema.toml；这里跟着重读一次，让"脏"时的内存诊断
+  // 与刚显示的磁盘诊断用同一份 schema（仍然不在每次改格时读盘）。
+  session.schemaSource = await storage.readText(joinPath(session.dir, SCHEMA_FILE));
+  session.diskCheck = check;
+  session.liveCheck = rebuildLiveCheck(session);
+  session.liveBase = session.document.snapshot();
+  session.payload = payloadOf(
+    session.document,
+    session.dir,
+    check,
+    currentLiveIssues(session),
+    session.history.counts(),
+  );
   return session.payload;
 }
 
@@ -164,11 +316,15 @@ export async function refreshSession(session: WorkbookSession): Promise<Workbook
  *
  * `force: true` 走 `resolveKeepMine()`：同一条保存路径，只跳过冲突闸门（"保留本地"那个出口）。
  * 不做结论翻译（那是主进程给渲染层写人话的事），只把结构化结果交出去。
+ *
+ * **保存闸门不变**：`document.save()` 仍然对拟写出的字节跑磁盘检查；这里只是保存前后
+ * 停掉/重建"未保存内容"的诊断。
  */
 export async function saveSession(
   session: WorkbookSession,
   options: { readonly force?: boolean } = {},
 ): Promise<SaveOutcomeDetail> {
+  session.live.cancel();
   const result =
     options.force === true
       ? await session.document.resolveKeepMine()
@@ -198,6 +354,7 @@ export async function mergeSession(
   session: WorkbookSession,
   choices: MergeChoices,
 ): Promise<MergeResult> {
+  session.live.cancel();
   const merged = await session.document.resolveMerge(choices);
   session.history.clear();
   await refreshSession(session);
@@ -206,6 +363,7 @@ export async function mergeSession(
 
 /** 丢弃本地、整份重读磁盘。布局坏到读不出来时抛（同 `resolveReload()`）。 */
 export async function reloadSession(session: WorkbookSession): Promise<{ revision: number }> {
+  session.live.cancel();
   const result = await session.document.resolveReload();
   session.history.clear();
   await refreshSession(session);

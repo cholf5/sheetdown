@@ -507,6 +507,9 @@ export const en = {
   'diagnostics.aria': 'Diagnostics',
   'diagnostics.title': 'Diagnostics',
   'diagnostics.summary': '{errors} error · {warnings} warn',
+  'diagnostics.unsavedSource': 'Based on unsaved changes',
+  'diagnostics.unsavedHint':
+    'Diagnostics reflect the current edits; after saving they come from disk. File-shape issues (format, encoding) still come from disk.',
   'diagnostics.noIssues': 'No diagnostic issues.',
   'diagnostics.jumpMissingSheet': 'Referenced sheet "{sheet}" does not exist; cannot jump.',
   'gridMenu.aria': 'Rows / Columns',

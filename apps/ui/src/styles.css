@@ -600,6 +600,24 @@ body {
   border-bottom: 1px solid #eef0f3;
 }
 
+.diagnostics .diag-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* “基于未保存内容”：只在 dirty 时出现，存盘后自然消失 */
+.diagnostics .diag-source {
+  font-size: 12px;
+  font-weight: 500;
+  color: #92400e;
+  background: #fef3c7;
+  border-radius: 4px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+
 .diagnostics ul {
   margin: 0;
   padding: 6px 12px 8px;

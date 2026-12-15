@@ -139,6 +139,14 @@ Loading → Ready(clean | dirty) → Saving → Conflict → Error
 - `CheckIssue`：level / code / file / row / col / sheet / message；code 稳定。
 - `sd check --json` 契约版本；桌面保存路径复用同一结构。
 - 新增（实现层）：`formula/ref-out-of-range`、`formula/ref-missing-sheet`、`sheet/header-duplicate` 等；具体码表随实现定。
+- **两条路径、一份实现**：`@sheetdown/check` 的 `checkSnapshotData` 是磁盘（`openWorkbook`）与
+  桌面"未保存内容"诊断共用的唯一组装点；`SnapshotCheckCache` 只在其上做按表增量重算与 300ms 防抖。
+  加 / 改诊断规则只动 check 的纯函数，不要在两条路径各写一份。
+- 只由数据快照判定的码列在 `SNAPSHOT_CHECK_CODES`（表头三码、schema 七码、公式引用四码）；
+  `formula/not-verified`、`layout/*` 与各文件的解析诊断（`tsv/*`、`style/*`、`formula/bad-*` …）
+  描述的是**文件形态**，只属于磁盘路径。脏的时候面板 = 内存诊断 + 这些文件级码，同名问题只出现一次。
+- 干净（`dirty` 为空）时面板就是磁盘诊断；有未保存改动时才切到内存诊断
+  （快照的 `checkSource` 标 `memory`，UI 标"基于未保存内容"），保存成功 / 撤销回干净后自动切回。
 
 ### 5.7 Schema 适配（应用层）
 
@@ -146,6 +154,8 @@ Loading → Ready(clean | dirty) → Saving → Conflict → Error
 - `SchemaAdapter` 接口；默认无 schema；可接 Luban 或自定义 JSON / TOML。
 - 校验结果进 check 面板 / CLI，不改变文件语义。
 - 表头一致性检查（重复 / 空列、行宽、粘贴表头不匹配）属于实现，不依赖 schema。
+- `schema.toml` 在打开与"盘变了"（保存 / 重载）时读一次、存在会话里（不随快照、不在每次改格时读盘）；
+  编辑期间改 schema 会在下一次保存（或重载）后生效。
 
 ### 5.8 Agent bridge（v0.2）
 

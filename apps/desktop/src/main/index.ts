@@ -63,6 +63,7 @@ import {
   loadSession,
   mergeSession,
   redoSession,
+  refreshLiveDiagnostics,
   reloadSession,
   saveSession,
   undoSession,
@@ -255,7 +256,10 @@ function createWindow(): BrowserWindow {
   });
   win.on('closed', () => {
     const session = sessions.get(win.id);
-    if (session !== undefined) windowByDir.delete(dirKey(session.dir));
+    if (session !== undefined) {
+      session.live.unbind();
+      windowByDir.delete(dirKey(session.dir));
+    }
     sessions.delete(win.id);
     viewStates.delete(win.id);
     windows.delete(win);
@@ -283,10 +287,18 @@ function targetWindow(): BrowserWindow {
 
 function bind(win: BrowserWindow, session: WorkbookSession): void {
   const previous = sessions.get(win.id);
-  if (previous !== undefined && dirKey(previous.dir) !== dirKey(session.dir)) {
-    windowByDir.delete(dirKey(previous.dir));
+  if (previous !== undefined) {
+    previous.live.unbind();
+    if (dirKey(previous.dir) !== dirKey(session.dir)) {
+      windowByDir.delete(dirKey(previous.dir));
+    }
   }
   sessions.set(win.id, session);
+  // 编辑期间的诊断：300ms 防抖后按当前快照重算，再走同一条 publish（标题 / 菜单也一起更新）。
+  session.live.bind({
+    compute: () => refreshLiveDiagnostics(session),
+    publish: () => publish(win, session),
+  });
   windowByDir.set(dirKey(session.dir), win);
   publish(win, session);
 }
@@ -519,6 +531,7 @@ function runHistory(
       return { status: 'empty', direction, snapshot: session.payload };
     }
     publish(win, session);
+    if (session.payload.dirty.length > 0) session.live.request();
     return { status: 'ok', direction, snapshot };
   } catch (error) {
     return {
@@ -1229,6 +1242,7 @@ ipcMain.handle(IPC.apply, (event, transaction: unknown): ApplyOutcome => {
     return { status: 'rejected', problems: result.problems };
   }
   publish(win, session);
+  if (session.payload.dirty.length > 0) session.live.request();
   return { status: 'ok', snapshot: session.payload, warnings: result.warnings };
 });
 

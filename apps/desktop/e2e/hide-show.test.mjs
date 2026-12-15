@@ -117,7 +117,8 @@ test('隐藏列：坐标不漂、连按两次幂等、磁盘只多一条 B:B 规
     type: await probe(page, 'cellType', 'B2'),
     style0: await probe(page, 'cellStyle', 'B2'),
     workbook: await probe(page, 'workbookId'),
-    diagnostics: await page.getByTestId('diagnostics').innerText(),
+    // 只比诊断**列表**：脏的时候标题旁会多一个「基于未保存内容」标签，那是预期行为。
+    diagnostics: await page.getByTestId('diagnostics').locator('ul').first().innerText(),
   };
   assert.equal(before.cell, '2', '夹具的 B2 是 2');
   assert.equal(
@@ -150,9 +151,14 @@ test('隐藏列：坐标不漂、连按两次幂等、磁盘只多一条 B:B 规
   assert.deepEqual(await probe(page, 'cellStyle', 'B2'), before.style0, 'B2 的样式不变');
   assert.equal(await probe(page, 'workbookId'), before.workbook, '隐藏不能重建工作簿');
   assert.equal(
-    await page.getByTestId('diagnostics').innerText(),
+    await page.getByTestId('diagnostics').locator('ul').first().innerText(),
     before.diagnostics,
-    '诊断面板的位置描述一个字都不能变',
+    '诊断列表的内容一个字都不能变（脏的时候只是多一个"基于未保存内容"标签）',
+  );
+  assert.equal(
+    await page.getByTestId('diagnostic-source').getAttribute('data-source'),
+    'memory',
+    '有未保存改动时，面板必须标明基于未保存内容',
   );
 
   // 坑 2：再按一次是幂等的——不产生第二笔事务，状态栏说明白“已经是隐藏的”。

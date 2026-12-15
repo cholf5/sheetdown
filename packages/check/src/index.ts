@@ -21,7 +21,9 @@ export {
 export {
   checkHeaderConsistency,
   checkSchemaData,
+  checkSchemaSheetData,
   checkSchemaSource,
+  checkUnknownSchemaSheets,
   type ParsedSchema,
   parseSchema,
   SCHEMA_FILE,
@@ -32,3 +34,17 @@ export {
   type SchemaSheetRules,
 } from './schema.js';
 export { managedFileSemanticsEqual } from './semantics.js';
+export {
+  checkSnapshotData,
+  composeSnapshotIssues,
+  createSnapshotCheckCache,
+  formulaReferenceWorkbookIssues,
+  mergeSnapshotIssues,
+  SNAPSHOT_CHECK_CODES,
+  type SnapshotCheckCache,
+  type SnapshotCheckChange,
+  type SnapshotCheckSheet,
+  type SnapshotCheckStats,
+  toCheckIssue,
+  updateSnapshotCheck,
+} from './snapshot.js';

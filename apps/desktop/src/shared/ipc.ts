@@ -168,8 +168,10 @@ export type NewWorkbookOutcome =
  * - `sheets` 已经按 spec 的显示顺序排好（`order` 升序在前、没 order 的在后、同值按目录名码元序）；
  * - `styles` 按 `sheet` 目录名索引：主进程用 codec 把 `style.css` 叠成每个格子 / 每行 / 每列
  *   的最终属性（保留缺省 / `null` 取消 / 具体值三态），渲染层只吃这份结果、不解析 `style.css`；
- * - `check` 就是 `checkWorkbook` 的原样输出，UI 只展示，不重新判断。它读的是**磁盘**，
- *   所以有未保存改动时它描述的是"盘上那份"（`dirty` 非空就是在提醒这件事）；
+ * - `check` 是诊断面板的唯一来源，UI 只展示、不重新判断。`checkSource` 说明它基于哪份内容：
+ *   `disk` = 刚读到的磁盘；`memory` = 当前编辑内容（有未保存改动，面板要标出来）。
+ *   脏的时候 `check` = 内存诊断 ∪ 磁盘上的文件级码（`layout/*`、解析诊断…），
+ *   同一个问题不会出现两遍；保存成功后自动回到 `disk`。
  * - `dirty` 是 `dirtyUnits()` 的原样列表（单元格粒度的稳定串），UI 只数个数、不看内容。
  * - `reservedSheetDirs` 是**现在不能用的目录名**：快照里的 sheet + 磁盘上还占着名字的那些
  *   （删掉 / 改名前的旧名要等保存完成才腾出来）。UI 用它挑新表的默认名、做重名预检；
@@ -181,6 +183,9 @@ export interface HistoryCounts {
   readonly redo: number;
 }
 
+/** 诊断基于哪份内容：磁盘上的字节，还是当前（未保存的）编辑内容。 */
+export type CheckSource = 'disk' | 'memory';
+
 export interface WorkbookSnapshot {
   readonly dir: string;
   /** 窗口标题与界面用的 workbook 名（目录名） */
@@ -189,6 +194,8 @@ export interface WorkbookSnapshot {
   readonly sheets: readonly SheetSnapshot[];
   readonly styles: Readonly<Record<string, ResolvedSheetStyle>>;
   readonly check: CheckReport;
+  /** `memory` 只会在 `dirty` 非空时出现；保存成功 / 撤销回干净状态后自然变回 `disk` */
+  readonly checkSource: CheckSource;
   readonly dirty: readonly string[];
   readonly reservedSheetDirs: readonly string[];
   /** 当前会话的撤销 / 重做栈条数 */
