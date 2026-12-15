@@ -2,7 +2,8 @@
 
 Electron 主进程 + preload。打开 / 重载 / 导入 / 导出 / 提交事务 / 保存 / 退出。唯一写盘的地方就在这里：
 渲染层交上来的 `Transaction` 进 `Document.apply`，`save()`、`writeWorkbook`（导入）与目标 xlsx
-（导出）也只在主进程调用。没有多标签、没有冲突三选 UI。
+（导出）也只在主进程调用。没有多标签；保存冲突走渲染层的三选面板（`IPC.saveConflict` 推送 +
+`resolveMerge` / `resolveReload` / `resolveKeepMine` 三个出口）。
 
 ```
 apps/desktop/
@@ -133,7 +134,9 @@ npm run e2e:packaged # 打包 → 解 zip → 用解出来的 exe 跑 packaged.t
 - **数字一律按字面量呈现**（`001` 不会被吃成 `1`），数字格式随下一轮做。
 - 渲染层不碰 fs、不 import `node:*`，也不解析 `data.tsv` / `style.css`（见 `apps/ui/README.md`）。
 - **公式不产生事务**（下一轮）：用户敲 `=…` 会被拦下并提示，不会写成文本。
-- **冲突不做三选 UI**：`save()` 撞上冲突只提示"文件被外部修改，请重新打开或稍后处理"。
+- **冲突三选在渲染层，主进程只给清单**：冲突时 `save()` 一个字节不写，主进程推
+  `{ file, files, units }`（每项带 base / ours / theirs 与 `unitKey()` 的键）；`resolveMerge()` 漏选一个边就抛、
+  同样不写盘，`resolveReload()` / `resolveKeepMine()` 是另两个出口。面板的选边状态、灰按钮、二次确认都在 UI。
 - **导出只认快照**：`exportBytesFromSnapshot(session.document.snapshot())`，不重读盘。脏的时候先存，
   存不下去就中止导出——绝不退回"导盘上那份旧内容"。
 - **导入不覆盖、不留半成品**：目标已存在且非空就拒（提示换名）；容量守卫 / 非法 sheet 名整份拒绝，

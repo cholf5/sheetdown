@@ -10,6 +10,8 @@ import type {
   ApplyResult,
   CheckReport,
   Document,
+  MergeChoices,
+  MergeResult,
   ResolvedSheetStyle,
   SaveResult,
   SheetSnapshot,
@@ -94,16 +96,29 @@ export interface SaveOutcomeDetail {
   readonly summary: SaveSummary;
 }
 
+/** 磁盘变了（保存 / 调和 / 重载之后）：重新算诊断与载荷。**唯一**重建载荷的地方。 */
+export async function refreshSession(session: WorkbookSession): Promise<WorkbookSnapshot> {
+  const storage = createFileSystemStorage();
+  const check = await checkWorkbook(storage, session.dir);
+  session.payload = payloadOf(session.document, session.dir, check);
+  return session.payload;
+}
+
 /**
  * 保存，然后按"盘变了"重算载荷（重新 `checkWorkbook`：诊断读的是磁盘）。
  *
+ * `force: true` 走 `resolveKeepMine()`：同一条保存路径，只跳过冲突闸门（"保留本地"那个出口）。
  * 不做结论翻译（那是主进程给渲染层写人话的事），只把结构化结果交出去。
  */
-export async function saveSession(session: WorkbookSession): Promise<SaveOutcomeDetail> {
-  const storage = createFileSystemStorage();
-  const result = await session.document.save();
-  const check = await checkWorkbook(storage, session.dir);
-  session.payload = payloadOf(session.document, session.dir, check);
+export async function saveSession(
+  session: WorkbookSession,
+  options: { readonly force?: boolean } = {},
+): Promise<SaveOutcomeDetail> {
+  const result =
+    options.force === true
+      ? await session.document.resolveKeepMine()
+      : await session.document.save();
+  await refreshSession(session);
   return {
     result,
     summary: {
@@ -112,4 +127,25 @@ export async function saveSession(session: WorkbookSession): Promise<SaveOutcome
       issues: result.issues,
     },
   };
+}
+
+/**
+ * 按单元调和：磁盘成新 baseline，快照取 merge 结果。
+ *
+ * 漏选一个结果不等的单元会抛 `ReconcileChoiceError`（**在动任何状态之前**），调用方翻成人话。
+ */
+export async function mergeSession(
+  session: WorkbookSession,
+  choices: MergeChoices,
+): Promise<MergeResult> {
+  const merged = await session.document.resolveMerge(choices);
+  await refreshSession(session);
+  return merged;
+}
+
+/** 丢弃本地、整份重读磁盘。布局坏到读不出来时抛（同 `resolveReload()`）。 */
+export async function reloadSession(session: WorkbookSession): Promise<{ revision: number }> {
+  const result = await session.document.resolveReload();
+  await refreshSession(session);
+  return result;
 }

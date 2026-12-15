@@ -12,9 +12,15 @@
 import { existsSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { Transaction } from '@sheetdown/model';
+import type { MergeSide, SaveResult, Transaction } from '@sheetdown/model';
 import { XlsxExportError } from '@sheetdown/model';
-import { checkWorkbook, createFileSystemStorage } from '@sheetdown/workbook';
+import {
+  checkWorkbook,
+  createFileSystemStorage,
+  DocumentOpenError,
+  ReconcileChoiceError,
+  unitKey,
+} from '@sheetdown/workbook';
 import { app, BrowserWindow, ipcMain, Menu, type MenuItemConstructorOptions } from 'electron';
 import { COMMAND_ID, COMMANDS, type CommandContext, commandById } from '../shared/commands.js';
 import {
@@ -25,15 +31,26 @@ import {
   type ImportRequest,
   type ImportSummary,
   IPC,
+  type MergeOutcome,
   type Notice,
   type OpenOutcome,
+  type ResolveReloadOutcome,
+  type SaveConflict,
   type SaveOutcome,
+  type SaveSummary,
   type WorkbookSnapshot,
 } from '../shared/ipc.js';
 import { createDialogs, type Dialogs } from './dialogs.js';
 import { checkBlockedMessage, exportBytesFromSnapshot, suggestedXlsxPath } from './export-xlsx.js';
 import { defaultDirectoryName, importXlsxToWorkbook } from './import-xlsx.js';
-import { applyTransaction, loadSession, saveSession, type WorkbookSession } from './session.js';
+import {
+  applyTransaction,
+  loadSession,
+  mergeSession,
+  reloadSession,
+  saveSession,
+  type WorkbookSession,
+} from './session.js';
 
 const isMac = process.platform === 'darwin';
 const dialogs: Dialogs = createDialogs();
@@ -240,27 +257,38 @@ async function reloadWindow(win: BrowserWindow | null): Promise<OpenOutcome> {
   return { status: 'ok', snapshot: loaded.payload };
 }
 
-/** 一次保存，把 `SaveResult` 翻成"一句人话 + 一个 code"。冲突阶段不做三选 UI。 */
-async function runSave(win: BrowserWindow, session: WorkbookSession): Promise<SaveOutcome> {
-  let detail: Awaited<ReturnType<typeof saveSession>>;
-  try {
-    detail = await saveSession(session);
-  } catch (error) {
-    return { status: 'error', snapshot: session.payload, message: messageOf(error), code: null };
-  }
+/**
+ * `SaveResult` → 渲染层的 `SaveOutcome`。
+ *
+ * 冲突时把单元清单换成带 `key` 的那份（键只有一处产生：`unitKey()`），
+ * 面板按这些键提交选边。
+ */
+function conflictPayload(conflict: NonNullable<SaveResult['conflict']>): SaveConflict {
+  return {
+    file: conflict.file,
+    files: conflict.files,
+    units: conflict.conflicts.map((change) => ({ key: unitKey(change.unit), change })),
+  };
+}
 
-  publish(win, session);
+function saveOutcomeOf(
+  session: WorkbookSession,
+  detail: { readonly result: SaveResult; readonly summary: SaveSummary },
+): SaveOutcome {
   const { result, summary } = detail;
-
-  if (result.ok) {
-    return { status: 'ok', snapshot: session.payload, summary };
-  }
+  if (result.ok) return { status: 'ok', snapshot: session.payload, summary };
   if (result.conflict !== null) {
+    const conflict = conflictPayload(result.conflict);
+    const count = conflict.units.length;
     return {
       status: 'conflict',
       snapshot: session.payload,
-      code: result.conflict.conflicts[0]?.code ?? 'save/conflict',
-      message: '文件被外部修改，请重新打开或稍后处理。',
+      conflict,
+      code: conflict.units[0]?.change.code ?? 'save/conflict',
+      message:
+        count === 0
+          ? '文件在保存前的一瞬间又被改过：拿不到逐单元的三元，重新加载或稍后再存一次。'
+          : `磁盘上有 ${count} 处改动与本地冲突：一个字节都没有写，逐项选边之后才能保存。`,
     };
   }
   if (result.failed !== null) {
@@ -278,6 +306,123 @@ async function runSave(win: BrowserWindow, session: WorkbookSession): Promise<Sa
     code: error?.code ?? 'save/notice',
     message: error?.message ?? '保存被诊断拦下了：有一处 error 没有解决。',
   };
+}
+
+/**
+ * 一次保存。
+ *
+ * 冲突时把单元清单推给渲染层（`IPC.saveConflict`）：不管保存是渲染层命令还是菜单快捷键
+ * 发起的，面板都在同一个地方打开。导出路径不推（它会自己报“保存没成功，导出已中止”）。
+ */
+async function runSave(
+  win: BrowserWindow,
+  session: WorkbookSession,
+  options: { readonly pushConflict?: boolean } = {},
+): Promise<SaveOutcome> {
+  let detail: Awaited<ReturnType<typeof saveSession>>;
+  try {
+    detail = await saveSession(session);
+  } catch (error) {
+    return { status: 'error', snapshot: session.payload, message: messageOf(error), code: null };
+  }
+
+  publish(win, session);
+  const outcome = saveOutcomeOf(session, detail);
+  if (outcome.status === 'conflict' && options.pushConflict === true) {
+    win.webContents.send(IPC.saveConflict, outcome.conflict);
+  }
+  return outcome;
+}
+
+/** “保留本地（覆盖磁盘）”：同一条保存路径，只跳过冲突闸门。 */
+async function runKeepMine(win: BrowserWindow, session: WorkbookSession): Promise<SaveOutcome> {
+  let detail: Awaited<ReturnType<typeof saveSession>>;
+  try {
+    detail = await saveSession(session, { force: true });
+  } catch (error) {
+    return { status: 'error', snapshot: session.payload, message: messageOf(error), code: null };
+  }
+  publish(win, session);
+  return saveOutcomeOf(session, detail);
+}
+
+/**
+ * 冲突面板的“确认”：按单元调和，然后**直接接着保存**（选过的边就是下一单要写的东西）。
+ *
+ * 漏选一个结果不等的单元 -> `ReconcileChoiceError`，没有任何状态变化、一个字节不写。
+ */
+async function runResolveMerge(
+  win: BrowserWindow,
+  session: WorkbookSession,
+  choices: Readonly<Record<string, MergeSide>>,
+): Promise<MergeOutcome> {
+  let merged: Awaited<ReturnType<typeof mergeSession>>;
+  try {
+    merged = await mergeSession(session, choices);
+  } catch (error) {
+    return {
+      status: 'error',
+      snapshot: session.payload,
+      message: messageOf(error),
+      code: error instanceof ReconcileChoiceError ? 'save/conflict' : null,
+    };
+  }
+  publish(win, session);
+
+  let detail: Awaited<ReturnType<typeof saveSession>>;
+  try {
+    detail = await saveSession(session);
+  } catch (error) {
+    return { status: 'error', snapshot: session.payload, message: messageOf(error), code: null };
+  }
+  publish(win, session);
+
+  const saved = saveOutcomeOf(session, detail);
+  if (saved.status === 'ok') {
+    return {
+      status: 'ok',
+      snapshot: saved.snapshot,
+      merged: {
+        conflicts: merged.conflicts.length,
+        absorbed: merged.absorbed.length,
+        dirty: merged.dirty.length,
+      },
+      summary: saved.summary,
+    };
+  }
+  if (saved.status === 'conflict') {
+    return {
+      status: 'conflict',
+      snapshot: saved.snapshot,
+      conflict: saved.conflict,
+      message: saved.message,
+      code: saved.code,
+    };
+  }
+  return {
+    status: saved.status,
+    snapshot: saved.snapshot,
+    message: saved.message,
+    code: saved.code,
+  };
+}
+
+/** “重新加载（丢弃本地）”：整份重读磁盘 → Ready(clean)。 */
+async function runResolveReload(
+  win: BrowserWindow,
+  session: WorkbookSession,
+): Promise<ResolveReloadOutcome> {
+  try {
+    await reloadSession(session);
+  } catch (error) {
+    return {
+      status: 'error',
+      message: messageOf(error),
+      code: error instanceof DocumentOpenError ? error.code : null,
+    };
+  }
+  publish(win, session);
+  return { status: 'ok', snapshot: session.payload };
 }
 
 function noticeOf(outcome: SaveOutcome): Notice {
@@ -468,7 +613,9 @@ function menuTemplate(): MenuItemConstructorOptions[] {
       const win = BrowserWindow.getFocusedWindow();
       const session = sessionOf(win);
       if (win === null || session === null) return;
-      void runSave(win, session).then((outcome) => notice(win, ...noticePair(outcome)));
+      void runSave(win, session, { pushConflict: true }).then((outcome) =>
+        notice(win, ...noticePair(outcome)),
+      );
     },
   };
 
@@ -623,13 +770,63 @@ ipcMain.handle(IPC.apply, (event, transaction: unknown): ApplyOutcome => {
   return { status: 'ok', snapshot: session.payload };
 });
 
+/** 冲突面板的选择表：只接受 `ours` / `theirs`（不认识的边直接拒，不猜）。 */
+function isMergeChoices(value: unknown): value is Record<string, MergeSide> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  return Object.values(value as Record<string, unknown>).every(
+    (side) => side === 'ours' || side === 'theirs',
+  );
+}
+
 ipcMain.handle(IPC.save, async (event): Promise<SaveOutcome> => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const session = sessionOf(win);
   if (win === null || session === null) {
     return { status: 'error', snapshot: null, message: '还没有打开 workbook。', code: null };
   }
-  return runSave(win, session);
+  // 两种发起方式（渲染层命令 / 菜单快捷键）要拿到同一个面板：冲突一律推送，
+  // 渲染层只在一个地方 `onSaveConflict()` 里开面板，不各写一遍。
+  return runSave(win, session, { pushConflict: true });
+});
+
+ipcMain.handle(IPC.resolveMerge, async (event, choices: unknown): Promise<MergeOutcome> => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const session = sessionOf(win);
+  if (win === null || session === null) {
+    return { status: 'error', snapshot: null, message: '还没有打开 workbook。', code: null };
+  }
+  if (!isMergeChoices(choices)) {
+    return {
+      status: 'error',
+      snapshot: session.payload,
+      message: '选边表的形状不合法：应当是一个 { 单元键: "ours" | "theirs" } 对象。',
+      code: 'save/conflict',
+    };
+  }
+  return runResolveMerge(win, session, choices);
+});
+
+ipcMain.handle(IPC.resolveReload, (event): Promise<ResolveReloadOutcome> => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const session = sessionOf(win);
+  if (win === null || session === null) {
+    return Promise.resolve({ status: 'error', message: '还没有打开 workbook。', code: null });
+  }
+  return runResolveReload(win, session);
+});
+
+ipcMain.handle(IPC.resolveKeepMine, (event): Promise<SaveOutcome> => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const session = sessionOf(win);
+  if (win === null || session === null) {
+    return Promise.resolve({
+      status: 'error',
+      snapshot: null,
+      message: '还没有打开 workbook。',
+      code: null,
+    });
+  }
+  return runKeepMine(win, session);
 });
 
 app.setName('Sheetdown');

@@ -12,6 +12,8 @@ import type {
   CheckReport,
   DiscardFeature,
   DiscardItem,
+  ExternalChange,
+  MergeSide,
   ResolvedSheetStyle,
   SheetSnapshot,
   Transaction,
@@ -30,6 +32,12 @@ export const IPC = {
   apply: 'sheetdown:apply',
   /** 渲染层请求保存当前 workbook，返回 SaveOutcome */
   save: 'sheetdown:save',
+  /** 渲染层提交冲突面板的逐项选边，返回 MergeOutcome（调和之后**直接接着保存**） */
+  resolveMerge: 'sheetdown:resolve-merge',
+  /** 渲染层选“重新加载（丢弃本地）”，返回 ResolveReloadOutcome */
+  resolveReload: 'sheetdown:resolve-reload',
+  /** 渲染层选“保留本地（覆盖磁盘）”，返回 SaveOutcome */
+  resolveKeepMine: 'sheetdown:resolve-keep-mine',
   /** 渲染层请求导入 xlsx（弹选文件 + 选父目录），返回 ImportPlanOutcome */
   importXlsx: 'sheetdown:import-xlsx',
   /** 渲染层确认导入（目录名可改），返回 ImportOutcome */
@@ -44,6 +52,8 @@ export const IPC = {
   notice: 'sheetdown:notice',
   /** 主进程推来一份待确认的导入计划（菜单发起时要让渲染层有机会改目录名） */
   importPlan: 'sheetdown:import-plan',
+  /** 主进程推来一份保存冲突（菜单发起的保存没有调用方接返回值，面板得由推送打开） */
+  saveConflict: 'sheetdown:save-conflict',
 } as const;
 
 /** 主进程推给渲染层的一句话。`level` 只决定用哪种颜色，不改内容。 */
@@ -106,10 +116,29 @@ export interface SaveSummary {
 }
 
 /**
+ * 一个冲突单元：`key` 与三元放在一起。
+ *
+ * 键**只有一处产生**（`unitKey()`，在主进程），渲染层不再自己拼一份：`resolveMerge()` 的
+ * `choices` 就是按这些键认的，两边各拼一遍就有第二种写法。
+ */
+export interface ConflictUnit {
+  readonly key: string;
+  readonly change: ExternalChange;
+}
+
+/** 一份保存冲突：涉及哪些文件 + 需要裁决的单元清单（每项带 base / ours / theirs 三元）。 */
+export interface SaveConflict {
+  /** 第一个冲突文件（旧字段，只关心"哪个文件"的调用方用） */
+  readonly file: string;
+  readonly files: readonly string[];
+  readonly units: readonly ConflictUnit[];
+}
+
+/**
  * 一次保存的结果。
  *
- * `ok:false` 时只给**一句人话 + 一个 code**：冲突阶段不做三选 UI，本轮只提示
- * "文件被外部修改，请重新打开或稍后处理"。技术细节留在 `code` 里，不糊满界面。
+ * `conflict` 是**没有写任何字节**的那种失败，附带完整的单元清单：渲染层拿它开冲突面板。
+ * `units` 为空时（TOCTOU：字节在比较那一瞬间变了）拿不到三元，只能提示重新打开。
  */
 export type SaveOutcome =
   | {
@@ -118,11 +147,57 @@ export type SaveOutcome =
       readonly summary: SaveSummary;
     }
   | {
-      readonly status: 'blocked' | 'conflict' | 'failed' | 'error';
+      readonly status: 'conflict';
+      readonly snapshot: WorkbookSnapshot;
+      readonly conflict: SaveConflict;
+      readonly message: string;
+      readonly code: string | null;
+    }
+  | {
+      readonly status: 'blocked' | 'failed' | 'error';
       readonly snapshot: WorkbookSnapshot | null;
       readonly message: string;
       readonly code: string | null;
     };
+
+/** 一次按单元调和"顺带"发生了什么：裁决了多少、吸收了多少、还剩多少要写盘。 */
+export interface MergeTally {
+  readonly conflicts: number;
+  readonly absorbed: number;
+  readonly dirty: number;
+}
+
+/**
+ * `resolveMerge()` 的结果：调和之后**直接接着保存**，所以成功时给的是 SaveSummary。
+ *
+ * 调和之后又撞上冲突是可能的（两次读盘之间文件又变了）：那一条也带着新的单元清单回来，
+ * 渲染层重新开面板，而不是把用户刚做的选择静默作废。
+ */
+export type MergeOutcome =
+  | {
+      readonly status: 'ok';
+      readonly snapshot: WorkbookSnapshot;
+      readonly merged: MergeTally;
+      readonly summary: SaveSummary;
+    }
+  | {
+      readonly status: 'conflict';
+      readonly snapshot: WorkbookSnapshot;
+      readonly conflict: SaveConflict;
+      readonly message: string;
+      readonly code: string | null;
+    }
+  | {
+      readonly status: 'blocked' | 'failed' | 'error';
+      readonly snapshot: WorkbookSnapshot | null;
+      readonly message: string;
+      readonly code: string | null;
+    };
+
+/** `resolveReload()` 的结果：成功就是"整份重读磁盘 → clean"。 */
+export type ResolveReloadOutcome =
+  | { readonly status: 'ok'; readonly snapshot: WorkbookSnapshot }
+  | { readonly status: 'error'; readonly message: string; readonly code: string | null };
 
 /** preload 通过 `contextBridge` 暴露给渲染层的全部能力。 */
 export interface SheetdownApi {
@@ -132,6 +207,12 @@ export interface SheetdownApi {
   /** 提交一笔事务（一次用户动作）。`true` = 收下了，`false` 或 `rejected` = 快照没变 */
   apply(transaction: Transaction): Promise<ApplyOutcome>;
   save(): Promise<SaveOutcome>;
+  /** 冲突面板的逐项选边：`choices` 缺一个结果不等的单元就报错，一个字节都不写 */
+  resolveMerge(choices: Readonly<Record<string, MergeSide>>): Promise<MergeOutcome>;
+  /** 冲突面板的"重新加载（丢弃本地）" */
+  resolveReload(): Promise<ResolveReloadOutcome>;
+  /** 冲突面板的"保留本地（覆盖磁盘）" */
+  resolveKeepMine(): Promise<SaveOutcome>;
   /** 选 xlsx 文件 + 目标父目录（只选，不写盘）；目录名由用户确认时给 */
   importXlsx(): Promise<ImportPlanOutcome>;
   /** 确认导入：写一棵新目录，并在**新窗口**打开它（当前窗口不动） */
@@ -146,6 +227,8 @@ export interface SheetdownApi {
   onNotice(listener: (notice: Notice) => void): () => void;
   /** 菜单发起的导入：主进程挑好文件和父目录，让渲染层改目录名 */
   onImportPlan(listener: (request: ImportRequest) => void): () => void;
+  /** 菜单发起的保存撞上冲突：面板由推送打开（那条路径没有调用方接返回值） */
+  onSaveConflict(listener: (conflict: SaveConflict) => void): () => void;
 }
 
 /* ------------------------------------------------------------------ 导入 */

@@ -1,12 +1,12 @@
 /**
  * preload：渲染层能看到的**全部**主进程能力。
  *
- * 这里只有九件事（读快照 / 打开 / 重载 / 提交事务 / 保存 / 导入两段 / 取丢弃报告 / 导出 /
- * 三个订阅），没有 `ipcRenderer` 本体、没有 `fs`、没有任意频道名——渲染层想干别的也没有入口。
- * `contextIsolation` + `sandbox` 都开着。
+ * 这里只有下面这些事（读快照 / 打开 / 重载 / 提交事务 / 保存 / 冲突三选 / 导入两段 /
+ * 取丢弃报告 / 导出 / 四个订阅），没有 `ipcRenderer` 本体、没有 `fs`、没有任意频道名
+ * ——渲染层想干别的也没有入口。 `contextIsolation` + `sandbox` 都开着。
  */
 
-import type { Transaction } from '@sheetdown/model';
+import type { MergeSide, Transaction } from '@sheetdown/model';
 import { contextBridge, ipcRenderer } from 'electron';
 import {
   type ApplyOutcome,
@@ -16,8 +16,11 @@ import {
   type ImportRequest,
   type ImportSummary,
   IPC,
+  type MergeOutcome,
   type Notice,
   type OpenOutcome,
+  type ResolveReloadOutcome,
+  type SaveConflict,
   type SaveOutcome,
   type SheetdownApi,
   type WorkbookSnapshot,
@@ -30,6 +33,10 @@ const api: SheetdownApi = {
   apply: (transaction: Transaction) =>
     ipcRenderer.invoke(IPC.apply, transaction) as Promise<ApplyOutcome>,
   save: () => ipcRenderer.invoke(IPC.save) as Promise<SaveOutcome>,
+  resolveMerge: (choices: Readonly<Record<string, MergeSide>>) =>
+    ipcRenderer.invoke(IPC.resolveMerge, choices) as Promise<MergeOutcome>,
+  resolveReload: () => ipcRenderer.invoke(IPC.resolveReload) as Promise<ResolveReloadOutcome>,
+  resolveKeepMine: () => ipcRenderer.invoke(IPC.resolveKeepMine) as Promise<SaveOutcome>,
   importXlsx: () => ipcRenderer.invoke(IPC.importXlsx) as Promise<ImportPlanOutcome>,
   importConfirm: (request: ImportRequest) =>
     ipcRenderer.invoke(IPC.importConfirm, request) as Promise<ImportOutcome>,
@@ -55,6 +62,13 @@ const api: SheetdownApi = {
     ipcRenderer.on(IPC.importPlan, handler);
     return () => {
       ipcRenderer.removeListener(IPC.importPlan, handler);
+    };
+  },
+  onSaveConflict: (listener) => {
+    const handler = (_event: unknown, conflict: SaveConflict): void => listener(conflict);
+    ipcRenderer.on(IPC.saveConflict, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.saveConflict, handler);
     };
   },
 };
