@@ -224,15 +224,30 @@ body {
   color: #a4262c;
 }
 
+/* 工具栏：单行、横向滚动。窄窗口下宁可让按钮滑动，也不让工具栏折成几行把网格挤没。 */
 .stylebar {
   flex: 0 0 auto;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 4px;
   padding: 6px 8px;
   border-bottom: 1px solid #e4e7eb;
   background: #fcfcfd;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+/* 一组按钮：组内紧挨着，组间由分隔条隔开（fieldset 只借语义，外观全部清零） */
+.style-group {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 
 .style-btn {
@@ -247,8 +262,34 @@ body {
   white-space: nowrap;
 }
 
-.style-btn:hover {
+.style-btn:disabled {
+  color: #9ca3af;
+  cursor: default;
+  background: #fafbfc;
+}
+
+.style-btn:hover:not(:disabled) {
   background: #eef1f4;
+}
+
+/* 生效样式：按下的按钮有底色；混合时虚线 + 小点，不冒充“已按下”。
+   选择器的权重压过 hover，鼠标停在按钮上时按下态也不能“消失”。 */
+.style-btn[aria-pressed="true"]:not(:disabled),
+.style-swatch[aria-pressed="true"] {
+  border-color: #6b9bd2;
+  background: #e3ecfb;
+  font-weight: 600;
+}
+
+.style-btn[aria-pressed="mixed"]:not(:disabled) {
+  border-style: dashed;
+  background: #f3f4f6;
+}
+
+.style-btn[aria-pressed="mixed"]::after {
+  content: "·";
+  margin-left: 2px;
+  color: #6b7280;
 }
 
 .style-italic {
@@ -264,32 +305,111 @@ body {
 }
 
 .style-sep {
+  flex: 0 0 auto;
   width: 1px;
+  height: auto;
   align-self: stretch;
-  background: #e4e7eb;
   margin: 0 4px;
+  border: 0;
+  background: #e4e7eb;
 }
 
-.style-field {
+/* 字号：减 / 当前值 / 加。输入框直接显示选区生效的字号，混合时显示占位词。 */
+/* 组内细分隔（水平对齐 / 垂直对齐之间），只做视觉区分 */
+.style-sep-inline {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: #e4e7eb;
+}
+
+.style-size-input {
+  width: 44px;
+  padding: 3px 4px;
+  border: 1px solid #d0d5dc;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 12px;
+  text-align: center;
+}
+
+.style-size-input[data-mixed="true"]::placeholder {
+  color: #6b7280;
+}
+
+/* 小色板：预设几档，不做调色盘 */
+.style-menu-wrap {
+  display: inline-flex;
+}
+
+.style-color-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  line-height: 1.1;
+}
+
+.style-color-letter {
+  font-weight: 600;
+}
+
+.style-color-bar {
+  width: 16px;
+  height: 3px;
+  border-radius: 1px;
+  background: #1f2328;
+}
+
+.style-bg-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 12px;
-  color: #374151;
+  gap: 3px;
 }
 
-.style-field input[type="number"] {
-  width: 54px;
-  font: inherit;
+.style-bg-chip {
+  width: 13px;
+  height: 13px;
+  border: 1px solid #9ca3af;
+  border-radius: 3px;
+  background: #ffffff;
 }
 
-.style-field input[type="color"] {
-  width: 28px;
-  height: 24px;
-  padding: 0;
+.style-color-mixed {
+  background: repeating-linear-gradient(45deg, #9ca3af 0 3px, #f3f4f6 3px 6px);
+}
+
+.style-palette {
+  position: fixed;
+  z-index: 30;
+  display: grid;
+  grid-template-columns: repeat(6, 22px);
+  gap: 6px;
+  margin: 0;
+  padding: 8px;
   border: 1px solid #d0d5dc;
-  border-radius: 4px;
-  background: transparent;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 16%);
+}
+
+.style-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.style-swatch:hover {
+  border-color: #6b9bd2;
+}
+
+.style-mixed {
+  padding: 0 4px;
+  color: #6b7280;
+  font-size: 11px;
 }
 
 .error {

@@ -224,6 +224,8 @@ test('两个标签各自改一格并分别保存：各自磁盘只改那一行',
   await page.getByTestId('tab-book-b').waitFor({ timeout: 30_000 });
   await openItems(page);
   await typeInto(page, 'A3', 'beta');
+  // Ctrl+S 的 enabled 判据读渲染层快照：等这一笔真的记进主进程再按，否则会跟 IPC 抢跑。
+  await page.getByTestId('tab-dirty-book-b').waitFor({ timeout: 15_000 });
 
   // 在 B 上先存 B，再切回 A 存 A。
   await pressShortcut(page, 's');
@@ -363,6 +365,9 @@ test('A、B 都脏时关窗口：提示里两个工作簿都列出来', async (t
   await page.getByTestId('tab-book-b').waitFor({ timeout: 30_000 });
   await openItems(page);
   await typeInto(page, 'A2', 'beta');
+  // 关窗口读的是**主进程**的 dirty：等它真的收到这笔事务（脏标记出现）再关，
+  // 否则用例会跟 IPC 抢跑（值已经在引擎里，主进程还没来得及记脏）。
+  await page.getByTestId('dirty-badge').waitFor({ timeout: 15_000 });
 
   await app.evaluate(({ dialog }) => {
     globalThis.__messages = [];

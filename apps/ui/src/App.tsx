@@ -2,9 +2,7 @@ import {
   type CheckIssue,
   colName,
   type DiscardFeature,
-  MAX_FONT_SIZE_PT,
   type MergeSide,
-  MIN_FONT_SIZE_PT,
   type ReviewModel,
   type SheetSnapshot,
   type SortDirection,
@@ -110,6 +108,7 @@ import {
   sortTransaction,
 } from './grid-sort';
 import { type SelectionKind, type StyleCommand, styleTransactionForCommand } from './grid-style';
+import { toolbarStateOf } from './grid-toolbar';
 import {
   type HiddenSpan,
   hiddenSpans,
@@ -117,6 +116,7 @@ import {
   visibilityTransactionForCommand,
 } from './grid-visibility';
 import { ReviewDialog } from './ReviewDialog';
+import { StyleToolbar } from './StyleToolbar';
 import { nextSheetDir } from './sheet-names';
 import { UpdatePanel } from './UpdatePanel';
 import {
@@ -295,17 +295,6 @@ const CLOSED_FIND_VIEW: FindViewStore = {
 
 /** 没有筛选条件时的稳定空数组：memo 的依赖不会每次换个新引用。 */
 const NO_FILTERS: readonly ColumnFilter[] = [];
-
-const ALIGN_LABEL_KEYS = {
-  left: 'align.left',
-  center: 'align.center',
-  right: 'align.right',
-} as const;
-const VALIGN_LABEL_KEYS = {
-  top: 'valign.top',
-  middle: 'valign.middle',
-  bottom: 'valign.bottom',
-} as const;
 
 /**
  * 一个标签的视图状态（渲染层自己的，不是文档事实）：切走时存、切回来时恢复。
@@ -502,9 +491,6 @@ export function App(): JSX.Element {
   const adapterRef = useRef<GridAdapter | null>(null);
   /** 当前投影的网格（隐藏 / 取消隐藏要读它里面的 `hiddenRows` / `hiddenColumns`） */
   const gridRef = useRef<Grid | null>(null);
-  const sizeInputRef = useRef<HTMLInputElement | null>(null);
-  const colorInputRef = useRef<HTMLInputElement | null>(null);
-  const bgInputRef = useRef<HTMLInputElement | null>(null);
   /** 行内重命名的输入框：出现时聚焦（用户刚点了「重命名」，不是页面自己抢焦点）。 */
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   /** 键盘事件要读“面板开没开、是不是在二次确认”，而快捷键只在挂载时绑一次，所以留一份 ref。 */
@@ -805,6 +791,33 @@ export function App(): JSX.Element {
   }, []);
 
   const registry = useMemo(() => new CommandRegistry(context), [context]);
+
+  /**
+   * 工具栏按钮的统一入口：**按钮只是命令的另一种按法**，这里不实现任何格式逻辑。
+   *
+   * 两个细节：
+   * - 点完把焦点还给网格。按钮自己用 `mousedown.preventDefault()` 不拿焦点，这里再兜一次，
+   *   让"从公式栏 / 其它控件点过来"也能接着用键盘在原格上输入；
+   * - 筛选 / 排序会开浮层或确认框，那两种情况下焦点属于浮层，不能半路被网格抢走。
+   */
+  const runToolbarCommand = useCallback(
+    (id: CommandId, argument?: string): void => {
+      void (async () => {
+        await registry.run(id, argument);
+        if (
+          id === COMMAND_ID.filter ||
+          id === COMMAND_ID.sortAscending ||
+          id === COMMAND_ID.sortDescending
+        ) {
+          return;
+        }
+        if (conflictRef.current === null && reviewRef.current === null) {
+          adapterRef.current?.focusGrid();
+        }
+      })();
+    },
+    [registry],
+  );
 
   const saveStatus = useCallback((outcome: SaveOutcome): UiText => {
     if (outcome.status === 'ok') {
@@ -2325,6 +2338,17 @@ export function App(): JSX.Element {
   );
   gridRef.current = grid;
 
+  /**
+   * 工具栏的状态反射：选区 + 层叠样式 → 每个按钮的按下 / 未按下 / 混合。
+   *
+   * 复用现成的 150ms 选区轮询（`adapter.onSelectionChange` 更新 `selection`），不新增轮询；
+   * 样式变化时 `grid` 会随快照换引用，这份计算跟着重算。
+   */
+  const toolbarState = useMemo(
+    () => toolbarStateOf(grid?.cellStyles ?? {}, selection),
+    [grid, selection],
+  );
+
   /** 当前这张表的筛选条件（每张表自己一份，切表不串）。 */
   const activeFilters =
     activeSheet === null ? NO_FILTERS : (sheetFilters[activeSheet] ?? NO_FILTERS);
@@ -2777,200 +2801,13 @@ export function App(): JSX.Element {
           </div>
         )}
         {snapshot !== null && sheets.length > 0 && (
-          <div
-            className="stylebar"
-            data-testid="style-toolbar"
-            role="toolbar"
-            aria-label={t('style.toolbarAria')}
-          >
-            <button
-              type="button"
-              className="style-btn"
-              data-testid="style-bold"
-              title={t('style.boldTitle')}
-              aria-label={t('cmd.styleBold')}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => void registry.run(COMMAND_ID.styleBold)}
-            >
-              B
-            </button>
-            <button
-              type="button"
-              className="style-btn style-italic"
-              data-testid="style-italic"
-              title={t('style.italicTitle')}
-              aria-label={t('cmd.styleItalic')}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => void registry.run(COMMAND_ID.styleItalic)}
-            >
-              I
-            </button>
-            <button
-              type="button"
-              className="style-btn style-underline"
-              data-testid="style-underline"
-              title={t('style.underlineTitle')}
-              aria-label={t('cmd.styleUnderline')}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => void registry.run(COMMAND_ID.styleUnderline)}
-            >
-              U
-            </button>
-            <button
-              type="button"
-              className="style-btn style-strike"
-              data-testid="style-strike"
-              title={t('style.strikeTitle')}
-              aria-label={t('cmd.styleStrike')}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => void registry.run(COMMAND_ID.styleStrike)}
-            >
-              S
-            </button>
-            <button
-              type="button"
-              className="style-btn"
-              data-testid="style-wrap"
-              title={t('cmd.styleWrap')}
-              aria-label={t('cmd.styleWrap')}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => void registry.run(COMMAND_ID.styleWrap)}
-            >
-              {t('style.wrapShort')}
-            </button>
-            <span className="style-sep" />
-            <label className="style-field">
-              <span>{t('cmd.styleSize')}</span>
-              <input
-                ref={sizeInputRef}
-                type="number"
-                min={MIN_FONT_SIZE_PT}
-                max={MAX_FONT_SIZE_PT}
-                step={1}
-                defaultValue={12}
-                data-testid="style-size-input"
-                aria-label={t('cmd.styleSize')}
-              />
-            </label>
-            <button
-              type="button"
-              className="style-btn"
-              data-testid="style-size-apply"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() =>
-                void registry.run(COMMAND_ID.styleSize, sizeInputRef.current?.value ?? '')
-              }
-            >
-              {t('style.applySize')}
-            </button>
-            <span className="style-sep" />
-            <label className="style-field">
-              <span>{t('cmd.styleColor')}</span>
-              <input
-                ref={colorInputRef}
-                type="color"
-                defaultValue="#112233"
-                data-testid="style-color-input"
-                aria-label={t('cmd.styleColor')}
-              />
-            </label>
-            <button
-              type="button"
-              className="style-btn"
-              data-testid="style-color-apply"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() =>
-                void registry.run(COMMAND_ID.styleColor, colorInputRef.current?.value ?? '')
-              }
-            >
-              {t('style.applyColor')}
-            </button>
-            <label className="style-field">
-              <span>{t('cmd.styleBg')}</span>
-              <input
-                ref={bgInputRef}
-                type="color"
-                defaultValue="#ffffff"
-                data-testid="style-bg-input"
-                aria-label={t('cmd.styleBg')}
-              />
-            </label>
-            <button
-              type="button"
-              className="style-btn"
-              data-testid="style-bg-apply"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => void registry.run(COMMAND_ID.styleBg, bgInputRef.current?.value ?? '')}
-            >
-              {t('style.applyBg')}
-            </button>
-            <span className="style-sep" />
-            {(['left', 'center', 'right'] as const).map((align) => (
-              <button
-                key={align}
-                type="button"
-                className="style-btn"
-                data-testid={`style-align-${align}`}
-                title={t('style.alignTitle', { value: t(ALIGN_LABEL_KEYS[align]) })}
-                aria-label={t('style.alignAria', { value: t(ALIGN_LABEL_KEYS[align]) })}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => void registry.run(COMMAND_ID.styleAlign, align)}
-              >
-                {t(ALIGN_LABEL_KEYS[align])}
-              </button>
-            ))}
-            {(['top', 'middle', 'bottom'] as const).map((valign) => (
-              <button
-                key={valign}
-                type="button"
-                className="style-btn"
-                data-testid={`style-valign-${valign}`}
-                title={t('style.valignTitle', { value: t(VALIGN_LABEL_KEYS[valign]) })}
-                aria-label={t('style.valignAria', { value: t(VALIGN_LABEL_KEYS[valign]) })}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => void registry.run(COMMAND_ID.styleValign, valign)}
-              >
-                {t(VALIGN_LABEL_KEYS[valign])}
-              </button>
-            ))}
-            <span className="style-sep" />
-            <button
-              type="button"
-              className="style-btn"
-              data-testid="filter-open"
-              title={t('filter.openTitle')}
-              aria-label={t('filter.button')}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => void registry.run(COMMAND_ID.filter)}
-            >
-              {t('filter.button')}
-            </button>
-            <span className="style-sep" />
-            <div className="style-group">
-              <button
-                type="button"
-                className="style-btn"
-                data-testid="sort-ascending"
-                title={t('sort.ascendingTitle')}
-                aria-label={t('cmd.sortAscending')}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => void registry.run(COMMAND_ID.sortAscending)}
-              >
-                {t('sort.ascendingShort')}
-              </button>
-              <button
-                type="button"
-                className="style-btn"
-                data-testid="sort-descending"
-                title={t('sort.descendingTitle')}
-                aria-label={t('cmd.sortDescending')}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => void registry.run(COMMAND_ID.sortDescending)}
-              >
-                {t('sort.descendingShort')}
-              </button>
-            </div>
-          </div>
+          <StyleToolbar
+            state={toolbarState}
+            selectionKind={selection?.kind ?? null}
+            frozen={registry.isEnabled(COMMAND_ID.unfreezePanes)}
+            isEnabled={(id) => registry.isEnabled(id)}
+            onRun={runToolbarCommand}
+          />
         )}
         {filterBar !== null && (
           <div className="filter-bar" data-testid="filter-indicator">
