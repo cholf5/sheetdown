@@ -1,4 +1,11 @@
-import { colName, MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT, type Transaction } from '@sheetdown/model';
+import {
+  colName,
+  MAX_FONT_SIZE_PT,
+  type MergeSide,
+  MIN_FONT_SIZE_PT,
+  type SheetSnapshot,
+  type Transaction,
+} from '@sheetdown/model';
 import { type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   COMMAND_ID,
@@ -11,10 +18,21 @@ import type {
   ImportRequest,
   ImportSummary,
   OpenOutcome,
+  SaveConflict,
   SaveOutcome,
   WorkbookSnapshot,
 } from '../../desktop/src/shared/ipc';
+import { type ConflictConfirmation, ConflictDialog } from './ConflictDialog';
 import { CommandRegistry } from './commands';
+import {
+  allSidesOf,
+  type ConflictChoices,
+  type ConflictPanel,
+  chooseSide,
+  completeOf,
+  conflictPanelOf,
+  mergeChoicesOf,
+} from './conflict-panel';
 import { appendCount, appendedColumns, appendRowsTransaction } from './grid-extent';
 import { a1Of, recalculatedDirtyCells } from './grid-formula';
 import { type Grid, sheetTitle, toGrid } from './grid-projection';
@@ -112,6 +130,12 @@ export function App(): JSX.Element {
    * 所以它不进快照、不进 dirty，重开窗口就回到默认的一格草稿列。
    */
   const [draftColumns, setDraftColumns] = useState<Record<string, number>>({});
+  /** 冲突面板：`null` = 没打开。面板的条目由 `conflict-panel.ts` 投影，选边状态留在这里。 */
+  const [conflictPanel, setConflictPanel] = useState<ConflictPanel | null>(null);
+  const [conflictChoices, setConflictChoices] = useState<ConflictChoices>({});
+  const [conflictConfirm, setConflictConfirm] = useState<ConflictConfirmation | null>(null);
+  const [conflictError, setConflictError] = useState<string | null>(null);
+  const [conflictBusy, setConflictBusy] = useState(false);
   const workbookDirRef = useRef<string | null>(null);
 
   // 命令的 `enabled` 与快捷键匹配要读"现在"的状态，所以状态同时留在 ref 里。
@@ -128,6 +152,9 @@ export function App(): JSX.Element {
   const sizeInputRef = useRef<HTMLInputElement | null>(null);
   const colorInputRef = useRef<HTMLInputElement | null>(null);
   const bgInputRef = useRef<HTMLInputElement | null>(null);
+  /** 键盘事件要读“面板开没开、是不是在二次确认”，而快捷键只在挂载时绑一次，所以留一份 ref。 */
+  const conflictRef = useRef<{ readonly confirming: boolean } | null>(null);
+  conflictRef.current = conflictPanel === null ? null : { confirming: conflictConfirm !== null };
 
   const applySnapshot = useCallback((next: WorkbookSnapshot | null) => {
     // 换了一个 workbook：加列拓出来的宽度不再属于新文档（D 列存不存在是每张表自己的事）。
@@ -204,6 +231,113 @@ export function App(): JSX.Element {
     },
     [applySnapshot],
   );
+
+  /** 开面板：条目从单元三元投影出来，选边状态一律清空（**没有默认边**）。 */
+  const openConflict = useCallback((conflict: SaveConflict, sheets: readonly SheetSnapshot[]) => {
+    const panel = conflictPanelOf({ units: conflict.units, sheets });
+    setConflictConfirm(null);
+    setConflictError(null);
+    setConflictBusy(false);
+    setConflictChoices({});
+    if (panel.items.length === 0) {
+      setConflictPanel(null);
+      setStatus('文件在保存前又被改过，但拿不到逐个单元的对比：重新加载或再存一次。');
+      return;
+    }
+    setConflictPanel(panel);
+  }, []);
+
+  const closeConflict = useCallback(() => {
+    setConflictPanel(null);
+    setConflictChoices({});
+    setConflictConfirm(null);
+    setConflictError(null);
+    setConflictBusy(false);
+  }, []);
+
+  const chooseConflictSide = useCallback((key: string, side: MergeSide) => {
+    setConflictChoices((current) => chooseSide(current, key, side));
+  }, []);
+
+  /** 快捷项：把每一项**显式**写成一个边，不是“其余按默认算”。 */
+  const chooseAllConflictSides = useCallback(
+    (side: MergeSide) => {
+      if (conflictPanel === null) return;
+      setConflictChoices(allSidesOf(conflictPanel, side));
+    },
+    [conflictPanel],
+  );
+
+  /** 确认：调和 → 回到保存。漏选不会走到这里（按钮是灰的），到了也会被 `ReconcileChoiceError` 挡住。 */
+  const submitConflictMerge = useCallback(async (): Promise<void> => {
+    const panel = conflictPanel;
+    if (panel === null || conflictBusy) return;
+    if (!completeOf(panel, conflictChoices)) return;
+    setConflictBusy(true);
+    setConflictError(null);
+    const outcome = await window.sheetdown.resolveMerge(mergeChoicesOf(panel, conflictChoices));
+    if (outcome.snapshot !== null) applySnapshot(outcome.snapshot);
+    if (outcome.status === 'ok') {
+      setConflictBusy(false);
+      closeConflict();
+      const written = outcome.summary.written.length;
+      const absorbed =
+        outcome.merged.absorbed > 0 ? `，吸收外部改动 ${outcome.merged.absorbed} 处` : '';
+      setStatus(
+        `已按选择处理 ${outcome.merged.conflicts} 处冲突并保存` +
+          (written === 0 ? '（没有需要写的变化）' : `（写入 ${written} 个文件）`) +
+          absorbed,
+      );
+      return;
+    }
+    if (outcome.status === 'conflict') {
+      // 调和之后又一次撞上冲突：重新开面板，不把用户刚做的选择静默当成没发生。
+      setConflictBusy(false);
+      openConflict(outcome.conflict, outcome.snapshot.sheets);
+      return;
+    }
+    setConflictBusy(false);
+    setConflictError(codeText(outcome.code, outcome.message));
+  }, [conflictPanel, conflictChoices, conflictBusy, applySnapshot, closeConflict, openConflict]);
+
+  /** 冲突面板的“重新加载（丢弃本地）”：走 Document 的 `resolveReload()`（不是重新打开）。 */
+  const submitConflictReload = useCallback(async (): Promise<void> => {
+    if (conflictBusy) return;
+    setConflictBusy(true);
+    setConflictError(null);
+    const outcome = await window.sheetdown.resolveReload();
+    setConflictBusy(false);
+    if (outcome.status === 'ok') {
+      applySnapshot(outcome.snapshot);
+      closeConflict();
+      setStatus('已重新加载：本地改动丢弃了，磁盘上的文件没有动过。');
+      return;
+    }
+    setConflictError(codeText(outcome.code, outcome.message));
+  }, [conflictBusy, applySnapshot, closeConflict]);
+
+  /** 冲突面板的“保留本地（覆盖磁盘）”：同一条保存路径，只跳过冲突闸门。 */
+  const submitConflictKeepMine = useCallback(async (): Promise<void> => {
+    if (conflictBusy) return;
+    setConflictBusy(true);
+    setConflictError(null);
+    const outcome = await window.sheetdown.resolveKeepMine();
+    if (outcome.snapshot !== null) applySnapshot(outcome.snapshot);
+    if (outcome.status === 'ok') {
+      setConflictBusy(false);
+      closeConflict();
+      const files = outcome.summary.written.join('、');
+      setStatus(`已用本地覆盖磁盘：${files === '' ? '没有需要写的文件' : files}`);
+      return;
+    }
+    if (outcome.status === 'conflict') {
+      setConflictBusy(false);
+      openConflict(outcome.conflict, outcome.snapshot.sheets);
+      return;
+    }
+    setConflictBusy(false);
+    setConflictError(codeText(outcome.code, outcome.message));
+  }, [conflictBusy, applySnapshot, closeConflict, openConflict]);
 
   const beginImport = useCallback(async (): Promise<void> => {
     const outcome = await window.sheetdown.importXlsx();
@@ -430,6 +564,11 @@ export function App(): JSX.Element {
       );
       const outcome = await window.sheetdown.save();
       if (outcome.snapshot !== null) applySnapshot(outcome.snapshot);
+      // 冲突面板不在这里开：主进程统一推送（命令与菜单两条路径共用一处）。
+      if (outcome.status === 'conflict') {
+        setStatus(outcome.code === null ? outcome.message : `${outcome.code}：${outcome.message}`);
+        return;
+      }
       const verdict = saveStatus(outcome);
       setStatus(
         recalculated === 0 ? verdict : `${recalculated} 个公式格的值被重算改动；${verdict}`,
@@ -494,6 +633,11 @@ export function App(): JSX.Element {
       setImportName(request.name);
       setImportError(null);
     });
+    // 菜单发起的保存撞上冲突：那条路径没有调用方接返回值，面板由推送打开。
+    const unsubscribeConflict = window.sheetdown.onSaveConflict((conflict) => {
+      if (!alive) return;
+      openConflict(conflict, stateRef.current.snapshot?.sheets ?? []);
+    });
     // 这个窗口是导入出来的：取一次丢弃报告（取完主进程就删，不会跟着目录长期留着）。
     void window.sheetdown.getImportReport().then((report) => {
       if (alive && report !== null) setImportReport(report);
@@ -506,8 +650,9 @@ export function App(): JSX.Element {
       unsubscribe();
       unsubscribeNotice();
       unsubscribePlan();
+      unsubscribeConflict();
     };
-  }, [applySnapshot]);
+  }, [applySnapshot, openConflict]);
 
   useEffect(() => {
     // **捕获阶段**拦下我们的快捷键：网格引擎自己也有一批同名的键位（Ctrl+R 是"向右填充"、
@@ -517,10 +662,21 @@ export function App(): JSX.Element {
       // Esc 在拖拽中 = “这次不算”：宽度 / 高度回到起始值，不发事务。
       // 不进命令表：它还有“取消编辑”等引擎语义，这里只标一旗，不吞键。
       if (event.key === 'Escape') adapterRef.current?.cancelPendingResize();
+      // 冲突面板是模态的：Esc 先收二次确认，再收起面板（分歧还在，下次保存会再弹）。
+      const conflict = conflictRef.current;
+      if (conflict !== null && event.key === 'Escape') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (conflict.confirming) setConflictConfirm(null);
+        else setConflictPanel(null);
+        return;
+      }
       const id = registry.matchShortcut(event);
       if (id !== null) {
         event.preventDefault();
         event.stopImmediatePropagation();
+        // 面板开着的时候，快捷键一律不跑：在冲突没有落定之前重存 / 重载只会把状态越绕越乱。
+        if (conflictRef.current !== null) return;
         void registry.run(id);
         return;
       }
@@ -1041,6 +1197,27 @@ export function App(): JSX.Element {
               : '加行 / 加列不需要选区；隐藏与取消隐藏要先点列标或行号'}
           </p>
         </div>
+      )}
+
+      {conflictPanel !== null && (
+        <ConflictDialog
+          panel={conflictPanel}
+          choices={conflictChoices}
+          confirming={conflictConfirm}
+          busy={conflictBusy}
+          error={conflictError}
+          onChoose={chooseConflictSide}
+          onAll={chooseAllConflictSides}
+          onConfirmMerge={() => void submitConflictMerge()}
+          onAskConfirm={(kind) => {
+            setConflictError(null);
+            setConflictConfirm(kind);
+          }}
+          onCancelConfirm={() => setConflictConfirm(null)}
+          onResolveReload={() => void submitConflictReload()}
+          onResolveKeepMine={() => void submitConflictKeepMine()}
+          onDismiss={closeConflict}
+        />
       )}
 
       {importRequest !== null && (
