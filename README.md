@@ -94,7 +94,7 @@ npm run e2e          # 构建 + Playwright 的 Electron e2e（Linux CI 里用 xv
 npm run dist:win     # Windows：NSIS 安装包 + 免安装 zip
 npm run dist:mac     # macOS：dmg（arm64）
 npm run dist:linux   # Linux：AppImage
-npm run e2e:packaged # 打包 → 解 zip → 用解出来的 exe 跑冒烟
+npm run e2e:packaged # 打包 → 从 zip / AppImage / dmg 取出可执行文件 → 跑冒烟
 ```
 
 `npm run verify` 串起依赖自检 / typecheck / lint / 单测 / 黄金用例；e2e 与打包各自一条，

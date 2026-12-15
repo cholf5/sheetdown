@@ -4,7 +4,7 @@
 没有 GitHub Release，也没有签名与公证（见 [不做的事](#不做的事)）。
 
 打包是一次性的、可复现的本地动作：`npm run dist:win` 产出一个 NSIS 安装包与一个免安装 zip，
-`npm run e2e:packaged` 会把 zip 解开、用它里面的 exe 跑一遍冒烟。没有任何一步需要 token 或证书。
+`npm run e2e:packaged` 会把当前平台的正式产物（win: zip / linux: AppImage / mac: dmg）取出可执行文件跑一遍冒烟。没有任何一步需要 token 或证书。
 
 ## 命令
 
@@ -15,7 +15,7 @@
 | `npm run dist:win` | Windows：`Sheetdown-0.1.0-alpha.1-setup-x64.exe` + `Sheetdown-0.1.0-alpha.1-win.zip` |
 | `npm run dist:mac` | macOS：`.dmg`（arm64，未签名未公证） |
 | `npm run dist:linux` | Linux：`.AppImage` |
-| `npm run e2e:packaged` | 构建 → 打包 → 解 zip → **用解出来的 exe** 跑打包冒烟 |
+| `npm run e2e:packaged` | 构建 → 打包（win: nsis+zip / mac: dmg / linux: AppImage）→ 从产物里取出可执行文件 → **用产物**跑打包冒烟 |
 
 产物全部落在 `apps/desktop/release/`，已 gitignore。版本号只有一个来源：`apps/desktop/package.json`
 的 `version`；打包配置里没有第二个版本字面量。
@@ -39,7 +39,7 @@ zip 的 76 个条目里，除了 asar 就是 Electron 自己的运行时：`Shee
 `tsconfig*.json`、`*.map`。这是白名单（`files: [out/**, package.json]`）而不是黑名单——
 以后往仓库里加目录，默认是进不去的。
 
-`npm run e2e:packaged` 会**自动断言这一条**：它把 zip 的条目全列出来，逐条比对黑名单，命中就报错
+`npm run e2e:packaged` 会**自动断言这一条**：它把产物的条目全列出来，逐条比对黑名单，命中就报错
 （`scripts/e2e-packaged.mjs` 的 `FORBIDDEN` 表）。所以"不小心把源码打进包里"不会靠人眼发现。
 
 两处可以更小，但这一轮没动：
@@ -81,18 +81,38 @@ zip 的 76 个条目里，除了 asar 就是 Electron 自己的运行时：`Shee
 
 ## 自动验证：`npm run e2e:packaged`
 
-这不是"打包完再跑一遍开发版"，跑的是**产物解出来的那个 exe**：
+这不是"打包完再跑一遍开发版"，跑的是**从产物里取出来的那个可执行文件**。三个平台取的都是
+真正会发给用户的包，而不是 `--dir` 的未打包目录：
 
-1. 构建 → `electron-builder --win zip`；
-2. 用 PowerShell 的 `ZipFile` 列条目、比对"不该进去的东西"、解到临时目录；
-3. `_electron.launch({ executablePath: <解出来的 Sheetdown.exe>, cwd: <临时目录> })`；
-4. 断言四件事：`app.isPackaged === true` 且 `app.getAppPath()` 以 `app.asar` 结尾（真的在 asar 里跑）、
-   空状态能画出来（preload 没丢）、打开现造 fixture 读到 `B2 = 史莱姆`、改 A2 → `Ctrl+S` →
-   磁盘上**只有那一行变了**（表头与其余行逐字节相同）。
+| 平台 | 产物 | 怎么取出来 | 启动的路径 |
+| --- | --- | --- | --- |
+| Windows | `*-win.zip`（同一次还产 nsis） | PowerShell `ZipFile` 列条目 + 解到临时目录 | `Sheetdown.exe` |
+| Linux | `*.AppImage` | AppImage 自带的 `--appimage-extract`（不需要 FUSE） | `squashfs-root/sheetdown` |
+| macOS | `*.dmg`（arm64） | `hdiutil` 只读挂载 → `cp -R` 出 `.app` → ad-hoc 签名 | `Sheetdown.app/Contents/MacOS/Sheetdown` |
+
+取出之前会先断言"不该进去的东西"（`src/`、`test/`、`e2e/`、`node_modules/`、`.git/`、`docs/`、
+`spec/`、`tsconfig`、`*.test.mjs`）一个都不在，并且 `resources/app.asar` 在。
+
+然后 `_electron.launch({ executablePath, cwd: <临时目录> })`，断言四件事：
+`app.isPackaged === true` 且 `app.getAppPath()` 以 `app.asar` 结尾（真的在 asar 里跑）、
+空状态能画出来（preload 没丢）、打开现造 fixture 读到 `B2 = 史莱姆`、改 A2 → `Ctrl/Cmd+S` →
+磁盘上**只有那一行变了**（表头与其余行逐字节相同，CRLF 行尾不被洗掉）。
 
 这一条能抓住"开发能跑、打包后白屏"的绝大多数形态：preload 路径错、资源用绝对路径、
 asar 里读不到文件、写盘路径依赖 cwd。抓不住的：安装程序本身的 UI、快捷方式、卸载残留——
 那些只能人眼过。
+
+**跳过策略**：`packaged.test.mjs` 只在"不在 CI、且没有指定 `SHEETDOWN_PACKAGED_APP`"时跳过
+（开发态 `npm run e2e` 不该因为没打包而红）。**CI 里没有产物就是失败**，另有一条断言句专门
+盯这件事——一条永远 SKIP 的测试等于不存在，不能靠人记得它没跑。
+
+### macOS：为什么 CI 里要 ad-hoc 签名
+
+dmg 是 `identity: null` 构建出来的，**对用户来说仍然未签名**，Gatekeeper 行为不变（见下一节）。
+但 Apple Silicon 上，完全没有代码签名的可执行文件会被内核直接拒绝（进程被 `SIGKILL`，不是弹窗），
+连冒烟都起不来。`scripts/e2e-packaged.mjs` 在挂载出来的只读 dmg 上拷一份 `.app` 到临时目录，
+对**这份副本**做 `codesign --force --deep --sign -`，然后再启动。它验证的是 dmg 里的字节，
+ad-hoc 签名只绕过 CI 沙箱的 exec 限制，不改变发行语义，也**不是**公证。
 
 ## 手工验证：安装 → 启动 → 打开 → 保存
 
@@ -144,6 +164,8 @@ Get-FileHash apps\desktop\release\Sheetdown-0.1.0-alpha.1-setup-x64.exe -Algorit
 **macOS**：dmg 未签名、未公证（`identity: null`、`notarize: false`）。用户第一次打开会看到
 「无法打开，因为 Apple 无法检查其是否包含恶意软件」，或者「Sheetdown 已损坏，无法打开」。
 原因只有一条：**没有 Developer ID 证书，也没有送 Apple 公证**——不是构建坏了。
+CI 里的打包冒烟会给临时副本做 ad-hoc 签名，那只是为了在 Apple Silicon 上能 exec，
+**不会**出现在上传的 dmg 里，也不改变用户看到的行为（见上一节）。
 
 绕过方式（写进 README，不藏在 issue 里）：Finder 里右键 →「打开」→ 再点「打开」；
 或者 `xattr -dr com.apple.quarantine /Applications/Sheetdown.app`。注意 macOS 15 之后
@@ -164,27 +186,46 @@ Intel 机器跑不了，得等签名那一轮一起补 x64。
 
 **待品牌。** 谁有正式素材，直接替换，不需要改打包配置。
 
-## CI
+## CI 里验什么、哪些没验、为什么
 
-`.github/workflows/package.yml`，与 `ci.yml` 完全分开的一个 job：
+两个 workflow 分工明确：`ci.yml` 管"代码对不对"，`package.yml` 管"发出去的那个包能不能跑"。
 
-- 三平台矩阵（`windows-latest` / `macos-latest` / `ubuntu-latest`），只 `npm ci` + `npm run build`
-  + `npm run dist`，然后 `upload-artifact`；
-- **不发布、不签名、不接自动更新**：没有 `GH_TOKEN`，没有 `publish` 配置，没有 tag 触发；
-- artifact 名：`sheetdown-windows-latest` / `sheetdown-macos-latest` / `sheetdown-ubuntu-latest`，
-  产物在包里展开（exe+zip / dmg / AppImage）。
+### `ci.yml`
 
-打包**不在** `npm run verify` 里，也不在 `ci.yml` 的 verify / e2e 里：verify 是"代码对不对"，
-打包是"能不能装"，混在一起会让每次 push 都多等几分钟，而且失败了也说不清是谁的问题。
-需要包的时候手动 `workflow_dispatch`，或者本地 `npm run dist:win`。
+- **`verify (windows / macos / ubuntu)`**：`npm ci` → build → typecheck → lint → deps → 单测 →
+  黄金用例 → `sd fmt --check`。三个平台都跑；macOS 的 `git commit` 也要显式带身份
+  （`scripts/check-fmt.mjs` 里用 `git -c user.name=... -c user.email=...`，runner 上没有全局身份）。
+- **`e2e (windows / macos / ubuntu)`**：真启动 Electron 跑**全量开发态 e2e**（含这次新加的
+  `platform.test.mjs`）。Linux 用 `xvfb-run`；macOS 的快捷键由 `apps/desktop/e2e/shortcuts.mjs`
+  统一成 `Meta`（渲染层的 `CmdOrCtrl` 只认 metaKey），写死 `Control` 的用例在 macOS 上会什么都不按。
+  用例顺序执行（`--test-concurrency=1`）：并行时"重算窗口关没关"这类时间断言会偶发读到中间态。
 
-CI 上的两处特判，都有原因：
+### `package.yml`
 
-- `electronDist: ../../node_modules/electron/dist`——直接用 `npm ci` 装好的 Electron，
-  不走 `@electron/get` 的下载路径。打包机常常拉不到 GitHub Release（本机实测会挂在那儿不动），
-  而这份 dist 本来就在。
-- Linux 没用 `--dir` 起图形界面跑冒烟：AppImage 要 FUSE，容器里通常没有。打包冒烟在 Windows 上做，
-  另外两个平台只保证"能产出产物"。
+- **`package + packaged smoke (windows / macos / ubuntu)`**：同一个 job 里 build → 当前平台正式产物
+  （`scripts/e2e-packaged.mjs` 先 `require('electron')`：electron@45 在第一次 require 时才下载
+  `node_modules/electron/dist`，而 electron-builder 只认磁盘路径，不先落实就会报 `electronDist` 不存在）
+  → 从 zip / AppImage / dmg 取可执行文件 → 跑 `packaged.test.mjs`。**没有 SKIP 这条路**：
+  CI 里 `SHEETDOWN_PACKAGED_APP` 缺失会直接断言失败。产出的 exe/zip/dmg/AppImage 再 upload-artifact。
+- 触发只有 `push main` 与 `workflow_dispatch`：PR 上不烧三台重 runner 的分钟数；PR 的正确性由
+  `ci.yml` 的 e2e 保证，"包能不能跑"在合入 main 后立刻会被验。
+
+### 时区不是默认值
+
+runner 默认 UTC。`verify` 与 `e2e` 的矩阵给三个平台各配一个非 UTC 时区
+（`Pacific/Kiritimati` +14、`Asia/Kolkata` +5:30、`America/Los_Angeles` −8），
+`TZ` 设在 job 级。这样 xlsx 日期"按 UTC 文本化"的用例在非 UTC 下也真的被跑到，
+而不是在 UTC 上永远看不出本机时区泄漏。
+
+### 已知没验的（以及为什么）
+
+| 没验的 | 为什么 | 替代验证 |
+| --- | --- | --- |
+| 安装程序 UI、快捷方式、卸载残留 | 需要人眼 + 桌面会话；CI 里静默装一次得到的信号很弱 | `docs/build.md` 的"手工验证"一节（Windows 25H2 实测过 NSIS 安装/卸载） |
+| macOS 下载后的 Gatekeeper 行为 | CI 刚打出来的 dmg 没有 quarantine 属性，模拟不了"用户从浏览器下载" | 文档写清实际提示与 `xattr` 绕过；签名/公证在发布轮 |
+| 真实 Intel Mac | `macos-latest` 是 arm64，产物也只有 arm64 | 发布前补 x64 构建；现在只有 arm64 的 dmg |
+| 真实文件系统（网络盘、FAT32、大小写不敏感 Linux 卷） | runner 的卷类型固定 | `platform.test.mjs` 显式断言"卷的敏感度与平台默认一致"，变了就先红 |
+| 性能基准、自动更新、i18n | 明确不在这一轮 | — |
 
 ## 不做的事
 
