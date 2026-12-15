@@ -55,10 +55,19 @@ function sortedSheets(snapshot: { sheets: ReadonlyMap<string, SheetSnapshot> }):
 function payloadOf(document: Document, dir: string, check: CheckReport): WorkbookSnapshot {
   const snapshot = document.snapshot();
   const sheets = sortedSheets(snapshot);
+  const dirty = [...document.dirtyUnits()];
 
   const styles: Record<string, ResolvedSheetStyle> = {};
   for (const sheet of sheets) {
     styles[sheet.dir] = resolveSheetStyle(sheet.rules, sheet.extent);
+  }
+
+  // 现在不能用的目录名 = 快照里的 sheet + 结构 dirty 里的名字（删掉的、改名前的旧名）。
+  // `dirtyUnits()` 的 `sheet:<目录名>` 是这里唯一能看见 baseline 的口子：渲染层看不到磁盘，
+  // 而"删了又新建同名"必须撞在 `save/dir-taken` 之前。
+  const reserved = new Set(sheets.map((sheet) => sheet.dir));
+  for (const unit of dirty) {
+    if (unit.startsWith('sheet:')) reserved.add(unit.slice('sheet:'.length));
   }
 
   return {
@@ -68,7 +77,8 @@ function payloadOf(document: Document, dir: string, check: CheckReport): Workboo
     sheets,
     styles,
     check,
-    dirty: [...document.dirtyUnits()],
+    dirty,
+    reservedSheetDirs: [...reserved].sort(),
   };
 }
 

@@ -44,6 +44,7 @@ import {
   type VisibilityCommand,
   visibilityTransactionForCommand,
 } from './grid-visibility';
+import { nextSheetDir } from './sheet-names';
 import { UpdatePanel } from './UpdatePanel';
 import { createGridAdapter, type GridAdapter, type SheetdownSelection } from './univer/adapter';
 
@@ -121,6 +122,23 @@ export function App(): JSX.Element {
     readonly y: number;
     readonly kind: SelectionKind | null;
   } | null>(null);
+  /** 侧栏 sheet 的右键菜单：重命名 / 删除（同样是我们自己的菜单） */
+  const [sheetMenu, setSheetMenu] = useState<{
+    readonly x: number;
+    readonly y: number;
+    readonly dir: string;
+  } | null>(null);
+  /** 行内重命名：只编辑一张表；`error` 来自 Document 的拒单（原样显示） */
+  const [renaming, setRenaming] = useState<{
+    readonly dir: string;
+    readonly value: string;
+    readonly error: string | null;
+    readonly busy: boolean;
+  } | null>(null);
+  /** 待确认删除的 sheet 目录名；`null` = 没有确认框 */
+  const [deleting, setDeleting] = useState<string | null>(null);
+  /** 新建 / 删除正在进行：挡住连点（事务本身是原子的，这里只是别让界面叠两笔） */
+  const [sheetBusy, setSheetBusy] = useState(false);
   /** 当前选区（公式栏要跟着它走）：只用来显示，不参与任何判定 */
   const [selection, setSelection] = useState<SheetdownSelection | null>(null);
   /**
@@ -153,6 +171,8 @@ export function App(): JSX.Element {
   const sizeInputRef = useRef<HTMLInputElement | null>(null);
   const colorInputRef = useRef<HTMLInputElement | null>(null);
   const bgInputRef = useRef<HTMLInputElement | null>(null);
+  /** 行内重命名的输入框：出现时聚焦（用户刚点了「重命名」，不是页面自己抢焦点）。 */
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
   /** 键盘事件要读“面板开没开、是不是在二次确认”，而快捷键只在挂载时绑一次，所以留一份 ref。 */
   const conflictRef = useRef<{ readonly confirming: boolean } | null>(null);
   conflictRef.current = conflictPanel === null ? null : { confirming: conflictConfirm !== null };
@@ -215,20 +235,27 @@ export function App(): JSX.Element {
     [applySnapshot],
   );
 
+  /**
+   * 事务结果落地。成功时返回这笔事务的 warnings（可能是空数组），拒单 / 出错返回 `null`。
+   *
+   * 返回值这样分是因为 `sheet.rename` 会带 warnings（旧目录名仍被公式引用）：调用方要能把它
+   * 拼进自己那句结论里，而不是被覆盖掉。`null` 同时就是"没成功"。
+   */
   const reportApply = useCallback(
-    (outcome: ApplyOutcome): boolean => {
+    (outcome: ApplyOutcome): readonly string[] | null => {
       if (outcome.status === 'ok') {
         applySnapshot(outcome.snapshot);
-        setStatus(null);
-        return true;
+        if (outcome.warnings.length > 0) setStatus(outcome.warnings.join('；'));
+        else setStatus(null);
+        return outcome.warnings;
       }
       if (outcome.status === 'rejected') {
         const first = outcome.problems[0];
         setStatus(`这笔改动没通过校验：${first?.message ?? '未知原因'}`);
-        return false;
+        return null;
       }
       setStatus(outcome.message);
-      return false;
+      return null;
     },
     [applySnapshot],
   );
@@ -395,6 +422,27 @@ export function App(): JSX.Element {
     setStatus(codeText(outcome.code, outcome.message));
   }, []);
 
+  /**
+   * 新建 workbook：主进程选位置、写 `index.sd`、在**这个窗口**打开它。
+   *
+   * 有未保存改动时是主进程弹的确认框（与关窗 / 重新加载同一个守卫）；取消则什么都没建。
+   * 新建出来的 workbook **没有表**（`sd init` 的口径），所以状态栏要接着说下一步。
+   */
+  const runNewWorkbook = useCallback(async (): Promise<void> => {
+    const outcome = await window.sheetdown.newWorkbook();
+    if (outcome.status === 'ok') {
+      applySnapshot(outcome.snapshot);
+      setMessage(null);
+      setStatus(`已新建 workbook「${outcome.snapshot.title}」：还没有表，点左侧「新建表」开始。`);
+      return;
+    }
+    if (outcome.status === 'canceled') {
+      setStatus(outcome.reason === 'dirty' ? '新建已取消：还有未保存的改动。' : '新建已取消。');
+      return;
+    }
+    setMessage(codeText(outcome.code, outcome.message));
+  }, [applySnapshot]);
+
   const runStyle = useCallback(
     async (command: StyleCommand, argument?: string): Promise<void> => {
       const current = stateRef.current;
@@ -419,7 +467,10 @@ export function App(): JSX.Element {
         return;
       }
       const outcome = await applyTransaction(result.transaction);
-      if (reportApply(outcome)) setStatus(`已更新 ${result.selector} 的样式`);
+      const warnings = reportApply(outcome);
+      if (warnings !== null) {
+        setStatus([`已更新 ${result.selector} 的样式`, ...warnings].join('；'));
+      }
     },
     [applyTransaction, reportApply],
   );
@@ -447,7 +498,8 @@ export function App(): JSX.Element {
         return;
       }
       const outcome = await applyTransaction(result.transaction);
-      if (reportApply(outcome)) setStatus(result.message);
+      const warnings = reportApply(outcome);
+      if (warnings !== null) setStatus([result.message, ...warnings].join('；'));
     },
     [applyTransaction, reportApply],
   );
@@ -468,7 +520,8 @@ export function App(): JSX.Element {
         return;
       }
       const outcome = await applyTransaction(result.transaction);
-      if (reportApply(outcome)) setStatus(result.message);
+      const warnings = reportApply(outcome);
+      if (warnings !== null) setStatus([result.message, ...warnings].join('；'));
     },
     [applyTransaction, reportApply],
   );
@@ -512,11 +565,17 @@ export function App(): JSX.Element {
       const firstNewRow =
         stateRef.current.snapshot?.sheets.find((it) => it.dir === sheet)?.extent?.rows ?? 0;
       const outcome = await applyTransaction(appendRowsTransaction(sheet, count));
-      if (reportApply(outcome)) {
+      const warnings = reportApply(outcome);
+      if (warnings !== null) {
         // 加行之后把光标送到第一行新增行上：接下来直接敲字就是录新数据，
         // 不用用户自己再在网格里找回那一行（形状变了会整份重建，选区会回 A1）。
         adapterRef.current?.selectCell(firstNewRow, 0);
-        setStatus(`已在末尾加 ${count} 行（空行本身也会存盘：它就是 data.tsv 里的一行）`);
+        setStatus(
+          [
+            `已在末尾加 ${count} 行（空行本身也会存盘：它就是 data.tsv 里的一行）`,
+            ...warnings,
+          ].join('；'),
+        );
       }
     },
     [applyTransaction, reportApply],
@@ -544,6 +603,118 @@ export function App(): JSX.Element {
     );
   }, []);
 
+  /**
+   * 新建表：默认名 `Sheet1` / `Sheet2` …，跳过快照里与磁盘上还占着的名字。
+   *
+   * 一笔 `sheet.create` 事务，不直接动磁盘：进 dirty，`Ctrl/Cmd+S` 才落盘。新建 / 删除会改变
+   * 形状，`applySnapshot` 之后网格整份重建；这里再把焦点切到新表。
+   */
+  const createSheet = useCallback(async (): Promise<void> => {
+    const snapshot = stateRef.current.snapshot;
+    if (snapshot === null || sheetBusy) return;
+    const name = nextSheetDir(snapshot.reservedSheetDirs);
+    setSheetBusy(true);
+    const outcome = await applyTransaction({ ops: [{ op: 'sheet.create', sheet: name }] });
+    setSheetBusy(false);
+    const warnings = reportApply(outcome);
+    if (warnings === null) return;
+    setActiveSheet(name);
+    setStatus([`已新建表 ${name}（未保存，Ctrl/Cmd+S 保存后生效）`, ...warnings].join('；'));
+  }, [applyTransaction, reportApply, sheetBusy]);
+
+  const beginRename = useCallback((dir: string): void => {
+    const sheet = stateRef.current.snapshot?.sheets.find((candidate) => candidate.dir === dir);
+    if (sheet === undefined) return;
+    setSheetMenu(null);
+    setDeleting(null);
+    // 预填**目录名**而不是显示名：`sheet.rename` 改的是目录（身份），`meta.name` 只是跟着同步。
+    // 显示名叫"道具"、目录叫 items 的表，如果预填显示名，"直接点确定"就会顺手改掉目录名。
+    setRenaming({ dir, value: dir, error: null, busy: false });
+  }, []);
+
+  /**
+   * 提交重命名。`sheet.rename` 改的是**目录名**（sheet 身份），有 `meta.name` 时一并同步。
+   *
+   * 重名先在这里挡一次：快照 + 磁盘上还没腾出来的旧名（`reservedSheetDirs`），不分大小写。
+   * 名字字符 / 保留名的判据不在渲染层复制——拒单里带着 `sheetNameProblem` 的原话，原样显示。
+   */
+  const submitRename = useCallback(async (): Promise<void> => {
+    const current = renaming;
+    if (current === null || current.busy) return;
+    if (current.value === current.dir) {
+      setRenaming(null);
+      return;
+    }
+
+    const taken = new Set(stateRef.current.snapshot?.reservedSheetDirs ?? []);
+    taken.delete(current.dir);
+    const clash = [...taken].find((name) => name.toLowerCase() === current.value.toLowerCase());
+    if (clash !== undefined) {
+      setRenaming({ ...current, error: `这个名字已经被占用了：${clash}` });
+      return;
+    }
+
+    setRenaming({ ...current, busy: true, error: null });
+    const outcome = await applyTransaction({
+      ops: [{ op: 'sheet.rename', sheet: current.dir, to: current.value }],
+    });
+    if (outcome.status === 'ok') {
+      applySnapshot(outcome.snapshot);
+      setRenaming(null);
+      setActiveSheet(current.value);
+      setStatus(
+        [`已重命名为 ${current.value}（未保存，Ctrl/Cmd+S 保存后生效）`, ...outcome.warnings].join(
+          '；',
+        ),
+      );
+      return;
+    }
+    const problem =
+      outcome.status === 'rejected' ? (outcome.problems[0]?.message ?? null) : outcome.message;
+    setRenaming({ ...current, busy: false, error: problem ?? '重命名没成功。' });
+  }, [renaming, applyTransaction, applySnapshot]);
+
+  const beginDelete = useCallback((dir: string): void => {
+    setSheetMenu(null);
+    setRenaming(null);
+    setDeleting(dir);
+  }, []);
+
+  /** 删除：只提交事务（目录在保存时才移进 `.trash/`）。确认框在这一步之前由界面弹。 */
+  const submitDelete = useCallback(async (): Promise<void> => {
+    const dir = deleting;
+    if (dir === null || sheetBusy) return;
+    const sheet = stateRef.current.snapshot?.sheets.find((candidate) => candidate.dir === dir);
+    const title = sheet === undefined ? dir : sheetTitle(sheet);
+    setSheetBusy(true);
+    const outcome = await applyTransaction({ ops: [{ op: 'sheet.delete', sheet: dir }] });
+    setSheetBusy(false);
+    setDeleting(null);
+    const warnings = reportApply(outcome);
+    if (warnings === null) return;
+    setStatus(
+      [
+        `已删除「${title}」：目录会在保存时移到 .trash/（Ctrl/Cmd+S 后生效，不可撤销）`,
+        ...warnings,
+      ].join('；'),
+    );
+  }, [deleting, applyTransaction, reportApply, sheetBusy]);
+
+  /** 侧栏 sheet 的右键菜单：拦截默认菜单，失败时由调用方收起来。 */
+  const openSheetMenu = useCallback(
+    (
+      event: { clientX: number; clientY: number; preventDefault(): void; stopPropagation(): void },
+      dir: string,
+    ): void => {
+      event.preventDefault();
+      event.stopPropagation();
+      setGridMenu(null);
+      setRenaming(null);
+      setSheetMenu({ x: event.clientX, y: event.clientY, dir });
+    },
+    [],
+  );
+
   /** 右键菜单：Univer 的 contextMenu 是关着的，这里开自己的（不拦就什么都弹不出来）。 */
   const openGridMenu = useCallback((event: MouseEvent): void => {
     event.preventDefault();
@@ -552,6 +723,7 @@ export function App(): JSX.Element {
   }, []);
 
   useEffect(() => {
+    registry.register(COMMAND_ID.newWorkbook, runNewWorkbook);
     registry.register(COMMAND_ID.open, async () => {
       reportOutcome(await window.sheetdown.open());
     });
@@ -609,6 +781,7 @@ export function App(): JSX.Element {
     reportOutcome,
     applySnapshot,
     saveStatus,
+    runNewWorkbook,
     runStyle,
     beginImport,
     runExport,
@@ -716,7 +889,9 @@ export function App(): JSX.Element {
     if (container === null) return;
     const adapter = createGridAdapter(container);
     // 一次用户动作 → 一笔事务：事务由适配器折好，这里只负责交给主进程。
-    adapter.onEdit(async (transaction) => reportApply(await applyTransaction(transaction)));
+    adapter.onEdit(
+      async (transaction) => reportApply(await applyTransaction(transaction)) !== null,
+    );
     // 拖拽松手才交上来一次：折成一笔、钳到下限、无变化不发。
     adapter.onResize((request) => {
       void runResize(request);
@@ -774,6 +949,39 @@ export function App(): JSX.Element {
     };
   }, [gridMenu]);
 
+  // 侧栏 sheet 菜单：同样的关闭方式（点别处 / Esc / 窗口变化）。
+  useEffect(() => {
+    if (sheetMenu === null) return;
+    const close = (): void => setSheetMenu(null);
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') close();
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('resize', close);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sheetMenu]);
+
+  // 行内重命名：输入框一出现就聚焦。用 effect 而不是 `autoFocus`——焦点是"用户刚点了重命名"
+  // 的直接后果，不是页面加载时自己抢的。
+  useEffect(() => {
+    if (renaming !== null) renameInputRef.current?.focus();
+  }, [renaming]);
+
+  // 删除确认框：Esc = 取消（与右键菜单的关闭方式一致）。
+  useEffect(() => {
+    if (deleting === null) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setDeleting(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [deleting]);
+
   const sheets = snapshot?.sheets ?? [];
   const issues = snapshot?.check.issues ?? [];
   const summary = snapshot?.check.summary ?? { errors: 0, warnings: 0 };
@@ -800,6 +1008,9 @@ export function App(): JSX.Element {
       ? ''
       : (grid.rows[activeCell.row]?.[activeCell.col]?.[1] ?? '');
   const barText = formulaSource ?? cellText;
+  const deletingSheet =
+    deleting === null ? undefined : sheets.find((sheet) => sheet.dir === deleting);
+  const deletingTitle = deletingSheet === undefined ? (deleting ?? '') : sheetTitle(deletingSheet);
 
   return (
     <div className="app">
@@ -839,20 +1050,87 @@ export function App(): JSX.Element {
           </div>
           <UpdatePanel />
         </div>
+        <div className="sheets-head">
+          <span className="sheets-title">表</span>
+          <button
+            type="button"
+            className="ghost-btn"
+            data-testid="sheet-new"
+            title="新建一张表（默认名 SheetN，可右键重命名）"
+            disabled={snapshot === null || sheetBusy}
+            onClick={() => void createSheet()}
+          >
+            新建表
+          </button>
+        </div>
         <nav className="sheets" data-testid="sheet-list" aria-label="sheets">
-          {sheets.map((sheet) => (
-            <button
-              key={sheet.dir}
-              type="button"
-              className={sheet.dir === activeSheet ? 'sheet sheet-active' : 'sheet'}
-              data-sheet-dir={sheet.dir}
-              data-testid={`sheet-${sheet.dir}`}
-              aria-current={sheet.dir === activeSheet ? 'true' : undefined}
-              onClick={() => void registry.run(COMMAND_ID.selectSheet, sheet.dir)}
-            >
-              {sheetTitle(sheet)}
-            </button>
-          ))}
+          {sheets.map((sheet) =>
+            renaming !== null && renaming.dir === sheet.dir ? (
+              <div key={sheet.dir} className="sheet-rename" data-testid="sheet-rename">
+                <input
+                  ref={renameInputRef}
+                  className="sheet-rename-input"
+                  data-testid="sheet-rename-input"
+                  aria-label="新的 sheet 名"
+                  value={renaming.value}
+                  disabled={renaming.busy}
+                  onChange={(event) =>
+                    setRenaming({ ...renaming, value: event.target.value, error: null })
+                  }
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      void submitRename();
+                    }
+                    if (event.key === 'Escape') {
+                      event.preventDefault();
+                      setRenaming(null);
+                    }
+                  }}
+                />
+                <div className="sheet-rename-actions">
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    data-testid="sheet-rename-confirm"
+                    disabled={renaming.busy}
+                    onClick={() => void submitRename()}
+                  >
+                    确定
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    data-testid="sheet-rename-cancel"
+                    onClick={() => setRenaming(null)}
+                  >
+                    取消
+                  </button>
+                </div>
+                {renaming.error !== null && (
+                  <p className="sheet-rename-error" data-testid="sheet-rename-error" role="alert">
+                    {renaming.error}
+                  </p>
+                )}
+                <p className="sheet-rename-hint">
+                  改的是目录名，保存后落盘；公式里的旧名不会自动改。
+                </p>
+              </div>
+            ) : (
+              <button
+                key={sheet.dir}
+                type="button"
+                className={sheet.dir === activeSheet ? 'sheet sheet-active' : 'sheet'}
+                data-sheet-dir={sheet.dir}
+                data-testid={`sheet-${sheet.dir}`}
+                aria-current={sheet.dir === activeSheet ? 'true' : undefined}
+                onClick={() => void registry.run(COMMAND_ID.selectSheet, sheet.dir)}
+                onContextMenu={(event) => openSheetMenu(event, sheet.dir)}
+              >
+                {sheetTitle(sheet)}
+              </button>
+            ),
+          )}
         </nav>
       </aside>
 
@@ -862,7 +1140,7 @@ export function App(): JSX.Element {
             {message}
           </div>
         )}
-        {snapshot !== null && (
+        {snapshot !== null && sheets.length > 0 && (
           <div className="stylebar" data-testid="style-toolbar" role="toolbar" aria-label="样式">
             <button
               type="button"
@@ -1034,7 +1312,7 @@ export function App(): JSX.Element {
             ))}
           </div>
         )}
-        {snapshot !== null && (
+        {snapshot !== null && sheets.length > 0 && (
           <div className="formula-bar" data-testid="formula-bar">
             <span className="formula-bar-ref" data-testid="formula-bar-ref">
               {activeCell === null ? '' : a1Of(activeCell.row, activeCell.col)}
@@ -1061,12 +1339,34 @@ export function App(): JSX.Element {
               <p>还没有打开 workbook。</p>
               <button
                 type="button"
+                data-testid="welcome-new"
+                onClick={() => void registry.run(COMMAND_ID.newWorkbook)}
+              >
+                新建 workbook…
+              </button>
+              <button
+                type="button"
                 data-testid="welcome-open"
                 onClick={() => void registry.run(COMMAND_ID.open)}
               >
                 打开 workbook…
               </button>
-              <p className="hint">快捷键 Ctrl/Cmd+O</p>
+              <p className="hint">Ctrl/Cmd+N 新建 · Ctrl/Cmd+O 打开</p>
+            </div>
+          )}
+          {snapshot !== null && sheets.length === 0 && (
+            <div className="welcome" data-testid="no-sheets">
+              <h1>{snapshot.title}</h1>
+              <p>这个 workbook 还没有表。</p>
+              <button
+                type="button"
+                data-testid="no-sheets-create"
+                disabled={sheetBusy}
+                onClick={() => void createSheet()}
+              >
+                新建表
+              </button>
+              <p className="hint">新建的表和改动都要 Ctrl/Cmd+S 才落盘。</p>
             </div>
           )}
         </div>
@@ -1198,6 +1498,83 @@ export function App(): JSX.Element {
               ? '隐藏 / 取消隐藏作用于当前选中的整行 / 整列'
               : '加行 / 加列不需要选区；隐藏与取消隐藏要先点列标或行号'}
           </p>
+        </div>
+      )}
+
+      {sheetMenu !== null && (
+        <div
+          className="grid-menu"
+          data-testid="sheet-context-menu"
+          role="menu"
+          aria-label="sheet"
+          style={{ left: sheetMenu.x, top: sheetMenu.y }}
+          onContextMenu={(event) => event.preventDefault()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="grid-menu-item"
+            data-testid="menu-sheet-rename"
+            onMouseDown={(event) => {
+              event.preventDefault();
+              beginRename(sheetMenu.dir);
+            }}
+          >
+            <span>重命名</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="grid-menu-item"
+            data-testid="menu-sheet-delete"
+            onMouseDown={(event) => {
+              event.preventDefault();
+              beginDelete(sheetMenu.dir);
+            }}
+          >
+            <span>删除</span>
+          </button>
+          <p className="grid-menu-hint">
+            删除会把目录移到 .trash/，保存后生效；这两个动作都不在撤销栈里。
+          </p>
+        </div>
+      )}
+
+      {deleting !== null && (
+        <div
+          className="modal"
+          data-testid="sheet-delete-confirm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="删除 sheet"
+        >
+          <div className="modal-card">
+            <h2>删除「{deletingTitle}」</h2>
+            <p>
+              这个动作不在撤销栈里：目录会移到 <code>.trash/</code>，保存（Ctrl/Cmd+S）后生效。
+              保存之前还可以取消这一整笔。
+            </p>
+            <p className="hint">
+              需要找回时，去 workbook 目录下的 <code>.trash/</code> 里拿回那个目录。
+            </p>
+            <div className="modal-actions">
+              <button
+                type="button"
+                data-testid="sheet-delete-cancel"
+                onClick={() => setDeleting(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                data-testid="sheet-delete-submit"
+                disabled={sheetBusy}
+                onClick={() => void submitDelete()}
+              >
+                移到 .trash/
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

@@ -70,6 +70,59 @@ body {
   overflow-y: auto;
 }
 
+/* 表列表的标题行：左边一个小标题，右边一个"新建表" */
+.sheets-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px;
+}
+
+.sheets-title {
+  color: #6b7280;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* 行内重命名：不弹模态，就在侧栏这一行里改（按钮复用 .ghost-btn，避免多一套按钮样式） */
+.sheet-rename {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #eef1f4;
+}
+
+.sheet-rename-input {
+  width: 100%;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid #c7ccd3;
+  border-radius: 5px;
+  font: inherit;
+}
+
+.sheet-rename-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.sheet-rename-error {
+  margin: 0;
+  color: #a4262c;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.sheet-rename-hint {
+  margin: 0;
+  color: #6b7280;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
 .sheet {
   padding: 6px 8px;
   border: 0;

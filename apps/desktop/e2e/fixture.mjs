@@ -407,6 +407,46 @@ export async function createXlsxFixture(name = 'fixture-orders') {
 }
 
 /**
+ * sheet 管理 e2e 的夹具：`items` + `calc` 两张表，`calc` 的 B2 公式**提到了 `items`**。
+ *
+ * 这样改名时 `sheet.rename` 会报一条 warning（"旧名仍被公式引用"），e2e 能断言它真的显示出来、
+ * 而且保存之后 `formula.tsv` 一个字都没被改。`items/data.tsv` 的字节已知，用来做逐字节比对。
+ */
+export async function createSheetManageFixtureWorkbook() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-sheet-manage-e2e-'));
+  const dir = path.join(root, 'manage-book');
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'items',
+        rows: [row('id', 'name', 'hp'), row(1, '史莱姆', 30), row(2, '哥布林', 50)],
+      },
+      {
+        name: 'calc',
+        rows: [row('marker', 'link'), row(7, 8)],
+        formulas: [{ coordinate: { row: 2, col: 2 }, source: '=items!A2' }],
+      },
+    ],
+  });
+
+  const dataPath = path.join(dir, 'items', 'data.tsv');
+  return {
+    dir,
+    dataPath,
+    async data() {
+      return readFile(dataPath);
+    },
+    async dataText() {
+      return readFile(dataPath, 'utf8');
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
  * 末尾扩展 e2e 的夹具：一张 **3 行 × 2 列** 的 `grid` 表，字节已知、没有样式与公式。
  *
  * 3×2 是故意的：加 3 行之后第 4/5/6 行原本不存在，加 2 列之后 C/D 列原本不存在。

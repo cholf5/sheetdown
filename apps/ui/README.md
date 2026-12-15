@@ -16,6 +16,7 @@ apps/ui/
   src/grid-visibility.ts # 隐藏 / 取消隐藏行列 → style.set（行 / 列选择器 + 幂等）
   src/grid-resize.ts     # 列宽 / 行高拖拽松手 → style.set（钳位 + 无变化不发）
   src/grid-extent.ts     # 末尾加行（rows.append）/ 加列（视图宽度）：两者为什么不对称
+  src/sheet-names.ts     # 新表默认名 SheetN：跳过快照与磁盘上还占着的目录名
   src/commands.ts        # 命令注册表（run 的渲染层实现 + 快捷键匹配）
   src/univer/adapter.ts  # 唯一 import @univerjs/* 的地方（两个方向 + 就地样式同步）
   test/                  # toGrid / fromGrid / grid-style / 快捷键匹配的单测
@@ -84,7 +85,8 @@ type GridCell = readonly ['text' | 'number', string];
 Univer 自带的工具栏与样式快捷键（Ctrl/Cmd+B/I/U、Ctrl+Shift+X、字号增减）被关掉/拦截，
 不产生第二条样式通道；样式变更也不进 Univer 的 undo 栈。
 
-**撤销口径**：样式改动目前不可撤销；撤销栈只覆盖单元格值。
+**撤销口径**：样式改动与 sheet 的新建 / 改名 / 删除目前都不可撤销；撤销栈只覆盖单元格值。
+删除的恢复路径是 workbook 目录下的 `.trash/`，不是 `Ctrl+Z`。
 
 样式编辑这一轮只支持单元格 / 矩形选区；整行 / 整列选区会被拒绝并提示，不降级成矩形。
 隐藏 / 取消隐藏行列与列宽 / 行高拖拽各走另一条（见下两节）；精确输入（输入框填宽度）下一轮再做。
@@ -244,14 +246,53 @@ Univer 自带的隐藏 / 显示行列命令（`sheet.command.set-rows-hidden`、
 `draftColumns` 按 sheet 记，换 workbook 就清空；`rows.append` 走的是 `Document.apply`，
 与其它事务同一条校验（`count` 是 ≥ 1 的整数、行数不越 Excel 上限）。
 
+## 新建 workbook 与 sheet 管理
+
+这一轮把"从零建一个项目"接上了：空状态就能新建 workbook，侧栏能新建 / 重命名 / 删除 sheet，
+全程不用命令行。
+
+**新建 workbook 的目录语义**：workbook 就是目录。入口是空状态的「新建 workbook…」与
+`CmdOrCtrl+N`（同一个命令 id `workbook.new`）。主进程弹"另存为"式对话框（默认名 `untitled`，
+**不设 filters**），返回的路径就是 workbook 目录：
+
+- 不存在 → 建目录；存在且**空** → 允许（与 `sd init` 同口径）；
+- 存在且非空 / 是一个文件 → 拒绝，**零字节写入**，说清"这个位置已经有东西，不会覆盖"；
+- 名字不合法 → 交给 `sheetNameProblem`（与 sheet 目录名同一套判据）。
+
+目录与 `index.sd` 的字节**只由 `writeWorkbook` 产生**（ADR-003：只有一个写路径），桌面壳不手写
+`index.sd`。新建出来的 workbook 有 **0 张表**——`sd init` 的口径；界面会提示去点「新建表」。
+新建会**替换当前窗口**的 workbook（不是开新窗口），所以有未保存改动时先弹与关窗 / 重新加载
+同一个 dirty 守卫，取消就一个目录都不建。
+
+**sheet 的三个动作都只是事务**：`sheet.create` / `sheet.rename` / `sheet.delete` 交给
+`Document.apply`，进 dirty，`Ctrl/Cmd+S` 才落盘。界面不为"立即反映"去动磁盘。
+
+- **新建表**：侧栏表列表上方的「新建表」。默认目录名依次 `Sheet1` / `Sheet2` …（`sheet-names.ts`）：
+  新建是高频动作，用自动名可以一键完成；不满意就在侧栏重命名，不必多一个模态。
+  重名先在本地避开——`WorkbookSnapshot.reservedSheetDirs` 同时包含快照里的 sheet 与**磁盘上还占着
+  名字的旧目录**（删掉 / 改名前的名字要等保存完成才腾出来），比较不分大小写。真正的判据仍在
+  `Document.apply`（`save/dir-taken`）。
+- **重命名**：右键 sheet →「重命名」，就地在侧栏这一行改。改的是**目录名**（sheet 身份），
+  有 `meta.name` 时一并同步；公式里的旧名**不自动改**，`sheet.rename` 的 warnings（"有 N 个公式
+  可能引用了旧名"）原样显示在状态栏里，不吞。
+- **删除**：右键 →「删除」，**确认框**说清"目录移到 `.trash/`，保存后生效，不可撤销"。
+  这些结构动作不在 Univer 的 undo 栈里，删了不能 `Ctrl+Z`；要找回只能去 workbook 目录的
+  `.trash/` 里拿。`.trash` 靠点开头天然不是 sheet，界面与代码都不为它加特例清单。
+
+新建 / 删除会改变形状，网格整份重建（与加行 / 加列同一条 `projectionKey` 路径）；新建之后焦点
+落到新表。**空表**在网格里至少画一格（`renderedRows` / `renderedColumns` 的 `max(..., 1)`），
+所以「新建表 → 直接敲」不需要先加行；写进一格之后 extent 才变成 1 行。非空表末尾之外的落点
+仍然要先加行（见上一节）。
+
 ## 命令注册表
 
 `id / title / shortcut / enabled` 只有一份，在 `apps/desktop/src/shared/commands.ts`
-（主进程建菜单也用它）。`run` 按端注册：主进程跑原生动作，渲染层跑状态切换。本轮七个外壳命令
-（外加十个样式命令与四个隐藏行列）：
+（主进程建菜单也用它）。`run` 按端注册：主进程跑原生动作，渲染层跑状态切换。本轮八个外壳命令
+（外加十个样式命令、四个隐藏行列与两个末尾扩展）：
 
 | id | 标题 | 快捷键 | 渲染层做什么 |
 | --- | --- | --- | --- |
+| `workbook.new` | 新建 workbook… | CmdOrCtrl+N | `window.sheetdown.newWorkbook()`（空状态按钮与菜单同一个 id） |
 | `workbook.open` | 打开 workbook… | CmdOrCtrl+O | `window.sheetdown.open()` |
 | `workbook.reload` | 重新加载 | CmdOrCtrl+R | `window.sheetdown.reload()` |
 | `workbook.save` | 保存 | CmdOrCtrl+S | `window.sheetdown.save()` |
@@ -350,3 +391,5 @@ Univer 侧只拆了两道闸：`workbook.setEditable(true)`，以及不渲染工
 4. **新敲一个公式通常是两笔事务**（源、值各一笔；见上）。两笔的含义都说得清，但"一次动作 = 一笔事务"
    在这条路径上不成立。
 5. 跨表引用的 UI（`Sheet2!A1` 这种选择器）、公式拖拽填充、共享公式展开都不做。
+6. **sheet 的新建 / 改名 / 删除不在撤销栈里**：删除要 `Ctrl/Cmd+S` 之后才真的进 `.trash/`，
+   恢复也只能去 `.trash/` 里拿；改名 / 删除之后，引用旧目录名的公式只收到一条警告，不会自动改。

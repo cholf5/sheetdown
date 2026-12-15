@@ -32,6 +32,7 @@ import {
   type ImportSummary,
   IPC,
   type MergeOutcome,
+  type NewWorkbookOutcome,
   type Notice,
   type OpenOutcome,
   type ResolveReloadOutcome,
@@ -43,6 +44,7 @@ import {
 import { createDialogs, type Dialogs } from './dialogs.js';
 import { checkBlockedMessage, exportBytesFromSnapshot, suggestedXlsxPath } from './export-xlsx.js';
 import { defaultDirectoryName, importXlsxToWorkbook } from './import-xlsx.js';
+import { CreateWorkbookError, createWorkbookDir, DEFAULT_WORKBOOK_NAME } from './new-workbook.js';
 import {
   applyTransaction,
   loadSession,
@@ -228,6 +230,69 @@ async function openViaDialog(parent: BrowserWindow | null): Promise<OpenOutcome>
   const dir = await dialogs.pickWorkbookDir(parent);
   if (dir === null) return { status: 'canceled' };
   return (await openDir(dir)).outcome;
+}
+
+/** 新建时的默认位置：用户的文档目录下叫 `untitled`。真正的名字由保存框里的输入决定。 */
+function defaultNewWorkbookPath(): string {
+  return path.join(app.getPath('documents'), DEFAULT_WORKBOOK_NAME);
+}
+
+/**
+ * 新建一个 workbook，并在**发起窗口**里打开它。
+ *
+ * 与"打开"的差别只有一条：打开另一个目录会另开窗口（当前窗口的 workbook 不动），
+ * 而新建是"换掉手上这份文档"——所以有未保存改动时先问一句，取消就一个目录都不建。
+ *
+ * 目录语义全部交给 `createWorkbookDir` / `writeWorkbook`：不存在就建、空目录允许、
+ * 非空或是一个文件就拒且零写入。写完之后走同一条 `loadSession` / `bind` / `publish`，
+ * 标题、侧栏、诊断与普通打开完全一致。
+ */
+async function newWorkbookIn(win: BrowserWindow | null): Promise<NewWorkbookOutcome> {
+  if (win === null || win.isDestroyed()) {
+    return { status: 'error', code: null, message: '找不到发起新建的窗口。' };
+  }
+
+  const session = sessionOf(win);
+  if (session !== null && session.payload.dirty.length > 0) {
+    const count = session.payload.dirty.length;
+    const discard = dialogs.confirmDiscard(
+      win,
+      `${session.payload.title} 还有 ${count} 处未保存的改动。新建 workbook 会丢弃它们（不会先保存）。`,
+    );
+    if (!discard) return { status: 'canceled', reason: 'dirty' };
+  }
+
+  const target = await dialogs.pickNewWorkbookPath(win, defaultNewWorkbookPath());
+  if (target === null) return { status: 'canceled', reason: 'path' };
+  // 对话框期间窗口可能被关掉：不要再往一个死窗口上 bind。
+  if (win.isDestroyed()) {
+    return { status: 'error', code: null, message: '发起新建的窗口已经关掉了。' };
+  }
+
+  let dir: string;
+  try {
+    dir = await createWorkbookDir(target);
+  } catch (error) {
+    return {
+      status: 'error',
+      code: error instanceof CreateWorkbookError ? error.code : null,
+      message: messageOf(error),
+    };
+  }
+
+  let loaded: WorkbookSession;
+  try {
+    loaded = await loadSession(dir);
+  } catch (error) {
+    return {
+      status: 'error',
+      code: null,
+      message: `已创建 ${dir}，但打不开：${messageOf(error)}`,
+    };
+  }
+
+  bind(win, loaded);
+  return { status: 'ok', snapshot: loaded.payload };
 }
 
 /**
@@ -599,6 +664,7 @@ async function runExport(
 /* ------------------------------------------------------------------ 菜单 */
 
 function menuTemplate(): MenuItemConstructorOptions[] {
+  const newWorkbook = commandById(COMMAND_ID.newWorkbook);
   const open = commandById(COMMAND_ID.open);
   const reload = commandById(COMMAND_ID.reload);
   const save = commandById(COMMAND_ID.save);
@@ -621,6 +687,31 @@ function menuTemplate(): MenuItemConstructorOptions[] {
   };
 
   const fileMenu: MenuItemConstructorOptions[] = [
+    {
+      id: newWorkbook.id,
+      label: newWorkbook.title,
+      ...(newWorkbook.shortcut === null ? {} : { accelerator: newWorkbook.shortcut }),
+      click: () => {
+        const win = BrowserWindow.getFocusedWindow() ?? targetWindow();
+        void newWorkbookIn(win).then((outcome) => {
+          if (win.isDestroyed()) return;
+          // 菜单（含快捷键）发起时没有调用方接返回值：被拦下 / 失败都要说一句。
+          if (outcome.status === 'canceled' && outcome.reason === 'dirty') {
+            notice(win, 'info', '新建已取消：还有未保存的改动。');
+          }
+          if (outcome.status === 'error') {
+            notice(
+              win,
+              'error',
+              outcome.code === null ? outcome.message : `${outcome.code}：${outcome.message}`,
+            );
+          }
+          if (outcome.status === 'ok') {
+            notice(win, 'info', `已新建 workbook：${outcome.snapshot.title}`);
+          }
+        });
+      },
+    },
     {
       id: open.id,
       label: open.title,
@@ -720,6 +811,12 @@ ipcMain.handle(IPC.getSnapshot, (event) => {
   return session === null ? null : session.payload;
 });
 
+ipcMain.handle(
+  IPC.newWorkbook,
+  (event): Promise<NewWorkbookOutcome> =>
+    newWorkbookIn(BrowserWindow.fromWebContents(event.sender)),
+);
+
 ipcMain.handle(IPC.open, (event) => openViaDialog(BrowserWindow.fromWebContents(event.sender)));
 
 ipcMain.handle(IPC.reload, (event) => reloadWindow(BrowserWindow.fromWebContents(event.sender)));
@@ -768,7 +865,7 @@ ipcMain.handle(IPC.apply, (event, transaction: unknown): ApplyOutcome => {
     return { status: 'rejected', problems: result.problems };
   }
   publish(win, session);
-  return { status: 'ok', snapshot: session.payload };
+  return { status: 'ok', snapshot: session.payload, warnings: result.warnings };
 });
 
 /** 冲突面板的选择表：只接受 `ours` / `theirs`（不认识的边直接拒，不猜）。 */

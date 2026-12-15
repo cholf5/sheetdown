@@ -6,14 +6,16 @@
  * `run` 的**实现**按端分开（主进程跑原生动作，渲染层跑状态切换）——同一个 id 在一个进程里
  * 只注册一次，所以不存在"两套菜单各写一遍标题"的机会。
  *
- * 登记二十三个：打开、重新加载、保存、导入 xlsx、导出 xlsx、切换 sheet（选一张）、下一张 sheet，
- * 十个只走我们自己的样式命令（加粗 / 斜体 / 下划线 / 删除线 / 换行 / 字号 /
+ * 登记二十四个：新建 workbook、打开、重新加载、保存、导入 xlsx、导出 xlsx、切换 sheet（选一张）、
+ * 下一张 sheet，十个只走我们自己的样式命令（加粗 / 斜体 / 下划线 / 删除线 / 换行 / 字号 /
  * 字体色 / 背景色 / 水平对齐 / 垂直对齐），四个隐藏 / 取消隐藏行列，
  * 以及末尾加行 / 加列（只做末尾扩展，不做中间插入）。
- * “保存”只在有 workbook 且有未保存改动时可用——没有 diff 的保存是纯粹的噪音。“导出”只跟 workbook 走。
+ * “新建”与“打开”都不要求已有 workbook；“保存”只在有 workbook 且有未保存改动时可用——
+ * 没有 diff 的保存是纯粹的噪音。“导出”只跟 workbook 走。
  */
 
 export const COMMAND_ID = {
+  newWorkbook: 'workbook.new',
   open: 'workbook.open',
   reload: 'workbook.reload',
   save: 'workbook.save',
@@ -59,6 +61,13 @@ export interface CommandMeta {
 }
 
 export const COMMANDS: readonly CommandMeta[] = [
+  {
+    // 新建不要求已有 workbook：空状态就是从零开始的入口（菜单与空状态按钮共用这一个 id）。
+    id: COMMAND_ID.newWorkbook,
+    title: '新建 workbook…',
+    shortcut: 'CmdOrCtrl+N',
+    isEnabled: () => true,
+  },
   {
     id: COMMAND_ID.open,
     title: '打开 workbook…',

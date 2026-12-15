@@ -1,7 +1,7 @@
 # apps/desktop — 桌面壳
 
-Electron 主进程 + preload。打开 / 重载 / 导入 / 导出 / 提交事务 / 保存 / 退出。唯一写盘的地方就在这里：
-渲染层交上来的 `Transaction` 进 `Document.apply`，`save()`、`writeWorkbook`（导入）与目标 xlsx
+Electron 主进程 + preload。新建 / 打开 / 重载 / 导入 / 导出 / 提交事务 / 保存 / 退出。唯一写盘的地方就在这里：
+渲染层交上来的 `Transaction` 进 `Document.apply`，`save()`、`writeWorkbook`（新建 workbook 与导入）与目标 xlsx
 （导出）也只在主进程调用。没有多标签；保存冲突走渲染层的三选面板（`IPC.saveConflict` 推送 +
 `resolveMerge` / `resolveReload` / `resolveKeepMine` 三个出口）。
 
@@ -9,8 +9,9 @@ Electron 主进程 + preload。打开 / 重载 / 导入 / 导出 / 提交事务 
 apps/desktop/
   electron.vite.config.ts   # main / preload / renderer 三个入口；renderer 的源码在 ../ui
   src/main/index.ts         # 窗口、菜单、IPC、会话
-  src/main/dialogs.ts       # Dialogs 端口（选目录 / 选 xlsx / 三个确认框）
+  src/main/dialogs.ts       # Dialogs 端口（选目录 / 新建 workbook 的位置 / 选 xlsx / 四个确认框）
   src/main/session.ts       # 磁盘 → 快照 + check + 列宽；事务 / 保存后的载荷刷新
+  src/main/new-workbook.ts  # 新建 workbook 的目录语义（不 import electron、复用 writeWorkbook）
   src/main/import-xlsx.ts   # 导入的非 UI 部分：目录名校验、丢弃摘要聚合、写新目录（不 import electron）
   src/main/export-xlsx.ts   # 导出的非 UI 部分：目标路径建议、check 闸门、快照 → xlsx 字节
   src/main/updater.ts       # 更新状态机 + 平台门（不 import electron、不发网络；单测在这里）
@@ -28,20 +29,23 @@ apps/desktop/
 
 - **Storage**：直接复用 `@sheetdown/workbook` 的 `createFileSystemStorage()`，不另写一套 fs 实现。
   它是唯一碰盘的地方（原子替换已在包内实现）。
-- **Dialogs**：七个方法。选目录 / 选 xlsx / 选导入的父目录 / 选导出目标，以及三个确认框
-  （丢弃改动、先保存再导出、覆盖已存在文件）。确认框走**同步**的 `dialog.showMessageBoxSync`
+- **Dialogs**：八个方法——五个选择框（新建 workbook 的位置、打开目录、xlsx 文件、导入父目录、
+  导出目标）与三个确认框（丢弃改动、先保存再导出、覆盖已存在文件）。新建 workbook 的对话框是
+  "另存为"式（默认 `untitled`，**不设 filters**：workbook 是目录，不是文件）。删除 sheet 的确认框
+  是渲染层的模态框，不走这里。确认框走**同步**的 `dialog.showMessageBoxSync`
   （关窗必须在同一个 tick 里决定拦不拦）。e2e 在主进程里把它们换掉，业务代码没有为测试长分支。
 
 ## IPC 面
 
-preload 只暴露这十七个方法（`window.sheetdown`）与五个订阅，没有 `ipcRenderer` 本体、没有 fs：
+preload 只暴露这十八个方法（`window.sheetdown`）与五个订阅，没有 `ipcRenderer` 本体、没有 fs：
 
 | 方法 | 方向 | 说明 |
 | --- | --- | --- |
 | `getSnapshot()` | invoke | 拉当前窗口的快照；没有 workbook 返回 `null` |
+| `newWorkbook()` | invoke | 新建 workbook：选位置 → 写 `index.sd` → 在**当前窗口**打开；有未保存改动先问 |
 | `open()` | invoke | 弹目录框并打开；返回 `ok` / `canceled` / `error` |
 | `reload()` | invoke | 重读同一个目录，整份换掉快照；有未保存改动先问一句 |
-| `apply(transaction)` | invoke | 一笔事务（一次用户动作）→ `ok` / `rejected` / `error` |
+| `apply(transaction)` | invoke | 一笔事务（一次用户动作）→ `ok`（带 warnings）/ `rejected` / `error` |
 | `save()` | invoke | `Document.save()`，返回写了哪些文件、吸收了几处外部改动、失败时一句话 + 一个 code |
 | `resolveMerge(choices)` | invoke | 冲突面板的逐项选边；漏选一个结果不等的单元就报错，一个字节都不写 |
 | `resolveReload()` | invoke | 冲突面板的「重新加载（丢弃本地）」 |
@@ -61,7 +65,7 @@ preload 只暴露这十七个方法（`window.sheetdown`）与五个订阅，没
 | `onSaveConflict(cb)` | 推送 | 菜单发起的保存撞上冲突：面板由推送打开 |
 | `onUpdateStateChanged(cb)` | 推送 | 检查中 / 有新版 / 下载进度 / 就绪 / 失败 / 无新版 |
 
-频道名见 `src/shared/ipc.ts`（`sheetdown:get-snapshot` / `:open` / `:reload` / `:apply` / `:save` /
+频道名见 `src/shared/ipc.ts`（`sheetdown:get-snapshot` / `:new-workbook` / `:open` / `:reload` / `:apply` / `:save` /
 `:import-xlsx` / `:import-confirm` / `:import-report` / `:export-xlsx` / `:snapshot-changed` /
 `:notice` / `:import-plan` / `:save-conflict` / `:update-get-state` / `:update-check` /
 `:update-download` / `:update-install` / `:update-open-release-page` / `:update-state-changed`）。
@@ -69,10 +73,13 @@ preload 只暴露这十七个方法（`window.sheetdown`）与五个订阅，没
 ## 窗口
 
 - **一个窗口一个 workbook**。同名（同绝对路径）重复打开 = 聚焦已有窗口，不新开、不做标签页。
+  **新建 workbook 是例外**：它替换当前窗口的 workbook（有未保存改动先问），因为"新建一份文档"
+  就是换掉手上这份，而不是再开一个窗口。
 - 窗口标题是 `<workbook 目录名> — Sheetdown`；有未保存改动时多一个 ` •`（唯一来源是 `dirtyUnits()`）。
-- 菜单六项：打开 workbook…（CmdOrCtrl+O）、导入 xlsx…、导出 xlsx…、保存（CmdOrCtrl+S）、
-  重新加载（CmdOrCtrl+R）、退出。标题与快捷键来自 `src/shared/commands.ts`，与渲染层的快捷键是同一份元数据；
-  "重新加载"在没打开 workbook 时是灰的，"保存"还要求有未保存改动，"导出"只要求有 workbook。
+- 菜单七项：新建 workbook…（CmdOrCtrl+N）、打开 workbook…（CmdOrCtrl+O）、导入 xlsx…、导出 xlsx…、
+  保存（CmdOrCtrl+S）、重新加载（CmdOrCtrl+R）、退出。标题与快捷键来自 `src/shared/commands.ts`，
+  与渲染层的快捷键是同一份元数据；"新建"与"打开"永远可用，"重新加载"在没打开 workbook 时是灰的，
+  "保存"还要求有未保存改动，"导出"只要求有 workbook。
 - **导入永远开新窗口**：当前窗口的 workbook 不 bind、不 reload、不动快照。新窗口走同一条
   `loadSession` / `bind` / `publish`，所以标题、侧栏、诊断与普通打开完全一致。
 - 标题只由会话快照决定：`page-title-updated` 被拦掉，渲染层的 `<title>` 不会把窗口标题盖回 "Sheetdown"。
@@ -152,9 +159,21 @@ macOS 一次产 **arm64 + x64** 两份 dmg：`electronDist` 只指向当前机�
     拖到 5px 会被钳到 12px；拖动中按 `Esc` 松手，宽度回到原值且什么都不写。行高同理（行号下边线）。
 14. 侧栏里的更新入口：`npm run dev` 下应显示「开发版不检查更新」；打包后的 Windows 安装版
     应显示「检查更新」。点它需要网络与一个**已发布**的 Release，才算真的验过（这一轮没有）。
+15. 空状态点「新建 workbook…」或 `Ctrl/Cmd+N` → 选一个不存在的目录名（默认 `untitled`）→
+    窗口换成新 workbook、提示"还没有表"；磁盘上只有 `index.sd`（内容 `version = 2`）。
+    再试一次选一个非空目录 → 明确报错、那个目录一个字节都不动。
+16. 左侧「新建表」→ 得到 `Sheet1`（未保存 1 处）；直接点 A1 敲字、再点 B1 敲字 → `Ctrl/Cmd+S` →
+    磁盘上 `Sheet1/data.tsv` 就是这两格。空表在网格里至少画一格，所以不用先加行。
+17. 右键 `Sheet1` →「重命名」改成 `inventory` → 未保存 2 处、保存后目录名真的变了；
+    再右键 →「删除」→ 确认框写明"移到 .trash/，保存后生效"→ 保存后原目录消失，
+    workbook 下的 `.trash/` 里有 `inventory-<时间戳>/`。
 
 ## 已知边界
 
+- **新建 workbook 不覆盖、只走 `writeWorkbook`**：目标不存在就建、存在且空允许、非空或是一个文件
+  就拒且零写入；`index.sd` 的字节不在桌面壳里手写。新建出来是 **0 张表**，要接着「新建表」。
+- **sheet 的新建 / 改名 / 删除是事务，不是磁盘动作**：进 dirty，`Ctrl/Cmd+S` 才落盘。
+  删除不可撤销（不在 Univer 的 undo 栈里），恢复路径是 workbook 目录下的 `.trash/`。
 - **样式编辑只有一条通道**：工具栏按钮 / 命令注册表 → `selectorForCells` → `style.set`；
   取消值是 `bold: false` / `size: auto` / `color: none` / `align: auto`，不是删规则。
   Univer 自带的工具栏与样式快捷键被关掉 / 拦截，避免改到它自己的模型而丢失事务。

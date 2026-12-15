@@ -8,11 +8,23 @@
  * 确认框用**同步**版本：关窗（`close` 事件）必须在同一个 tick 里决定要不要拦下来，
  * 异步框只能"先拦下、再销毁"，那会在中途留下一个已经关了窗却还活着的会话。
  */
-import { type BrowserWindow, dialog, type OpenDialogOptions } from 'electron';
+import {
+  type BrowserWindow,
+  dialog,
+  type OpenDialogOptions,
+  type SaveDialogOptions,
+} from 'electron';
 
 export interface Dialogs {
   /** 用户取消返回 `null`（不是空串，也不是异常）。 */
   pickWorkbookDir(parent: BrowserWindow | null): Promise<string | null>;
+  /**
+   * 新建 workbook 的位置：用"另存为"式对话框让用户选父目录并输入目录名。
+   *
+   * **不设 filters**：workbook 是目录，不是文件；筛选器只会让对话框看起来像在选一个文件。
+   * 返回值就是 workbook 目录本身（不存在 / 空目录 / 非空都交给 `createWorkbookDir` 判）。
+   */
+  pickNewWorkbookPath(parent: BrowserWindow | null, defaultPath: string): Promise<string | null>;
   /** 选要导入的 `.xlsx` 文件。 */
   pickXlsxFile(parent: BrowserWindow | null): Promise<string | null>;
   /** 选导入目标的**父目录**（默认从 xlsx 所在目录开始）。 */
@@ -40,6 +52,13 @@ const XLSX_OPTIONS: OpenDialogOptions = {
   filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }],
 };
 
+const NEW_WORKBOOK_OPTIONS = (defaultPath: string): SaveDialogOptions => ({
+  title: '新建 workbook',
+  buttonLabel: '新建',
+  defaultPath,
+  // 不设 filters：这里选的是**目录**。用户输入的名字就是目录名，见 `createWorkbookDir`。
+});
+
 type MessageBoxOptions = Parameters<typeof dialog.showMessageBoxSync>[0];
 
 function ask(parent: BrowserWindow | null, options: MessageBoxOptions): number {
@@ -57,6 +76,19 @@ export function createDialogs(): Dialogs {
           : await dialog.showOpenDialog(parent, WORKBOOK_OPTIONS);
       if (result.canceled) return null;
       return result.filePaths[0] ?? null;
+    },
+
+    async pickNewWorkbookPath(
+      parent: BrowserWindow | null,
+      defaultPath: string,
+    ): Promise<string | null> {
+      const options = NEW_WORKBOOK_OPTIONS(defaultPath);
+      const result =
+        parent === null
+          ? await dialog.showSaveDialog(options)
+          : await dialog.showSaveDialog(parent, options);
+      if (result.canceled) return null;
+      return result.filePath ?? null;
     },
 
     async pickXlsxFile(parent: BrowserWindow | null): Promise<string | null> {

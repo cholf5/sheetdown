@@ -25,6 +25,8 @@ import type { UpdateState } from './updater.js';
 export const IPC = {
   /** 渲染层拉当前快照（挂载时用，绕开推送时序） */
   getSnapshot: 'sheetdown:get-snapshot',
+  /** 渲染层请求新建 workbook（弹"另存为"式目录框），返回 NewWorkbookOutcome */
+  newWorkbook: 'sheetdown:new-workbook',
   /** 渲染层请求打开（弹目录选择框），返回 OpenOutcome */
   open: 'sheetdown:open',
   /** 渲染层请求重新加载当前 workbook，返回 OpenOutcome */
@@ -87,6 +89,20 @@ export type OpenOutcome =
   | { readonly status: 'error'; readonly message: string };
 
 /**
+ * 一次"新建 workbook"的结果。
+ *
+ * `canceled.reason`：`dirty` = 当前窗口的 workbook 还有未保存改动，用户在确认框里选了取消；
+ * `path` = 用户在保存框里取消了。两种取消都**一个字节都没建**。
+ *
+ * 失败带一个 code（`target-not-empty` / `target-is-file` / `invalid-name` / `write-failed`）与一句人话；
+ * 成功时把新目录已经 bind 到发起窗口，所以快照就是那个新 workbook 的。
+ */
+export type NewWorkbookOutcome =
+  | { readonly status: 'ok'; readonly snapshot: WorkbookSnapshot }
+  | { readonly status: 'canceled'; readonly reason?: 'dirty' | 'path' }
+  | { readonly status: 'error'; readonly code: string | null; readonly message: string };
+
+/**
  * 渲染层能看到的全部内容。
  *
  * - `sheets` 已经按 spec 的显示顺序排好（`order` 升序在前、没 order 的在后、同值按目录名码元序）；
@@ -95,6 +111,9 @@ export type OpenOutcome =
  * - `check` 就是 `checkWorkbook` 的原样输出，UI 只展示，不重新判断。它读的是**磁盘**，
  *   所以有未保存改动时它描述的是"盘上那份"（`dirty` 非空就是在提醒这件事）；
  * - `dirty` 是 `dirtyUnits()` 的原样列表（单元格粒度的稳定串），UI 只数个数、不看内容。
+ * - `reservedSheetDirs` 是**现在不能用的目录名**：快照里的 sheet + 磁盘上还占着名字的那些
+ *   （删掉 / 改名前的旧名要等保存完成才腾出来）。UI 用它挑新表的默认名、做重名预检；
+ *   真正的判据仍在 `Document.apply`（`save/dir-taken`），这里只是让用户别先撞上。
  */
 export interface WorkbookSnapshot {
   readonly dir: string;
@@ -105,6 +124,7 @@ export interface WorkbookSnapshot {
   readonly styles: Readonly<Record<string, ResolvedSheetStyle>>;
   readonly check: CheckReport;
   readonly dirty: readonly string[];
+  readonly reservedSheetDirs: readonly string[];
 }
 
 /**
@@ -114,7 +134,17 @@ export interface WorkbookSnapshot {
  * 渲染层要把网格退回原样（`unexpected` 不该出现，出现就是我们的 bug，只报一句人话）。
  */
 export type ApplyOutcome =
-  | { readonly status: 'ok'; readonly snapshot: WorkbookSnapshot }
+  | {
+      readonly status: 'ok';
+      readonly snapshot: WorkbookSnapshot;
+      /**
+       * 这笔事务的 warnings（`ApplyResult.warnings` 原样带过来）。
+       *
+       * 目前只有 `sheet.rename` 会产生：旧目录名仍被公式引用时不自动改，只报数量。
+       * 它**不是**诊断（不进 `check`），渲染层要把它显示出来，不能吞。
+       */
+      readonly warnings: readonly string[];
+    }
   | { readonly status: 'rejected'; readonly problems: readonly TransactionProblem[] }
   | { readonly status: 'error'; readonly message: string };
 
@@ -215,6 +245,8 @@ export type ResolveReloadOutcome =
 /** preload 通过 `contextBridge` 暴露给渲染层的全部能力。 */
 export interface SheetdownApi {
   getSnapshot(): Promise<WorkbookSnapshot | null>;
+  /** 新建 workbook：选位置（默认 `untitled`）→ 写 index.sd → 在**当前窗口**打开 */
+  newWorkbook(): Promise<NewWorkbookOutcome>;
   open(): Promise<OpenOutcome>;
   reload(): Promise<OpenOutcome>;
   /** 提交一笔事务（一次用户动作）。`true` = 收下了，`false` 或 `rejected` = 快照没变 */

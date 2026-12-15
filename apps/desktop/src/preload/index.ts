@@ -17,6 +17,7 @@ import {
   type ImportSummary,
   IPC,
   type MergeOutcome,
+  type NewWorkbookOutcome,
   type Notice,
   type OpenOutcome,
   type ResolveReloadOutcome,
@@ -29,6 +30,7 @@ import type { UpdateState } from '../shared/updater.js';
 
 const api: SheetdownApi = {
   getSnapshot: () => ipcRenderer.invoke(IPC.getSnapshot) as Promise<WorkbookSnapshot | null>,
+  newWorkbook: () => ipcRenderer.invoke(IPC.newWorkbook) as Promise<NewWorkbookOutcome>,
   open: () => ipcRenderer.invoke(IPC.open) as Promise<OpenOutcome>,
   reload: () => ipcRenderer.invoke(IPC.reload) as Promise<OpenOutcome>,
   apply: (transaction: Transaction) =>
