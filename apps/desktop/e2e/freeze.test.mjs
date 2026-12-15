@@ -73,7 +73,9 @@ const probe = (page, method, ...args) =>
 async function waitForSnapshot(page, check, timeout = 20_000) {
   const started = Date.now();
   while (Date.now() - started < timeout) {
-    const snapshot = await page.evaluate(() => window.sheetdown.getSnapshot());
+    const snapshot = await page.evaluate(() =>
+      window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+    );
     if (check(snapshot)) return snapshot;
     await page.waitForTimeout(100);
   }
@@ -81,7 +83,9 @@ async function waitForSnapshot(page, check, timeout = 20_000) {
 }
 
 async function save(page) {
-  const before = await page.evaluate(() => window.sheetdown.getSnapshot());
+  const before = await page.evaluate(() =>
+    window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+  );
   assert.ok((before?.dirty?.length ?? 0) > 0, '保存前应该是脏的');
   for (let attempt = 0; attempt < 2; attempt += 1) {
     await pressShortcut(page, 's');
@@ -210,7 +214,10 @@ test('B3 冻结：视图菜单 → meta.toml 写 2 / 1，保存前磁盘不动�
   await waitFreeze(page, 2, 1);
   // 事务只进 dirty，Ctrl+S 之前磁盘字节不动。
   assert.equal(await fixture.gridMetaText(), 'version = 2\n');
-  assert.ok((await page.evaluate(() => window.sheetdown.getSnapshot())).dirty.length > 0);
+  assert.ok(
+    (await page.evaluate(() => window.sheetdown.getSnapshot(window.sheetdownActiveTabId))).dirty
+      .length > 0,
+  );
 
   await save(page);
   const text = await fixture.gridMetaText();

@@ -65,7 +65,9 @@ const probe = (page, method, ...args) =>
 async function waitForSnapshot(page, check, timeout = 20_000) {
   const started = Date.now();
   while (Date.now() - started < timeout) {
-    const snapshot = await page.evaluate(() => window.sheetdown.getSnapshot());
+    const snapshot = await page.evaluate(() =>
+      window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+    );
     if (check(snapshot)) return snapshot;
     await page.waitForTimeout(100);
   }
@@ -73,7 +75,9 @@ async function waitForSnapshot(page, check, timeout = 20_000) {
 }
 
 async function save(page) {
-  const before = await page.evaluate(() => window.sheetdown.getSnapshot());
+  const before = await page.evaluate(() =>
+    window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+  );
   if ((before?.dirty?.length ?? 0) === 0) {
     await pressShortcut(page, 's');
     await page.waitForTimeout(200);
@@ -250,7 +254,9 @@ test('删除被公式引用的列：命令取消、磁盘零变化、提示点�
   assert.match(status, /=COUNTA\(B1:B4\)/u, `提示要点名公式原文：${status}`);
   assert.match(status, /B1:B4/u, `提示要点名被引用的列：${status}`);
 
-  const snapshot = await page.evaluate(() => window.sheetdown.getSnapshot());
+  const snapshot = await page.evaluate(() =>
+    window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+  );
   assert.equal(snapshot.sheets.find((sheet) => sheet.dir === 'items')?.extent?.cols, 4);
   assert.equal(snapshot.dirty.length, 0, '拒单不产生任何 dirty');
   const after = await fixture.bytes();
@@ -278,7 +284,9 @@ test('插在表尾被拒：命令取消、磁盘零变化、提示用「末尾�
   assert.match(status, /末尾加列/u, `提示要说清用「末尾加列」：${status}`);
   assert.match(status, /尾随空列/u, `提示要说明尾随空列不可表达：${status}`);
 
-  const snapshot = await page.evaluate(() => window.sheetdown.getSnapshot());
+  const snapshot = await page.evaluate(() =>
+    window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+  );
   assert.equal(snapshot.sheets.find((sheet) => sheet.dir === 'items')?.extent?.cols, 4);
   assert.equal(snapshot.dirty.length, 0);
   const after = await fixture.bytes();

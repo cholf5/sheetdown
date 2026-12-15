@@ -66,7 +66,9 @@ const probe = (page, method, ...args) =>
 async function waitForSnapshot(page, check, timeout = 20_000) {
   const started = Date.now();
   while (Date.now() - started < timeout) {
-    const snapshot = await page.evaluate(() => window.sheetdown.getSnapshot());
+    const snapshot = await page.evaluate(() =>
+      window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+    );
     if (check(snapshot)) return snapshot;
     await page.waitForTimeout(100);
   }
@@ -75,7 +77,9 @@ async function waitForSnapshot(page, check, timeout = 20_000) {
 
 /** 按 Ctrl/Cmd+S 并等到 dirty 清空（盘上的字节已经是刚断言的那一版）。 */
 async function save(page) {
-  const before = await page.evaluate(() => window.sheetdown.getSnapshot());
+  const before = await page.evaluate(() =>
+    window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+  );
   assert.ok((before?.dirty?.length ?? 0) > 0, '保存前应该是脏的');
   for (let attempt = 0; attempt < 2; attempt += 1) {
     await pressShortcut(page, 's');
@@ -120,7 +124,10 @@ test('删一行 → 保存 → Ctrl+Z → 保存：data.tsv 字节回到操作�
   await pressShortcut(page, 'z');
   await waitForSnapshot(page, (snapshot) => snapshot.sheets[0]?.extent?.rows === 3);
   // 保存之后撤销：快照回到删行前，与已经前进的 baseline 不同 → dirty > 0。
-  assert.ok((await page.evaluate(() => window.sheetdown.getSnapshot())).dirty.length > 0);
+  assert.ok(
+    (await page.evaluate(() => window.sheetdown.getSnapshot(window.sheetdownActiveTabId))).dirty
+      .length > 0,
+  );
   await save(page);
   assert.deepEqual(
     await (await import('node:fs/promises')).readFile(dataPath),
@@ -153,7 +160,10 @@ test('改样式 → 保存 → Ctrl+Z → 保存：style.css 字节回到操作�
     null,
     { timeout: 15_000 },
   );
-  assert.ok((await page.evaluate(() => window.sheetdown.getSnapshot())).dirty.length > 0);
+  assert.ok(
+    (await page.evaluate(() => window.sheetdown.getSnapshot(window.sheetdownActiveTabId))).dirty
+      .length > 0,
+  );
   await save(page);
   assert.equal(await fixture.style(), before, 'style.css 字节必须与改样式前完全相同');
   assert.equal(await probe(page, 'engineUndoDepth'), 0);
@@ -276,7 +286,8 @@ test('保存后再 Ctrl+Z：改动回来且 dirty > 0；重做（Ctrl+Shift+Z / 
     timeout: 15_000,
   });
   assert.ok(
-    (await page.evaluate(() => window.sheetdown.getSnapshot())).dirty.length > 0,
+    (await page.evaluate(() => window.sheetdown.getSnapshot(window.sheetdownActiveTabId))).dirty
+      .length > 0,
     '保存后撤销应让 dirty 重新 > 0',
   );
   assert.equal(await page.getByTestId('dirty-badge').count(), 1);
@@ -287,7 +298,8 @@ test('保存后再 Ctrl+Z：改动回来且 dirty > 0；重做（Ctrl+Shift+Z / 
     timeout: 15_000,
   });
   assert.equal(
-    (await page.evaluate(() => window.sheetdown.getSnapshot())).dirty.length,
+    (await page.evaluate(() => window.sheetdown.getSnapshot(window.sheetdownActiveTabId))).dirty
+      .length,
     0,
     '重做回保存态后 dirty 归零',
   );
@@ -302,7 +314,8 @@ test('保存后再 Ctrl+Z：改动回来且 dirty > 0；重做（Ctrl+Shift+Z / 
     timeout: 15_000,
   });
   assert.equal(
-    (await page.evaluate(() => window.sheetdown.getSnapshot())).dirty.length,
+    (await page.evaluate(() => window.sheetdown.getSnapshot(window.sheetdownActiveTabId))).dirty
+      .length,
     0,
     'Ctrl+Y 重做后 dirty 归零',
   );

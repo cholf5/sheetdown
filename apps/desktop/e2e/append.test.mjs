@@ -81,14 +81,16 @@ async function save(page) {
 /**
  * 轮询主进程快照。
  *
- * 不能用 `page.waitForFunction(async () => { const s = await getSnapshot(); ... })`：
+ * 不能用 `page.waitForFunction(async () => { const s = await getSnapshot(window.sheetdownActiveTabId); ... })`：
  * Playwright 不会等 predicate 返回的 Promise，那个函数一返回 Promise 就被当成 truthy。
  * “加行之后 extent 变成 6 / dirty 变成 3”这类断言如果这么写，等于什么都没等。
  */
 async function waitForSnapshot(page, check, timeout = 20_000) {
   const started = Date.now();
   while (Date.now() - started < timeout) {
-    const snapshot = await page.evaluate(() => window.sheetdown.getSnapshot());
+    const snapshot = await page.evaluate(() =>
+      window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+    );
     if (check(snapshot)) return snapshot;
     await page.waitForTimeout(100);
   }
@@ -123,7 +125,7 @@ async function appendVia(page, command, times) {
 /** 快照里的 extent（数据范围，不含草稿区）。 */
 const extentOf = (page) =>
   page.evaluate(async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     return snapshot.sheets.find((sheet) => sheet.dir === 'grid')?.extent ?? null;
   });
 
@@ -222,12 +224,12 @@ test('加 3 行不输入就保存 → 重新打开：行数是 6（3 原有 + 3 
 
   // 重新加载（保存之后是 clean，不会弹确认框）→ 从磁盘重读，这就是"重新打开之后看到的样子"。
   const revision = await page.evaluate(
-    async () => (await window.sheetdown.getSnapshot())?.revision ?? -1,
+    async () => (await window.sheetdown.getSnapshot(window.sheetdownActiveTabId))?.revision ?? -1,
   );
   await pressShortcut(page, 'r');
   await page.waitForFunction(
     async (previous) => {
-      const snapshot = await window.sheetdown.getSnapshot();
+      const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
       return snapshot !== null && snapshot.revision > previous;
     },
     revision,

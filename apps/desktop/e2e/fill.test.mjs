@@ -75,7 +75,9 @@ async function waitFor(page, predicate, arg = null, timeout = 30_000) {
 async function waitForSnapshot(page, check, timeout = 20_000) {
   const started = Date.now();
   while (Date.now() - started < timeout) {
-    const snapshot = await page.evaluate(() => window.sheetdown.getSnapshot());
+    const snapshot = await page.evaluate(() =>
+      window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+    );
     if (check(snapshot)) return snapshot;
     await page.waitForTimeout(100);
   }
@@ -86,7 +88,7 @@ async function save(page) {
   await waitFor(
     page,
     async () => {
-      const snapshot = await window.sheetdown.getSnapshot();
+      const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
       return (snapshot?.dirty?.length ?? 0) > 0;
     },
     null,
@@ -150,7 +152,7 @@ test('一列公式 =A2*2 往下拖 3 行：formula.tsv 四行逐行正确、值�
       window.sheetdownProbe.cell('C5') === 80 && window.sheetdownProbe.formula('C3') === '=A3*2',
   );
   await waitFor(page, async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     const sources = Object.fromEntries(
       (snapshot.sheets?.[0]?.formulas ?? []).map((f) => [
         `${f.coordinate.row}:${f.coordinate.col}`,
@@ -253,7 +255,7 @@ test('填充后 Ctrl+Z 一步撤回，保存后三件套字节与拖拽前完全
     beforeTx + 1,
   );
   await waitFor(page, async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     return (snapshot.sheets?.[0]?.formulas ?? []).length === 5;
   });
   assert.equal(await probe(page, 'transactions'), beforeTx + 1, '一次填充只产生一笔事务');
@@ -267,7 +269,7 @@ test('填充后 Ctrl+Z 一步撤回，保存后三件套字节与拖拽前完全
     () => window.sheetdownProbe.cell('C3') === null || window.sheetdownProbe.cell('C3') === '',
   );
   await waitFor(page, async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     return (snapshot.sheets?.[0]?.formulas ?? []).length === 2;
   });
 

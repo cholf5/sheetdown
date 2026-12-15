@@ -46,16 +46,23 @@ async function openThroughDialog(app, page, dir) {
   await page.getByTestId('sheet-items').waitFor({ timeout: 30_000 });
 }
 
-/** 当前窗口已经有 workbook 时用 Ctrl/Cmd+O：与菜单「打开」是同一条路径。 */
+/**
+ * 当前窗口已经有 workbook 时用 Ctrl/Cmd+O：与菜单「打开」是同一条路径。
+ * 第二个 workbook 进**同一个窗口的新标签**（不再另开窗口）。
+ */
 async function openSecond(app, page, dir) {
   await app.evaluate(({ dialog }, target) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target] });
   }, dir);
-  const nextWindow = app.waitForEvent('window');
+  const before = await page.locator('[data-tab-dir]').count();
   await pressShortcut(page, 'o');
-  const page2 = await nextWindow;
-  await page2.getByTestId('sheet-items').waitFor({ timeout: 30_000 });
-  return page2;
+  await page.waitForFunction(
+    (expected) => document.querySelectorAll('[data-tab-dir]').length === expected,
+    before + 1,
+    { timeout: 30_000 },
+  );
+  await page.getByTestId('sheet-items').waitFor({ timeout: 30_000 });
+  return page;
 }
 
 async function closeApp(app) {

@@ -56,7 +56,7 @@ async function save(page) {
   await waitFor(
     page,
     async () => {
-      const snapshot = await window.sheetdown.getSnapshot();
+      const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
       return (snapshot?.dirty?.length ?? 0) > 0;
     },
     null,
@@ -68,7 +68,7 @@ async function save(page) {
       await waitFor(
         page,
         async () => {
-          const snapshot = await window.sheetdown.getSnapshot();
+          const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
           return Array.isArray(snapshot?.dirty) && snapshot.dirty.length === 0;
         },
         null,
@@ -88,7 +88,7 @@ async function waitForFormula(page, coord, source) {
   await waitFor(
     page,
     async (at) => {
-      const snapshot = await window.sheetdown.getSnapshot();
+      const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
       const found = snapshot.sheets?.[0]?.formulas?.find(
         (formula) => formula.coordinate.row === at.row + 1 && formula.coordinate.col === at.col + 1,
       );
@@ -161,7 +161,8 @@ test('敲公式 → 保存：data.tsv 是算出来的值，formula.tsv 多一行
   await waitFor(
     page,
     async () =>
-      (await window.sheetdown.getSnapshot()).sheets?.[0]?.data?.[1]?.[2]?.kind === 'number',
+      (await window.sheetdown.getSnapshot(window.sheetdownActiveTabId)).sheets?.[0]?.data?.[1]?.[2]
+        ?.kind === 'number',
   );
   assert.equal(await page.evaluate(() => window.sheetdownProbe.cellType('C2')), 'number');
 
@@ -255,7 +256,7 @@ test('把公式格改成普通值：条目消失、值是 5，同表另一条公
   // 值先真的进快照，再存。只看 Univer 的格子值是“渲染层已改，主进程还没收到”，
   // 此时保存写下去的是打开时的缓存值 200（macOS 上就是这么红的）。
   await waitFor(page, async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     const cell = snapshot.sheets?.[0]?.data?.[1]?.[2];
     return cell?.kind === 'number' && cell.literal === '5';
   });
@@ -300,7 +301,7 @@ test('按 Delete 删公式格：值空、条目消失；formula.tsv 变空就整
   );
 
   await waitFor(page, async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     const cell = snapshot.sheets?.[0]?.data?.[1]?.[2];
     return cell === undefined || (cell.kind === 'text' && cell.value === '');
   });
@@ -334,7 +335,8 @@ test('先敲公式、再改被引用的 A2：C3 自动重算，保存后两个�
   // 源的落地比网格上的值晚一步：等它在快照里也稳了、重算窗口也关了，再动 A2
   await waitForFormula(page, 'C3', '=A2*2');
   await waitFor(page, async () => {
-    const cell = (await window.sheetdown.getSnapshot()).sheets?.[0]?.data?.[2]?.[2];
+    const cell = (await window.sheetdown.getSnapshot(window.sheetdownActiveTabId)).sheets?.[0]
+      ?.data?.[2]?.[2];
     return cell?.kind === 'number' && cell.literal === '200';
   });
   await waitFor(page, () => window.sheetdownProbe.recalc().pending === false);
@@ -348,7 +350,8 @@ test('先敲公式、再改被引用的 A2：C3 自动重算，保存后两个�
   await waitForFormula(page, 'C3', '=A2*2');
   // 重算结果要先真的进主进程快照再保存：只看引擎格值是“画布上已经算完，主进程还没收到”
   await waitFor(page, async () => {
-    const cell = (await window.sheetdown.getSnapshot()).sheets?.[0]?.data?.[2]?.[2];
+    const cell = (await window.sheetdown.getSnapshot(window.sheetdownActiveTabId)).sheets?.[0]
+      ?.data?.[2]?.[2];
     return cell?.kind === 'number' && cell.literal === '100';
   });
 

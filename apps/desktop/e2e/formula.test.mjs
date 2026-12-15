@@ -60,7 +60,7 @@ async function waitSettled(page) {
 }
 
 async function snapshot(page) {
-  return page.evaluate(() => window.sheetdown.getSnapshot());
+  return page.evaluate(() => window.sheetdown.getSnapshot(window.sheetdownActiveTabId));
 }
 
 test('打开就重算：C2 5 → 200、一笔事务、磁盘不动；保存后 data.tsv 是 200 而源不变', async (t) => {
@@ -177,32 +177,51 @@ test('非公式格不被引擎改动：先改 B2，再打开另一个含脏公�
     timeout: 15_000,
   });
 
-  // 再打开第二本：当前窗口已经有一本 workbook，主进程的规则是**另开一个窗口**
+  // 再打开第二本：进同一个窗口的**新标签**（原来那本原样留着，不另开窗口）
   await app.evaluate(({ dialog }, target) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target] });
   }, second.dir);
-  const [nextPage] = await Promise.all([app.waitForEvent('window'), pressShortcut(page, 'o')]);
-  const nextErrors = [];
-  nextPage.on('pageerror', (error) => nextErrors.push(error.message));
-  await nextPage.getByTestId('sheet-list').waitFor({ timeout: 30_000 });
-  await nextPage.waitForFunction(() => window.sheetdownProbe?.sheet() === 'calc', null, {
+  await pressShortcut(page, 'o');
+  await page.getByTestId('tab-second-book').waitFor({ timeout: 30_000 });
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('[data-testid="workbook-title"]')
+        ?.textContent?.includes('second-book'),
+    null,
+    { timeout: 15_000 },
+  );
+  // 两本书的表都叫 `calc`：等**值**变成第二本的，才能证明网格真的换过去了。
+  await page.waitForFunction(() => window.sheetdownProbe?.sheet() === 'calc', null, {
     timeout: 15_000,
   });
-  await waitSettled(nextPage);
+  await page.waitForFunction(() => window.sheetdownProbe.cell('B2') === 'keep', null, {
+    timeout: 15_000,
+  });
+  await waitSettled(page);
 
   // 第二本里：公式格算成 200，非公式格一格都没被引擎碰过
-  assert.equal(await nextPage.evaluate(() => window.sheetdownProbe.cell('B2')), 'keep');
-  assert.equal(await nextPage.evaluate(() => window.sheetdownProbe.cell('A2')), '100');
-  const opened = await snapshot(nextPage);
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('B2')), 'keep');
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('A2')), '100');
+  const opened = await snapshot(page);
   const calc = opened.sheets.find((sheet) => sheet.dir === 'calc');
   assert.deepEqual(calc.data[1][1], { kind: 'text', value: 'keep' });
   assert.deepEqual(calc.data[1][2], { kind: 'number', literal: '200' });
-  assert.match(await nextPage.getByTestId('status').innerText(), /已重算 1 个公式格/u);
-  // 第一本里那次编辑没被漏掉、也没在磁盘上留下任何东西
-  assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('B2')), 'edited');
+  assert.match(await page.getByTestId('status').innerText(), /已重算 1 个公式格/u);
+
+  // 第一本里那次编辑没被漏掉（切回它的标签），也没在磁盘上留下任何东西
+  await page.getByTestId('tab-first-book').click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-testid="workbook-title"]')?.textContent?.includes('first-book'),
+    null,
+    { timeout: 15_000 },
+  );
+  await page.waitForFunction(() => window.sheetdownProbe.cell('B2') === 'edited', null, {
+    timeout: 15_000,
+  });
   assert.match(await first.dataText(), /^100\tkeep\t5$/mu);
-  assert.deepEqual(pageErrors, [], '第一本不应该有未捕获异常');
-  assert.deepEqual(nextErrors, [], '第二本不应该有未捕获异常');
+  assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
 });
 
 test('算不出值：保留磁盘原值、不产生脏、状态栏报一句人话', async (t) => {

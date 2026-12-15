@@ -54,7 +54,7 @@ async function save(page) {
   await waitFor(
     page,
     async () => {
-      const snapshot = await window.sheetdown.getSnapshot();
+      const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
       return (snapshot?.dirty?.length ?? 0) > 0;
     },
     null,
@@ -66,7 +66,7 @@ async function save(page) {
       await waitFor(
         page,
         async () => {
-          const snapshot = await window.sheetdown.getSnapshot();
+          const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
           return Array.isArray(snapshot?.dirty) && snapshot.dirty.length === 0;
         },
         null,
@@ -86,7 +86,7 @@ async function waitForFormula(page, coord, source) {
   await waitFor(
     page,
     async (at) => {
-      const snapshot = await window.sheetdown.getSnapshot();
+      const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
       const found = snapshot.sheets
         ?.find((sheet) => sheet.dir === 'calc')
         ?.formulas?.find(
@@ -225,7 +225,7 @@ test('栏里输入 hello → Enter → 保存：data.tsv 字节对，轮询不�
   await waitFor(page, () => window.sheetdownProbe.cell('B2') === 'hello');
   await waitFor(
     page,
-    async () => (await window.sheetdown.getSnapshot()).dirty.length > 0,
+    async () => (await window.sheetdown.getSnapshot(window.sheetdownActiveTabId)).dirty.length > 0,
     null,
     10_000,
   );
@@ -313,7 +313,9 @@ test('编辑后 Esc：磁盘零变化、dirty 不变、没有事务', async (t) 
   assert.equal(await page.evaluate(() => window.sheetdownProbe.transactions()), before);
   assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('B2')), 'keep');
   assert.equal(
-    await page.evaluate(async () => (await window.sheetdown.getSnapshot()).dirty.length),
+    await page.evaluate(
+      async () => (await window.sheetdown.getSnapshot(window.sheetdownActiveTabId)).dirty.length,
+    ),
     0,
   );
 
@@ -351,7 +353,9 @@ test('编辑中点栏外（状态栏）：失焦仍放弃草稿，原格字节�
   assert.equal(await page.evaluate(() => window.sheetdownProbe.transactions()), before);
   assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('B2')), 'keep');
   assert.equal(
-    await page.evaluate(async () => (await window.sheetdown.getSnapshot()).dirty.length),
+    await page.evaluate(
+      async () => (await window.sheetdown.getSnapshot(window.sheetdownActiveTabId)).dirty.length,
+    ),
     0,
   );
   await page.waitForFunction(
@@ -402,7 +406,9 @@ test('IME：组合中的 Enter 不提交，组合结束后再按才落盘', asyn
   assert.equal(await barValue(page), '你好');
   assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('B2')), 'keep');
   assert.equal(
-    await page.evaluate(async () => (await window.sheetdown.getSnapshot()).dirty.length),
+    await page.evaluate(
+      async () => (await window.sheetdown.getSnapshot(window.sheetdownActiveTabId)).dirty.length,
+    ),
     0,
   );
 
@@ -489,7 +495,9 @@ test('同表点选：= 之后点 A2 插入引用，草稿与光标都在；提�
   // 点选本身不产生事务、不改 dirty。
   assert.equal(await page.evaluate(() => window.sheetdownProbe.transactions()), before);
   assert.equal(
-    await page.evaluate(async () => (await window.sheetdown.getSnapshot()).dirty.length),
+    await page.evaluate(
+      async () => (await window.sheetdown.getSnapshot(window.sheetdownActiveTabId)).dirty.length,
+    ),
     0,
   );
 

@@ -225,7 +225,7 @@ test('审阅：一次改很多（600 处）→ 界面仍然响应，显示截断
   // 一列 600 行（第 2..601 行）：3 行修改 + 597 行新增 = 600 条改动，超过 500 条上限。
   const outcome = await page.evaluate(async () => {
     const rows = Array.from({ length: 600 }, () => [{ kind: 'text', value: 'x' }]);
-    return window.sheetdown.apply({
+    return window.sheetdown.apply(window.sheetdownActiveTabId, {
       ops: [{ op: 'cells.set', sheet: 'items', row: 1, col: 0, rows }],
     });
   });

@@ -52,7 +52,7 @@ async function save(page) {
   await waitFor(
     page,
     async () => {
-      const snapshot = await window.sheetdown.getSnapshot();
+      const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
       return (snapshot?.dirty?.length ?? 0) > 0;
     },
     null,
@@ -64,7 +64,7 @@ async function save(page) {
       await waitFor(
         page,
         async () => {
-          const snapshot = await window.sheetdown.getSnapshot();
+          const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
           return Array.isArray(snapshot?.dirty) && snapshot.dirty.length === 0;
         },
         null,
@@ -83,7 +83,7 @@ async function waitForFormula(page, coord, source) {
   await waitFor(
     page,
     async (at) => {
-      const snapshot = await window.sheetdown.getSnapshot();
+      const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
       const found = snapshot.sheets
         ?.find((sheet) => sheet.dir === 'calc')
         ?.formulas?.find(
@@ -224,7 +224,7 @@ test("跨表点选：切表不丢草稿、不脏，插入 Sheet2!A2 与带引号
   await focusCell(page, 'C2');
   await page.keyboard.type('=');
   const dirtyBeforeSwitch = await page.evaluate(async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     return { dirty: snapshot?.dirty?.length ?? 0, tx: window.sheetdownProbe.transactions() };
   });
   await page.getByTestId('sheet-Sheet2').click();
@@ -232,7 +232,7 @@ test("跨表点选：切表不丢草稿、不脏，插入 Sheet2!A2 与带引号
     timeout: 10_000,
   });
   const afterSwitch = await page.evaluate(async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     return { dirty: snapshot?.dirty?.length ?? 0, tx: window.sheetdownProbe.transactions() };
   });
   assert.deepEqual(afterSwitch, dirtyBeforeSwitch, '切表本身不改 dirty、不发事务');
@@ -240,7 +240,7 @@ test("跨表点选：切表不丢草稿、不脏，插入 Sheet2!A2 与带引号
 
   await clickCell(page, 'A2');
   const afterPick = await page.evaluate(async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     return { dirty: snapshot?.dirty?.length ?? 0, tx: window.sheetdownProbe.transactions() };
   });
   assert.deepEqual(afterPick, dirtyBeforeSwitch, '点选插引用本身也不改 dirty、不发事务');
@@ -255,7 +255,7 @@ test("跨表点选：切表不丢草稿、不脏，插入 Sheet2!A2 与带引号
   await focusCell(page, 'C3');
   await page.keyboard.type('=');
   const beforeSecond = await page.evaluate(async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     return { dirty: snapshot?.dirty?.length ?? 0, tx: window.sheetdownProbe.transactions() };
   });
   await page.getByTestId('sheet-My Sheet').click();
@@ -264,7 +264,7 @@ test("跨表点选：切表不丢草稿、不脏，插入 Sheet2!A2 与带引号
   });
   await clickCell(page, 'A2');
   const midSecond = await page.evaluate(async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     return { dirty: snapshot?.dirty?.length ?? 0, tx: window.sheetdownProbe.transactions() };
   });
   assert.deepEqual(midSecond, beforeSecond, '换到第二张表点选也不应产生事务');
@@ -377,7 +377,9 @@ test('Esc 取消（同表与跨表点选之后）：不产生事务、不脏、�
 
   assert.equal(await page.getByTestId('dirty-badge').count(), 0, '取消不应产生脏改动');
   assert.equal(await page.evaluate(() => window.sheetdownProbe.transactions()), 0, '取消不发事务');
-  const snapshot = await page.evaluate(() => window.sheetdown.getSnapshot());
+  const snapshot = await page.evaluate(() =>
+    window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+  );
   assert.deepEqual(snapshot.sheets.find((sheet) => sheet.dir === 'calc').formulas, []);
   assert.deepEqual(await fixture.calcDataBytes(), initialData, 'data.tsv 一个字节都不变');
   assert.equal(await fixture.calcFormulaBytes(), null, 'formula.tsv 不应该被创建');

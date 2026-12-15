@@ -9,7 +9,7 @@
  * 3. 对话框文字跟着当前语言走（切完中文再开一次「打开」是中文标题）；
  * 4. 用户设置落盘到 userData/settings.json。
  *
- * 业务状态（dirty / 文档身份 / 格值）一律读 `getSnapshot()` 或探针，不靠文案长相断言；
+ * 业务状态（dirty / 文档身份 / 格值）一律读 `getSnapshot(window.sheetdownActiveTabId)` 或探针，不靠文案长相断言；
  * 文案断言只用来验 i18n 本身。
  */
 import assert from 'node:assert/strict';
@@ -193,7 +193,7 @@ test('en 启动 → 英文 chrome → 菜单切中文当场生效且 dirty 不�
   const dirtyStarted = Date.now();
   while (Date.now() - dirtyStarted < 15_000) {
     dirtyBefore = await page.evaluate(async () => {
-      const snapshot = await window.sheetdown.getSnapshot();
+      const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
       return snapshot?.dirty.length ?? -1;
     });
     if (dirtyBefore === 1) break;
@@ -239,7 +239,9 @@ test('en 启动 → 英文 chrome → 菜单切中文当场生效且 dirty 不�
     '切换语言不能产生任何事务',
   );
   assert.equal(
-    await page.evaluate(async () => (await window.sheetdown.getSnapshot())?.dirty.length),
+    await page.evaluate(
+      async () => (await window.sheetdown.getSnapshot(window.sheetdownActiveTabId))?.dirty.length,
+    ),
     dirtyBefore,
     '切换语言不能改变 dirty',
   );

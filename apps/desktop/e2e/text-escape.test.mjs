@@ -48,7 +48,7 @@ async function save(page) {
   await waitFor(
     page,
     async () => {
-      const snapshot = await window.sheetdown.getSnapshot();
+      const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
       return (snapshot?.dirty?.length ?? 0) > 0;
     },
     null,
@@ -60,7 +60,7 @@ async function save(page) {
       await waitFor(
         page,
         async () => {
-          const snapshot = await window.sheetdown.getSnapshot();
+          const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
           return Array.isArray(snapshot?.dirty) && snapshot.dirty.length === 0;
         },
         null,
@@ -121,7 +121,7 @@ test("敲 '=A2*2 → data.tsv 就是 =A2*2、无公式条目、屏幕上是文�
   await openWorkbook(app, page, fixture.dir);
   await typeInto(page, 'C2', "'=A2*2");
   await waitFor(page, async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     const cell = snapshot.sheets?.[0]?.data?.[1]?.[2];
     return cell?.kind === 'text' && cell.value === '=A2*2';
   });
@@ -150,7 +150,7 @@ test("敲 ''abc → data.tsv 里是 'abc", async (t) => {
   await openWorkbook(app, page, fixture.dir);
   await typeInto(page, 'C2', "''abc");
   await waitFor(page, async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     const cell = snapshot.sheets?.[0]?.data?.[1]?.[2];
     return cell?.kind === 'text' && cell.value === "'abc";
   });
@@ -176,7 +176,7 @@ test('敲 =A2*2（不带引号）→ 仍然是公式：有条目、值算出来�
     timeout: 40_000,
   });
   await waitFor(page, async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     const formula = snapshot.sheets?.[0]?.formulas?.find(
       (entry) => entry.coordinate.row === 2 && entry.coordinate.col === 3,
     );
@@ -204,7 +204,7 @@ test('文本转义后 Ctrl+Z → 保存后磁盘字节回到输入前，且只�
 
   await typeInto(page, 'C2', "'=A2*2");
   await waitFor(page, async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     const cell = snapshot.sheets?.[0]?.data?.[1]?.[2];
     return cell?.kind === 'text' && cell.value === '=A2*2';
   });
@@ -220,7 +220,7 @@ test('文本转义后 Ctrl+Z → 保存后磁盘字节回到输入前，且只�
   await page.evaluate(() => window.sheetdownProbe.select('C2'));
   await pressShortcut(page, 'z');
   await waitFor(page, async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     const cell = snapshot.sheets?.[0]?.data?.[1]?.[2];
     return cell === undefined || (cell.kind === 'text' && cell.value === '');
   });
@@ -243,19 +243,19 @@ test("数字写法与写不对的公式写法加了 ' → 都是文本（'123 / 
   await openWorkbook(app, page, fixture.dir);
   await typeInto(page, 'C2', "'123");
   await waitFor(page, async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     const cell = snapshot.sheets?.[0]?.data?.[1]?.[2];
     return cell?.kind === 'text' && cell.value === '123';
   });
   await typeInto(page, 'C3', "'+1");
   await waitFor(page, async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     const cell = snapshot.sheets?.[0]?.data?.[2]?.[2];
     return cell?.kind === 'text' && cell.value === '+1';
   });
   await typeInto(page, 'A2', "'=A2*");
   await waitFor(page, async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     const cell = snapshot.sheets?.[0]?.data?.[1]?.[0];
     return cell?.kind === 'text' && cell.value === '=A2*';
   });
@@ -263,7 +263,7 @@ test("数字写法与写不对的公式写法加了 ' → 都是文本（'123 / 
   // 数字 50 上敲 '50：字面量一样，但类型从 number 变成 text —— 仍要交事务写进 "50"
   await typeInto(page, 'A3', "'50");
   await waitFor(page, async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     const cell = snapshot.sheets?.[0]?.data?.[2]?.[0];
     return cell?.kind === 'text' && cell.value === '50';
   });
@@ -294,7 +294,7 @@ test('转义文本覆盖公式格 → 同一笔里值变文本、formula.tsv 条
   await openWorkbook(app, page, fixture.dir);
   await typeInto(page, 'C2', "'=A2*2");
   await waitFor(page, async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     const cell = snapshot.sheets?.[0]?.data?.[1]?.[2];
     return (
       cell?.kind === 'text' &&
@@ -334,7 +334,7 @@ test("粘贴 'abc 不做引号转义：存成字面值 'abc", async (t) => {
     );
   });
   await waitFor(page, async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     const cell = snapshot.sheets?.[0]?.data?.[1]?.[2];
     return cell?.kind === 'text' && cell.value === "'abc";
   });

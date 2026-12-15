@@ -231,7 +231,7 @@ test('删掉 schema.toml → 零 schema 诊断（表头诊断不依赖 schema，
     timeout: 15_000,
   });
   const snapshot = await page.evaluate(async () => {
-    const current = await window.sheetdown.getSnapshot();
+    const current = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     return current?.check.issues.map((issue) => issue.code) ?? [];
   });
   assert.deepEqual(

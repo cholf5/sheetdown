@@ -5,7 +5,7 @@
  * 1. 空状态新建 workbook → 新建表 → 改两格 → 保存：磁盘上 `index.sd`、`Sheet1/data.tsv` 都对；
  * 2. 删除表 → 保存：原目录不存在、`.trash/` 下有它（文件名带时间戳，内容逐字节相同）；
  * 3. 重命名 → 保存：目录名变了、重开显示新名；`formula.tsv` 里的旧名只被警告、不被改写；
- * 4. 新建到非空目录 → 明确报错、零写入；有未保存改动时新建 → 确认框，取消则什么都没变。
+ * 4. 新建到非空目录 → 明确报错、零写入；有未保存改动时新建 → 开新标签，原标签原样留着。
  */
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -334,10 +334,10 @@ test('新建到非空目录：明确报错、零写入', async (t) => {
   assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
 });
 
-test('有未保存改动时新建：确认框取消则什么都没变', async (t) => {
+test('有未保存改动时新建：开新标签，原标签与它的改动原样留着', async (t) => {
   const fixture = await createFixtureWorkbook();
   const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-new-book-dirty-e2e-'));
-  const target = path.join(root, 'should-not-exist');
+  const target = path.join(root, 'second-book');
   t.after(async () => {
     await fixture.cleanup();
     await rm(root, { recursive: true, force: true });
@@ -371,21 +371,38 @@ test('有未保存改动时新建：确认框取消则什么都没变', async (t
     };
   }, target);
 
-  // 快捷键走命令注册表；即便被原生菜单接走，也是同一条 dirty 守卫。
+  // 快捷键走命令注册表；即便被原生菜单接走，也是同一个 newWorkbook 函数。
   await pressShortcut(page, 'n');
+  await page.getByTestId('tab-second-book').waitFor({ timeout: 30_000 });
   await page.waitForFunction(
-    () => document.querySelector('[data-testid="status"]')?.textContent?.includes('新建已取消'),
+    () =>
+      document
+        .querySelector('[data-testid="workbook-title"]')
+        ?.textContent?.includes('second-book'),
     null,
     { timeout: 15_000 },
   );
 
-  assert.equal(await app.evaluate(() => globalThis.__confirmCalls), 1, '应该弹过一次确认框');
-  assert.equal(await app.evaluate(() => globalThis.__saveDialogs), 0, '取消之后不该再弹选位置');
-  assert.equal(existsSync(target), false, '一个目录都不许建');
-  assert.deepEqual(await fixture.data(), before, '磁盘必须没变');
-  assert.equal(await page.getByTestId('dirty-badge').innerText(), '未保存 1 处');
+  // 新建开的是**标签**：不弹 dirty 确认框、原标签原样留着、原工作簿磁盘不动。
+  assert.equal(await app.evaluate(() => globalThis.__confirmCalls), 0, '新建不再需要 dirty 确认框');
+  assert.equal(await app.evaluate(() => globalThis.__saveDialogs), 1, '应该弹过一次保存框');
+  assert.equal(await readFile(path.join(target, 'index.sd'), 'utf8'), 'version = 2\n');
+  assert.equal(await page.getByTestId('tab-dirty-fixture-book').count(), 1, '原标签仍带脏标记');
+  assert.deepEqual(await fixture.data(), before, '原工作簿磁盘必须没变');
+  assert.equal(app.windows().length, 1, '新建开的是标签，不是窗口');
+
+  // 切回原标签：未保存的值还在，脏标记也在。
+  await page.getByTestId('tab-fixture-book').click();
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('[data-testid="workbook-title"]')
+        ?.textContent?.includes('fixture-book'),
+    null,
+    { timeout: 15_000 },
+  );
   assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('A2')), 'goblin-X');
-  assert.equal(app.windows().length, 1, '取消的新建不该开新窗口');
+  assert.equal(await page.getByTestId('dirty-badge').innerText(), '未保存 1 处');
 
   assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
 });

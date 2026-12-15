@@ -87,7 +87,7 @@ function waitForDirty(page, dirty) {
   return waitFor(
     page,
     async (expected) => {
-      const snapshot = await window.sheetdown.getSnapshot();
+      const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
       return expected ? (snapshot?.dirty?.length ?? 0) > 0 : (snapshot?.dirty?.length ?? 0) === 0;
     },
     dirty,
@@ -97,7 +97,8 @@ function waitForDirty(page, dirty) {
 async function waitForCheckSource(page, source) {
   return waitFor(
     page,
-    async (expected) => (await window.sheetdown.getSnapshot())?.checkSource === expected,
+    async (expected) =>
+      (await window.sheetdown.getSnapshot(window.sheetdownActiveTabId))?.checkSource === expected,
     source,
   );
 }
@@ -213,7 +214,7 @@ test('保存后诊断与保存前一致，且没有重复项', async (t) => {
   await waitForCheckSource(page, 'memory');
 
   const before = await page.evaluate(async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     return snapshot.check.issues
       .filter((issue) => issue.code === 'schema/type-mismatch')
       .map((issue) => [issue.code, issue.file, issue.sheet, issue.row, issue.col, issue.message]);
@@ -225,7 +226,7 @@ test('保存后诊断与保存前一致，且没有重复项', async (t) => {
   assert.equal(await sourceBadge(page).count(), 0, '保存后不该再标"基于未保存内容"');
 
   const after = await page.evaluate(async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     const keys = snapshot.check.issues.map(
       (issue) =>
         `${issue.code}|${issue.file}|${issue.sheet ?? ''}|${issue.row ?? ''}|${issue.col ?? ''}|${issue.message}`,

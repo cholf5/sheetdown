@@ -80,7 +80,9 @@ async function waitSelection(page, a1, timeout = 10_000) {
 async function waitForSnapshot(page, check, timeout = 20_000) {
   const started = Date.now();
   while (Date.now() - started < timeout) {
-    const snapshot = await page.evaluate(() => window.sheetdown.getSnapshot());
+    const snapshot = await page.evaluate(() =>
+      window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+    );
     if (check(snapshot)) return snapshot;
     await page.waitForTimeout(100);
   }
@@ -88,7 +90,9 @@ async function waitForSnapshot(page, check, timeout = 20_000) {
 }
 
 async function save(page) {
-  const before = await page.evaluate(() => window.sheetdown.getSnapshot());
+  const before = await page.evaluate(() =>
+    window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+  );
   assert.ok((before?.dirty?.length ?? 0) > 0, '保存前应该是脏的');
   for (let attempt = 0; attempt < 2; attempt += 1) {
     await pressShortcut(page, 's');
@@ -304,7 +308,9 @@ test('Esc 关闭浮条：不改 dirty、磁盘零变化、焦点还给网格', a
     );
   });
   assert.equal(returned, true, 'Esc 关闭后焦点回到网格');
-  const snapshot = await page.evaluate(() => window.sheetdown.getSnapshot());
+  const snapshot = await page.evaluate(() =>
+    window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+  );
   assert.equal(snapshot.dirty.length, 0, '关闭浮条不动 dirty');
   assert.deepEqual(await fixture.dataBytes(), dataBefore, 'data.tsv 零变化');
   assert.deepEqual(await fixture.formulaBytes(), formulaBefore, 'formula.tsv 零变化');
@@ -313,7 +319,9 @@ test('Esc 关闭浮条：不改 dirty、磁盘零变化、焦点还给网格', a
   // 网格焦点状态下直接敲键仍然能开编辑，说明焦点是真的还回来了
   await page.keyboard.type('x');
   await page.keyboard.press('Escape');
-  const snapshotAfter = await page.evaluate(() => window.sheetdown.getSnapshot());
+  const snapshotAfter = await page.evaluate(() =>
+    window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+  );
   assert.equal(snapshotAfter.dirty.length, 0, '未提交的格内输入不产生事务');
   assert.deepEqual(pageErrors, []);
 });

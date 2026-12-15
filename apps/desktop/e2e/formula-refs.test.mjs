@@ -63,7 +63,7 @@ async function waitSettled(page) {
 
 async function viewState(page) {
   return page.evaluate(async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     return {
       revision: snapshot?.revision ?? null,
       dirty: snapshot?.dirty ?? [],
@@ -239,7 +239,7 @@ test('一切正常的工作簿：一条引用类诊断都没有（防误报）',
     '合法引用不该产生任何公式引用类诊断',
   );
   const refCodes = await page.evaluate(async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     return (snapshot?.check.issues ?? [])
       .map((issue) => issue.code)
       .filter((code) => code.startsWith('formula/ref-'));

@@ -2,7 +2,7 @@
  * 共享公式导入 e2e：现造一只含共享公式（C1 主格 + C2:C5 从属格）与数组公式（D1）的 xlsx。
  *
  * 验收三件事：
- * 1. 导入新窗口打开 `Calc` 表，丢弃报告正好 1 条（数组公式 1 处，位置 Calc!D1）；
+ * 1. 导入在当前窗口的新标签打开 `Calc` 表，丢弃报告正好 1 条（数组公式 1 处，位置 Calc!D1）；
  * 2. 从属格 C3 的公式栏显示按偏移重写后的真公式（不是 `=undefined`）；
  * 3. 数组公式没有变成 formula.tsv 条目（导入窗口没有崩溃 / 未捕获异常）。
  */
@@ -58,15 +58,13 @@ test('导入共享公式 xlsx：报告条数正确，从属格公式栏显示展
     { file: fixture.file, parent: parentDir },
   );
 
-  const newWindow = app.waitForEvent('window');
+  // 导入在当前窗口开成新标签（不再另开窗口）。
   await page.getByTestId('import-xlsx').click();
   await page.getByTestId('import-prompt').waitFor({ timeout: 15_000 });
   assert.equal(await page.getByTestId('import-name').inputValue(), 'fixture-shared');
   await page.getByTestId('import-submit').click();
 
-  const page2 = await newWindow;
-  const page2Errors = [];
-  page2.on('pageerror', (error) => page2Errors.push(error.message));
+  const page2 = page;
   await page2.getByTestId('sheet-list').waitFor({ timeout: 30_000 });
   await page2.getByTestId('sheet-Calc').click();
   await page2.waitForFunction(() => window.sheetdownProbe?.sheet() === 'Calc', null, {
@@ -102,6 +100,5 @@ test('导入共享公式 xlsx：报告条数正确，从属格公式栏显示展
     '数组公式不应进入公式表',
   );
 
-  assert.deepEqual(pageErrors, [], '主窗口不应该有未捕获异常');
-  assert.deepEqual(page2Errors, [], '导入出来的窗口不应该有未捕获异常');
+  assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
 });

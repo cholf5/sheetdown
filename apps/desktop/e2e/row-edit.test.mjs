@@ -64,7 +64,9 @@ const probe = (page, method, ...args) =>
 async function waitForSnapshot(page, check, timeout = 20_000) {
   const started = Date.now();
   while (Date.now() - started < timeout) {
-    const snapshot = await page.evaluate(() => window.sheetdown.getSnapshot());
+    const snapshot = await page.evaluate(() =>
+      window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+    );
     if (check(snapshot)) return snapshot;
     await page.waitForTimeout(100);
   }
@@ -72,7 +74,9 @@ async function waitForSnapshot(page, check, timeout = 20_000) {
 }
 
 async function save(page) {
-  const before = await page.evaluate(() => window.sheetdown.getSnapshot());
+  const before = await page.evaluate(() =>
+    window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+  );
   if ((before?.dirty?.length ?? 0) === 0) {
     await pressShortcut(page, 's');
     await page.waitForTimeout(200);
@@ -228,7 +232,9 @@ test('删除被公式引用的行：命令被取消、磁盘零变化、提示�
   assert.match(status, /=A2\*10/u, `提示要点名公式原文：${status}`);
   assert.match(status, /A2/u, `提示要点名被引用的行：${status}`);
 
-  const snapshot = await page.evaluate(() => window.sheetdown.getSnapshot());
+  const snapshot = await page.evaluate(() =>
+    window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
+  );
   assert.equal(snapshot.sheets.find((sheet) => sheet.dir === 'items')?.extent?.rows, 4);
   assert.equal(snapshot.dirty.length, 0, '拒单不产生任何 dirty');
   const after = await fixture.bytes();

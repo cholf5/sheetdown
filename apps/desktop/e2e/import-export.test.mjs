@@ -2,8 +2,8 @@
  * 导入 / 导出 e2e：**一只现造的 xlsx，走完"导入 → 改 → 导"整条链**。
  *
  * 四条断言与验收口径一一对应：
- * 1. 导入 → **新窗口**出现、侧栏 2 张表、首个单元格正确、丢弃摘要提到合并单元格；
- *    当前窗口仍是空状态（导入没盖住它），新窗口的标题/侧栏/诊断与普通打开一致。
+ * 1. 导入 → **同一个窗口的新标签**、侧栏 2 张表、首个单元格正确、丢弃摘要提到合并单元格；
+ *    窗口标题 / 侧栏 / 诊断与普通打开一致。
  * 2. 改一格不保存就导出 → 弹的是"先保存"，**连目标文件都不选**；取消保存则一个文件都不生成。
  * 3. 确认保存后再导出 → xlsx 存在；导回另一个新目录后表名 / 值 / 公式逐格相等。
  * 4. 目标文件已存在 → 默认拒绝、原字节不变；显式确认后才覆盖。
@@ -54,7 +54,7 @@ async function typeInto(page, a1, text) {
   await page.keyboard.press('Enter');
 }
 
-test('导入 → 新窗口 → 改格 → 导出（先存后导 / 拒覆盖 / 往返一致）', async (t) => {
+test('导入 → 新标签 → 改格 → 导出（先存后导 / 拒覆盖 / 往返一致）', async (t) => {
   const xlsx = await createXlsxFixture();
   const outRoot = await mkdtemp(path.join(tmpdir(), 'sheetdown-export-e2e-'));
   t.after(async () => {
@@ -86,7 +86,6 @@ test('导入 → 新窗口 → 改格 → 导出（先存后导 / 拒覆盖 / �
   );
 
   /* ---------------------------------------------------------- 1. 导入 */
-  const newWindow = app.waitForEvent('window');
   await page.getByTestId('import-xlsx').click();
   await page.getByTestId('import-prompt').waitFor({ timeout: 15_000 });
   assert.equal(
@@ -96,10 +95,9 @@ test('导入 → 新窗口 → 改格 → 导出（先存后导 / 拒覆盖 / �
   );
   await page.getByTestId('import-submit').click();
 
-  const page2 = await newWindow;
-  const page2Errors = [];
-  page2.on('pageerror', (error) => page2Errors.push(error.message));
-
+  // 导入在当前窗口开成新标签（不再另开窗口）。
+  const page2 = page;
+  await page2.getByTestId('tab-fixture-orders').waitFor({ timeout: 30_000 });
   await page2.getByTestId('sheet-list').waitFor({ timeout: 30_000 });
   const dirs = await page2
     .locator('[data-sheet-dir]')
@@ -119,13 +117,14 @@ test('导入 → 新窗口 → 改格 → 导出（先存后导 / 拒覆盖 / �
   await page2.getByTestId('discard-details').click();
   await page2.getByTestId('discard-items').waitFor({ timeout: 10_000 });
 
-  // 新窗口与普通打开完全一致；当前窗口还是空状态（导入没盖住任何 workbook）
+  // 与普通打开完全一致：窗口标题、诊断都在；原来的空状态被这个标签替换了。
   const titles = await app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows().map((win) => win.getTitle()),
   );
-  assert.ok(titles.includes('fixture-orders — Sheetdown'), `新窗口标题不对：${titles.join(' / ')}`);
+  assert.deepEqual(titles, ['fixture-orders — Sheetdown'], `窗口标题不对：${titles.join(' / ')}`);
+  assert.equal(app.windows().length, 1, '导入不该另开窗口');
   assert.equal(await page2.getByTestId('diagnostics').count(), 1);
-  assert.equal(await page.getByTestId('welcome').count(), 1, '发起导入的窗口不应该被占用');
+  assert.equal(await page.getByTestId('welcome').count(), 0);
 
   /* ------------------------------------------- 2. 脏着导出：先保存，可取消 */
   const notWritten = path.join(outRoot, 'should-not-exist.xlsx');
@@ -247,6 +246,5 @@ test('导入 → 新窗口 → 改格 → 导出（先存后导 / 拒覆盖 / �
   assert.notDeepEqual(overwritten, original, '确认后才覆盖');
   assert.deepEqual([...overwritten.subarray(0, 2)], [0x50, 0x4b], '覆盖后是新写的 xlsx（PK）');
 
-  assert.deepEqual(pageErrors, [], '主窗口不应该有未捕获异常');
-  assert.deepEqual(page2Errors, [], '导入出来的窗口不应该有未捕获异常');
+  assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
 });

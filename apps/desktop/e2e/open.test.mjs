@@ -84,9 +84,9 @@ test('打开 workbook：侧栏 / 单元格 / 诊断 / 冻结', async (t) => {
     ['number', 'number', 'text'],
     '001 与 1.50 是数字，"123" 是文本',
   );
-  // 载荷里也一样：`getSnapshot()` 的 Cell 带 kind，不是字符串
+  // 载荷里也一样：`getSnapshot(window.sheetdownActiveTabId)` 的 Cell 带 kind，不是字符串
   const payloadKinds = await page.evaluate(async () => {
-    const snapshot = await window.sheetdown.getSnapshot();
+    const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
     const items = snapshot?.sheets.find((sheet) => sheet.dir === 'items');
     return [1, 2, 3].map((row) => items?.data[row]?.[3]?.kind ?? null);
   });
