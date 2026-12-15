@@ -32,6 +32,8 @@ export type DocumentOp =
   | RowsAppendOp
   | RowsInsertOp
   | RowsDeleteOp
+  | ColsInsertOp
+  | ColsDeleteOp
   | StyleSetOp
   | StyleClearOp
   | MetaSetOp
@@ -102,6 +104,38 @@ export interface RowsDeleteOp {
   /** 删除起点（0 起算） */
   readonly at: number;
   /** 删除行数，≥ 1 */
+  readonly count: number;
+}
+
+/**
+ * 在任意位置插入 `count` 个空列（`at` 从 0 起算，新列落在 `[at, at + count)`）。
+ *
+ * **只能插在已有列之前或中间（`at < 当前最大列数`）**：中间的空列用连续制表符表达；
+ * 插在表尾（`at >= 当前最大列数`）等于尾随空列，`data.tsv` 无法表达，整笔拒绝并提示用「末尾加列」。
+ * 会同时重映射样式选择器的列维度、公式的列坐标与 A1 列引用、`meta.freeze_cols`。
+ */
+export interface ColsInsertOp {
+  readonly op: 'cols.insert';
+  readonly sheet: string;
+  /** 插入点（0 起算）：新列插在旧的第 `at` 列之前；必须 < 当前最大列数 */
+  readonly at: number;
+  /** 插入列数，≥ 1 */
+  readonly count: number;
+}
+
+/**
+ * 删除 `[at, at + count)` 这些列，后面的列左移（每行宽度自然收缩，尾随空单元格仍省略）。
+ *
+ * 若任一仍存在的公式引用了被删的列，整笔事务拒绝（不写一个字节、不留 `#REF!`）。
+ * 样式选择器按列区间收缩 / 丢弃，完全落在被删列里的公式条目随之删除，
+ * `meta.freeze_cols` 减去与被删列的重叠并夹到合法范围。
+ */
+export interface ColsDeleteOp {
+  readonly op: 'cols.delete';
+  readonly sheet: string;
+  /** 删除起点（0 起算） */
+  readonly at: number;
+  /** 删除列数，≥ 1 */
   readonly count: number;
 }
 

@@ -1,21 +1,21 @@
 /**
- * 公式里的 A1 引用扫描与"按行编辑重写"。
+ * 公式里的 A1 引用扫描与按行 / 按列编辑重写。
  *
- * 格式层不解释、不求值公式（spec 05 §6），但行插入 / 删除必须让公式里的引用跟着数据走，
+ * 格式层不解释、不求值公式（spec 05 §6），但行 / 列的插入与删除必须让公式里的引用跟着数据走，
  * 而且**不能猜**：认不出的写法（外部工作簿引用、结构化引用、命名区域、INDIRECT 这种把引用
  * 藏在字符串里的函数……）一律保守拒绝，由调用方把整条命令挡掉并说清楚是哪个公式。
  *
  * 认得的写法：
  * - 单元格 `A1` / `$A$1`（大小写列字母都收；列 ≤ XFD、行 ≤ 1048576）；
  * - 区间 `A1:B2` / `$A$1:B$2`；
- * - 整列 `A:C` / `$A:$C`（行编辑不影响它）；
+ * - 整列 `A:C` / `$A:$C`；
  * - 整行 `2:4` / `$2:$4`；
  * - 跨表前缀：`Sheet2!A3`、`'My Sheet'!A1:B2`（单引号里的 `''` 还原成一个 `'`）。
  *
  * 函数名（后面跟 `(`）、字符串字面量、数字字面量、TRUE/FALSE、错误值字面量都不是引用。
- * 重写只替换行号数字那一段：`$`、列字母大小写、公式其余部分（空格 / 函数名 / 字符串）逐字节保留。
+ * 重写只替换行号数字或列字母那一段：`$`、其余大小写、公式其余文本逐字节保留。
  */
-import { colIndex, MAX_COLUMNS, MAX_ROWS } from '@sheetdown/model';
+import { colIndex, colName, MAX_COLUMNS, MAX_ROWS } from '@sheetdown/model';
 import { type RowEdit, remapRowInterval } from './row-remap.js';
 
 export interface FormulaRowSpan {
@@ -24,6 +24,14 @@ export interface FormulaRowSpan {
   readonly end: number;
   /** 原来的行号（1 起算） */
   readonly row: number;
+}
+
+export interface FormulaColumnSpan {
+  /** 列字母在公式源里的区间（UTF-16 偏移；不含前面的 $） */
+  readonly start: number;
+  readonly end: number;
+  /** 原来的列号（1 起算） */
+  readonly col: number;
 }
 
 export interface FormulaReference {
@@ -38,6 +46,10 @@ export interface FormulaReference {
   readonly rowFrom: number | null;
   readonly rowTo: number | null;
   readonly rowSpans: readonly FormulaRowSpan[];
+  /** 1 起算、闭区间；整行引用为 `null` */
+  readonly colFrom: number | null;
+  readonly colTo: number | null;
+  readonly colSpans: readonly FormulaColumnSpan[];
 }
 
 export interface FormulaScanProblem {
@@ -107,6 +119,7 @@ interface Endpoint {
   readonly row: number | null;
   readonly col: number | null;
   readonly rowSpan: FormulaRowSpan | null;
+  readonly colSpan: FormulaColumnSpan | null;
   /** 第一个端点结束的位置 */
   readonly end: number;
   /** 区间时第二端点的信息（整行 / 整列 / 单元格区间） */
@@ -114,6 +127,7 @@ interface Endpoint {
     readonly row: number | null;
     readonly col: number | null;
     readonly rowSpan: FormulaRowSpan | null;
+    readonly colSpan: FormulaColumnSpan | null;
     readonly end: number;
   };
 }
@@ -122,7 +136,7 @@ function isWordChar(char: string | undefined): boolean {
   return char !== undefined && isIdentPart(char);
 }
 
-/** 读一段连续数字（含可选的 `$` 前缀），返回数字起点与整段结束位置。 */
+/** 读一段连续数字（含可选的 $ 前缀），返回数字起点与整段结束位置。 */
 function readRowNumber(
   source: string,
   at: number,
@@ -138,7 +152,7 @@ function readRowNumber(
 function readColumnLetters(
   source: string,
   at: number,
-): { readonly letters: string; readonly end: number } | null {
+): { readonly letters: string; readonly start: number; readonly end: number } | null {
   let cursor = at;
   if (source[cursor] === '$') cursor += 1;
   const start = cursor;
@@ -147,7 +161,7 @@ function readColumnLetters(
     if (cursor - start > 3) return null;
   }
   if (cursor === start) return null;
-  return { letters: source.slice(start, cursor), end: cursor };
+  return { letters: source.slice(start, cursor), start, end: cursor };
 }
 
 type EndpointParse =
@@ -191,11 +205,13 @@ function parseEndpoint(source: string, at: number): EndpointParse {
         row: fromRow,
         col: null,
         rowSpan: { start: fromNumber.start, end: fromNumber.end, row: fromRow },
+        colSpan: null,
         end: toNumber.end,
         to: {
           row: toRow,
           col: null,
           rowSpan: { start: toNumber.start, end: toNumber.end, row: toRow },
+          colSpan: null,
           end: toNumber.end,
         },
       },
@@ -229,8 +245,15 @@ function parseEndpoint(source: string, at: number): EndpointParse {
         row: null,
         col: colA,
         rowSpan: null,
+        colSpan: { start: column.start, end: column.end, col: colA },
         end: second.end,
-        to: { row: null, col: colB, rowSpan: null, end: second.end },
+        to: {
+          row: null,
+          col: colB,
+          rowSpan: null,
+          colSpan: { start: second.start, end: second.end, col: colB },
+          end: second.end,
+        },
       },
     };
   }
@@ -254,6 +277,7 @@ function parseEndpoint(source: string, at: number): EndpointParse {
       row,
       col,
       rowSpan: { start: digitsStart, end: cursor, row },
+      colSpan: { start: column.start, end: column.end, col },
       end: cursor,
     },
   };
@@ -315,6 +339,9 @@ function parseReference(
         rowFrom: from.row,
         rowTo: to.row,
         rowSpans: [from.rowSpan as FormulaRowSpan, to.rowSpan as FormulaRowSpan],
+        colFrom: null,
+        colTo: null,
+        colSpans: [],
       },
     };
   }
@@ -333,6 +360,9 @@ function parseReference(
         rowFrom: null,
         rowTo: null,
         rowSpans: [],
+        colFrom: from.col,
+        colTo: to.col,
+        colSpans: [from.colSpan as FormulaColumnSpan, to.colSpan as FormulaColumnSpan],
       },
     };
   }
@@ -382,6 +412,9 @@ function parseReference(
         rowFrom: from.row,
         rowTo: to.row,
         rowSpans: [from.rowSpan as FormulaRowSpan, to.rowSpan as FormulaRowSpan],
+        colFrom: from.col,
+        colTo: to.col,
+        colSpans: [from.colSpan as FormulaColumnSpan, to.colSpan as FormulaColumnSpan],
       },
     };
   }
@@ -398,6 +431,9 @@ function parseReference(
       rowFrom: from.row,
       rowTo: from.row,
       rowSpans: [from.rowSpan as FormulaRowSpan],
+      colFrom: from.col,
+      colTo: from.col,
+      colSpans: [from.colSpan as FormulaColumnSpan],
     },
   };
 }
@@ -591,6 +627,12 @@ export interface FormulaRowEdit {
   readonly edit: RowEdit;
 }
 
+export interface FormulaColEdit {
+  readonly formulaSheet: string;
+  readonly targetSheet: string;
+  readonly edit: RowEdit;
+}
+
 export type FormulaRewriteResult =
   | { readonly ok: true; readonly source: string; readonly changed: boolean }
   | {
@@ -600,16 +642,23 @@ export type FormulaRewriteResult =
       readonly reference?: string;
     };
 
-/**
- * 把公式源里的 A1 引用按行编辑重写。
- *
- * - 公式所在表 = `formulaSheet`；不带表名的引用指向它，带表名的引用指向 `targetSheet` 才改；
- * - 删除时任一仍存在的引用与 `[at, at+count)` 相交 → 返回 `deleted-reference`（不静默改目标）；
- * - 扫描出任何不认识的写法 → 返回 `unsupported`（保守拒绝，不猜）。
- */
-export function rewriteFormulaForRowEdit(
+/** 新列名沿用原引用的大小写风格（全小写保持小写；其余用大写）。 */
+function columnNameFor(col: number, original: string): string {
+  const upper = colName(col);
+  if (original === original.toLowerCase() && original !== original.toUpperCase()) {
+    return upper.toLowerCase();
+  }
+  return upper;
+}
+
+function rewriteFormulaForAxisEdit(
   source: string,
-  options: FormulaRowEdit,
+  options: {
+    readonly formulaSheet: string;
+    readonly targetSheet: string;
+    readonly axis: 'row' | 'col';
+    readonly edit: RowEdit;
+  },
 ): FormulaRewriteResult {
   const scanned = scanFormulaReferences(source);
   if (scanned.problems.length > 0) {
@@ -622,17 +671,28 @@ export function rewriteFormulaForRowEdit(
   }
 
   const replacements: { start: number; end: number; text: string }[] = [];
-  const { formulaSheet, targetSheet, edit } = options;
+  const { formulaSheet, targetSheet, axis, edit } = options;
 
   for (const reference of scanned.references) {
     const effectiveSheet = reference.sheet ?? formulaSheet;
     if (effectiveSheet !== targetSheet) continue;
-    if (reference.rowFrom === null || reference.rowTo === null) continue; // 整列不受行编辑影响
-    const interval = { from: reference.rowFrom - 1, to: reference.rowTo - 1 };
 
-    if (edit.kind === 'delete') {
-      const end = edit.at + edit.count;
-      if (interval.to >= edit.at && interval.from < end) {
+    if (axis === 'row') {
+      if (reference.rowFrom === null || reference.rowTo === null) continue; // 整列不受行编辑影响
+      const interval = { from: reference.rowFrom - 1, to: reference.rowTo - 1 };
+      if (edit.kind === 'delete') {
+        const end = edit.at + edit.count;
+        if (interval.to >= edit.at && interval.from < end) {
+          return {
+            ok: false,
+            code: 'deleted-reference',
+            message: `引用了被删除的行：${reference.text}`,
+            reference: reference.text,
+          };
+        }
+      }
+      const remapped = remapRowInterval(interval, edit);
+      if (remapped === null) {
         return {
           ok: false,
           code: 'deleted-reference',
@@ -640,43 +700,96 @@ export function rewriteFormulaForRowEdit(
           reference: reference.text,
         };
       }
+      if (remapped.to >= MAX_ROWS) {
+        return {
+          ok: false,
+          code: 'unsupported',
+          message: `重映射后的引用超出 Excel 行上限：${reference.text}`,
+        };
+      }
+      if (remapped.from === interval.from && remapped.to === interval.to) continue;
+      if (reference.rowSpans.length === 1) {
+        const span = reference.rowSpans[0] as FormulaRowSpan;
+        const nextRow = remapped.from + 1;
+        if (nextRow !== span.row) {
+          replacements.push({ start: span.start, end: span.end, text: String(nextRow) });
+        }
+        continue;
+      }
+      const firstSpan = reference.rowSpans[0] as FormulaRowSpan;
+      const secondSpan = reference.rowSpans[1] as FormulaRowSpan;
+      const nextFrom = remapped.from + 1;
+      const nextTo = remapped.to + 1;
+      if (nextFrom !== firstSpan.row) {
+        replacements.push({ start: firstSpan.start, end: firstSpan.end, text: String(nextFrom) });
+      }
+      if (nextTo !== secondSpan.row) {
+        replacements.push({ start: secondSpan.start, end: secondSpan.end, text: String(nextTo) });
+      }
+      continue;
     }
 
+    // 列维度：整行引用（2:4）没有列号，不受列编辑影响
+    if (reference.colFrom === null || reference.colTo === null) continue;
+    const interval = { from: reference.colFrom - 1, to: reference.colTo - 1 };
+    if (edit.kind === 'delete') {
+      const end = edit.at + edit.count;
+      if (interval.to >= edit.at && interval.from < end) {
+        return {
+          ok: false,
+          code: 'deleted-reference',
+          message: `引用了被删除的列：${reference.text}`,
+          reference: reference.text,
+        };
+      }
+    }
     const remapped = remapRowInterval(interval, edit);
     if (remapped === null) {
       return {
         ok: false,
         code: 'deleted-reference',
-        message: `引用了被删除的行：${reference.text}`,
+        message: `引用了被删除的列：${reference.text}`,
         reference: reference.text,
       };
     }
-    if (remapped.to >= MAX_ROWS) {
+    if (remapped.to >= MAX_COLUMNS) {
       return {
         ok: false,
         code: 'unsupported',
-        message: `重映射后的引用超出 Excel 行上限：${reference.text}`,
+        message: `重映射后的引用超出 Excel 列上限：${reference.text}`,
       };
     }
-
     if (remapped.from === interval.from && remapped.to === interval.to) continue;
-    if (reference.rowSpans.length === 1) {
-      const span = reference.rowSpans[0] as FormulaRowSpan;
-      const nextRow = remapped.from + 1;
-      if (nextRow !== span.row) {
-        replacements.push({ start: span.start, end: span.end, text: String(nextRow) });
+    if (reference.colSpans.length === 1) {
+      const span = reference.colSpans[0] as FormulaColumnSpan;
+      const nextCol = remapped.from + 1;
+      if (nextCol !== span.col) {
+        const original = source.slice(span.start, span.end);
+        replacements.push({
+          start: span.start,
+          end: span.end,
+          text: columnNameFor(nextCol, original),
+        });
       }
       continue;
     }
-    const firstSpan = reference.rowSpans[0] as FormulaRowSpan;
-    const secondSpan = reference.rowSpans[1] as FormulaRowSpan;
+    const firstSpan = reference.colSpans[0] as FormulaColumnSpan;
+    const secondSpan = reference.colSpans[1] as FormulaColumnSpan;
     const nextFrom = remapped.from + 1;
     const nextTo = remapped.to + 1;
-    if (nextFrom !== firstSpan.row) {
-      replacements.push({ start: firstSpan.start, end: firstSpan.end, text: String(nextFrom) });
+    if (nextFrom !== firstSpan.col) {
+      replacements.push({
+        start: firstSpan.start,
+        end: firstSpan.end,
+        text: columnNameFor(nextFrom, source.slice(firstSpan.start, firstSpan.end)),
+      });
     }
-    if (nextTo !== secondSpan.row) {
-      replacements.push({ start: secondSpan.start, end: secondSpan.end, text: String(nextTo) });
+    if (nextTo !== secondSpan.col) {
+      replacements.push({
+        start: secondSpan.start,
+        end: secondSpan.end,
+        text: columnNameFor(nextTo, source.slice(secondSpan.start, secondSpan.end)),
+      });
     }
   }
 
@@ -687,4 +800,26 @@ export function rewriteFormulaForRowEdit(
     out = out.slice(0, replacement.start) + replacement.text + out.slice(replacement.end);
   }
   return { ok: true, source: out, changed: out !== source };
+}
+
+/**
+ * 把公式源里的 A1 引用按行编辑重写。
+ *
+ * - 公式所在表 = `formulaSheet`；不带表名的引用指向它，带表名的引用指向 `targetSheet` 才改；
+ * - 删除时任一仍存在的引用与 `[at, at+count)` 相交 → 返回 `deleted-reference`（不静默改目标）；
+ * - 扫描出任何不认识的写法 → 返回 `unsupported`（保守拒绝，不猜）。
+ */
+export function rewriteFormulaForRowEdit(
+  source: string,
+  options: FormulaRowEdit,
+): FormulaRewriteResult {
+  return rewriteFormulaForAxisEdit(source, { ...options, axis: 'row' });
+}
+
+/** 把公式源里的 A1 引用按列编辑重写（保留 $、列字母大小写与其余原文）。 */
+export function rewriteFormulaForColEdit(
+  source: string,
+  options: FormulaColEdit,
+): FormulaRewriteResult {
+  return rewriteFormulaForAxisEdit(source, { ...options, axis: 'col' });
 }

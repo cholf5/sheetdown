@@ -18,12 +18,15 @@ export {
   serializeFormulaTsv,
 } from './formula.js';
 export {
+  type FormulaColEdit,
+  type FormulaColumnSpan,
   type FormulaReference,
   type FormulaReferenceScan,
   type FormulaRewriteResult,
   type FormulaRowEdit,
   type FormulaRowSpan,
   type FormulaScanProblem,
+  rewriteFormulaForColEdit,
   rewriteFormulaForRowEdit,
   scanFormulaReferences,
 } from './formula-refs.js';
@@ -36,6 +39,7 @@ export {
   remapRowInterval,
   remapRowIntervalOnDelete,
   remapRowIntervalOnInsert,
+  remapSelectorForColEdit,
   remapSelectorForRowEdit,
   type SelectorRemapResult,
   serializeSelector,

@@ -145,5 +145,58 @@ export function remapSelectorForRowEdit(selectorText: string, edit: RowEdit): Se
   };
 }
 
+/**
+ * 把样式选择器按列编辑重映射。纯行选择器原样返回（连字串都不变）；
+ * 列选择器与矩形只改列维度，与行那边共用同一张区间规则表。
+ */
+export function remapSelectorForColEdit(selectorText: string, edit: RowEdit): SelectorRemapResult {
+  const parsed = parseSelector(selectorText);
+  if (parsed.issue !== null || parsed.selector === null) {
+    return {
+      ok: false,
+      message: `无法重映射选择器 ${selectorText}：${parsed.issue?.message ?? '无法解析'}`,
+    };
+  }
+  const selector = parsed.selector;
+  if (selector.kind === 'row') return { ok: true, selector: selectorText };
+
+  if (selector.kind === 'col') {
+    const remapped = remapRowInterval({ from: selector.from - 1, to: selector.to - 1 }, edit);
+    if (remapped === null) return { ok: true, selector: null };
+    if (remapped.to >= MAX_COLUMNS) {
+      return {
+        ok: false,
+        message: `重映射后的选择器 ${selectorText} 超出 Excel 列上限（${MAX_COLUMNS}）。`,
+      };
+    }
+    return {
+      ok: true,
+      selector: serializeSelector({
+        kind: 'col',
+        from: remapped.from + 1,
+        to: remapped.to + 1,
+      }),
+    };
+  }
+
+  const remapped = remapRowInterval({ from: selector.from.col - 1, to: selector.to.col - 1 }, edit);
+  if (remapped === null) return { ok: true, selector: null };
+  if (remapped.to >= MAX_COLUMNS) {
+    return {
+      ok: false,
+      message: `重映射后的选择器 ${selectorText} 超出 Excel 列上限（${MAX_COLUMNS}）。`,
+    };
+  }
+  return {
+    ok: true,
+    selector: serializeSelector({
+      kind: 'rect',
+      from: { row: selector.from.row, col: remapped.from + 1 },
+      to: { row: selector.to.row, col: remapped.to + 1 },
+      single: selector.single,
+    }),
+  };
+}
+
 /** 列上限的再导出判据（测试用）：解析器与公式引用共用同一份 `MAX_COLUMNS`。 */
 export { MAX_COLUMNS, MAX_ROWS };

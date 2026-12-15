@@ -40,7 +40,9 @@ import {
   parseSelector,
   parseStyleCss,
   parseTsv,
+  remapSelectorForColEdit,
   remapSelectorForRowEdit,
+  rewriteFormulaForColEdit,
   rewriteFormulaForRowEdit,
   saveMetaTable,
   serializeFormulaTsv,
@@ -53,6 +55,8 @@ import type {
   CellsClearOp,
   CellsSetOp,
   CheckIssue,
+  ColsDeleteOp,
+  ColsInsertOp,
   Decl,
   Document,
   DocumentOp,
@@ -922,6 +926,240 @@ function planRowsOp(op: RowsEditOp, sheets: ReadonlyMap<string, SheetSnapshot>):
   return { updates };
 }
 
+/* ------------------------------------------------------------------ 列插入 / 删除 */
+
+type ColsEditOp = ColsInsertOp | ColsDeleteOp;
+
+function colEditOf(op: ColsEditOp): {
+  readonly kind: 'insert' | 'delete';
+  readonly at: number;
+  readonly count: number;
+} {
+  return { kind: op.op === 'cols.insert' ? 'insert' : 'delete', at: op.at, count: op.count };
+}
+
+/**
+ * 列插入 / 删除的完整计划：目标表的数据 / 规则 / meta.freeze_cols / 公式，
+ * 以及其它表里指向这张表的跨表列引用。校验与执行共用这一份。
+ *
+ * 列的底层不对称：**中间 / 前面的空列用连续制表符可表达；尾随空列不可表达**。
+ * 所以 `cols.insert` 只允许 `at < 当前最大列数`，`at >= 最大列数` 整笔拒绝并点名「末尾加列」。
+ * 删除被任一仍存在的公式引用到的列 → 整笔拒绝（`transaction/bad-formula`），消息点名公式与引用。
+ */
+function planColsOp(op: ColsEditOp, sheets: ReadonlyMap<string, SheetSnapshot>): RowsPlan {
+  const sheet = sheets.get(op.sheet);
+  if (sheet === undefined) {
+    return {
+      problems: [
+        problem('transaction/sheet-not-found', `没有名为 ${op.sheet} 的 sheet。`, {
+          sheet: op.sheet,
+        }),
+      ],
+    };
+  }
+  const problems: TransactionProblem[] = [];
+  if (!Number.isInteger(op.at) || !Number.isInteger(op.count) || op.count < 1 || op.at < 0) {
+    return {
+      problems: [
+        problem('transaction/bad-op', `${op.op} 的 at 必须是非负整数、count 必须是 ≥ 1 的整数。`, {
+          sheet: sheet.dir,
+          row: 0,
+          col: op.at,
+        }),
+      ],
+    };
+  }
+  const columnCount = sheet.extent.cols;
+  if (op.op === 'cols.insert') {
+    if (op.at >= columnCount) {
+      return {
+        problems: [
+          problem(
+            'transaction/out-of-range',
+            `不能在表尾插入空列：插入位置 ${op.at} >= 当前最大列数 ${columnCount}（尾随空列在 data.tsv 里无法表达）。请使用「末尾加列」先把可编辑范围往右拓，或先在某列前插入。`,
+            { sheet: sheet.dir, row: 0, col: op.at },
+          ),
+        ],
+      };
+    }
+    if (columnCount + op.count > MAX_COLUMNS) {
+      return {
+        problems: [
+          problem('transaction/out-of-range', '插入后列数超出 Excel 上限。', {
+            sheet: sheet.dir,
+            row: 0,
+            col: op.at,
+          }),
+        ],
+      };
+    }
+  } else if (op.at + op.count > columnCount) {
+    return {
+      problems: [
+        problem(
+          'transaction/out-of-range',
+          `删除范围 [${op.at}, ${op.at + op.count}) 超出当前列数（${columnCount} 列）。`,
+          { sheet: sheet.dir, row: 0, col: op.at },
+        ),
+      ],
+    };
+  }
+
+  const edit = colEditOf(op);
+
+  // 1. 样式选择器（列维度重映射；纯行选择器原样不动）
+  const rules: StyleRule[] = [];
+  for (const rule of sheet.rules) {
+    const remapped = remapSelectorForColEdit(rule.selector, edit);
+    if (!remapped.ok) {
+      problems.push(problem('transaction/bad-style', remapped.message, { sheet: sheet.dir }));
+      continue;
+    }
+    if (remapped.selector === null) continue;
+    rules.push(
+      remapped.selector === rule.selector ? rule : { selector: remapped.selector, decl: rule.decl },
+    );
+  }
+  if (problems.length > 0) return { problems };
+
+  // 2. 目标表自己的公式坐标 + 所有公式（含跨表引用）的 A1 列引用重写
+  const nextFormulas: FormulaCell[] = [];
+  for (const formula of sheet.formulas) {
+    const col0 = formula.coordinate.col - 1;
+    let nextCol: number;
+    if (edit.kind === 'insert') {
+      nextCol = col0 >= edit.at ? formula.coordinate.col + edit.count : formula.coordinate.col;
+      if (nextCol > MAX_COLUMNS) {
+        problems.push(
+          problem('transaction/out-of-range', '公式坐标重映射后超出 Excel 列上限。', {
+            sheet: sheet.dir,
+            row: formula.coordinate.row,
+            col: nextCol,
+          }),
+        );
+        continue;
+      }
+    } else {
+      if (col0 >= edit.at && col0 < edit.at + edit.count) continue; // 公式格随列一起删除
+      nextCol =
+        col0 >= edit.at + edit.count ? formula.coordinate.col - edit.count : formula.coordinate.col;
+    }
+    const rewritten = rewriteFormulaForColEdit(formula.source, {
+      formulaSheet: sheet.dir,
+      targetSheet: sheet.dir,
+      edit,
+    });
+    if (!rewritten.ok) {
+      const where = `${sheet.dir}!${coordName(coordKey(formula.coordinate))}`;
+      problems.push(
+        problem(
+          'transaction/bad-formula',
+          edit.kind === 'delete'
+            ? `删除列被公式引用：${where} 的公式 ${formula.source} ${rewritten.message}。`
+            : `无法重映射公式 ${where}（${formula.source}）：${rewritten.message}。`,
+          { sheet: sheet.dir, row: formula.coordinate.row, col: formula.coordinate.col },
+        ),
+      );
+      continue;
+    }
+    nextFormulas.push({
+      coordinate: { row: formula.coordinate.row, col: nextCol },
+      source: rewritten.source,
+    });
+  }
+  if (problems.length > 0) return { problems };
+  nextFormulas.sort(byFormula);
+
+  const updates = new Map<string, SheetSnapshot>();
+
+  // 3. 其它表的公式：只有指向目标表的引用会改
+  for (const [otherDir, other] of sheets) {
+    if (otherDir === sheet.dir) continue;
+    let changed = false;
+    const formulas: FormulaCell[] = [];
+    let failed = false;
+    for (const formula of other.formulas) {
+      const rewritten = rewriteFormulaForColEdit(formula.source, {
+        formulaSheet: otherDir,
+        targetSheet: sheet.dir,
+        edit,
+      });
+      if (!rewritten.ok) {
+        const where = `${otherDir}!${coordName(coordKey(formula.coordinate))}`;
+        problems.push(
+          problem(
+            'transaction/bad-formula',
+            edit.kind === 'delete'
+              ? `删除列被公式引用：${where} 的公式 ${formula.source} ${rewritten.message}。`
+              : `无法重映射公式 ${where}（${formula.source}）：${rewritten.message}。`,
+            { sheet: otherDir, row: formula.coordinate.row, col: formula.coordinate.col },
+          ),
+        );
+        failed = true;
+        continue;
+      }
+      if (rewritten.changed) changed = true;
+      formulas.push(
+        rewritten.changed ? { coordinate: formula.coordinate, source: rewritten.source } : formula,
+      );
+    }
+    if (failed) continue;
+    if (changed) updates.set(otherDir, { ...other, formulas });
+  }
+  if (problems.length > 0) return { problems };
+
+  // 4. 值：插列 = 每行在 at 处插 count 个空单元格（有内容在 at 及右侧的行右移）；
+  //    删列 = 每行切掉 [at, at+count)、后面的左移；normalizeSheets 负责尾随空格省略与收敛。
+  let nextData: readonly (readonly Cell[])[];
+  if (edit.kind === 'insert') {
+    const blanks: Cell[] = [];
+    for (let index = 0; index < edit.count; index += 1) blanks.push(EMPTY_CELL);
+    nextData = sheet.data.map((row) =>
+      row.length <= edit.at
+        ? row.slice()
+        : [...row.slice(0, edit.at), ...blanks, ...row.slice(edit.at)],
+    );
+  } else {
+    nextData = sheet.data.map((row) =>
+      row.length <= edit.at
+        ? row.slice()
+        : [...row.slice(0, edit.at), ...row.slice(edit.at + edit.count)],
+    );
+  }
+  const withNewData = withData(sheet, nextData);
+
+  // 5. meta.freeze_cols：插在冻结区内跟着加；删除减去重叠并夹在合法范围
+  let metaRaw = sheet.metaRaw;
+  let meta = sheet.meta;
+  const rawFreeze = metaRaw?.freeze_cols;
+  if (typeof rawFreeze === 'number' && Number.isInteger(rawFreeze) && rawFreeze >= 0) {
+    let nextFreeze: number;
+    if (edit.kind === 'insert') {
+      nextFreeze = edit.at < rawFreeze ? rawFreeze + edit.count : rawFreeze;
+    } else {
+      const overlap = Math.max(
+        0,
+        Math.min(edit.at + edit.count, rawFreeze) - Math.min(edit.at, rawFreeze),
+      );
+      nextFreeze = rawFreeze - overlap;
+    }
+    nextFreeze = Math.max(0, Math.min(nextFreeze, withNewData.extent.cols));
+    if (nextFreeze !== rawFreeze && metaRaw !== null) {
+      metaRaw = { ...metaRaw, freeze_cols: nextFreeze };
+      meta = metaView(metaRaw);
+    }
+  }
+
+  updates.set(sheet.dir, {
+    ...withNewData,
+    rules,
+    meta,
+    metaRaw,
+    formulas: nextFormulas,
+  });
+  return { updates };
+}
+
 function validateOp(
   op: DocumentOp,
   sheets: ReadonlyMap<string, SheetSnapshot>,
@@ -978,6 +1216,11 @@ function validateOp(
     case 'rows.insert':
     case 'rows.delete': {
       const planned = planRowsOp(op, sheets);
+      return 'problems' in planned ? [...planned.problems] : [];
+    }
+    case 'cols.insert':
+    case 'cols.delete': {
+      const planned = planColsOp(op, sheets);
       return 'problems' in planned ? [...planned.problems] : [];
     }
     default: {
@@ -1427,6 +1670,15 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
 
       if (op.op === 'rows.insert' || op.op === 'rows.delete') {
         const planned = planRowsOp(op, scratch);
+        if ('problems' in planned) {
+          problems.push(...planned.problems);
+          continue;
+        }
+        for (const [name, next] of planned.updates) scratch.set(name, next);
+        continue;
+      }
+      if (op.op === 'cols.insert' || op.op === 'cols.delete') {
+        const planned = planColsOp(op, scratch);
         if ('problems' in planned) {
           problems.push(...planned.problems);
           continue;

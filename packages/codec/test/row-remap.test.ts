@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   remapRowIntervalOnDelete,
   remapRowIntervalOnInsert,
+  remapSelectorForColEdit,
   remapSelectorForRowEdit,
+  rewriteFormulaForColEdit,
   rewriteFormulaForRowEdit,
   scanFormulaReferences,
 } from '../src/index.js';
@@ -153,5 +155,117 @@ describe('公式 A1 引用重写', () => {
       expect(result.ok, source).toBe(false);
       if (!result.ok) expect(result.code).toBe('unsupported');
     }
+  });
+});
+
+describe('列选择器重映射', () => {
+  it('纯行选择器一个字都不动；列 / 矩形只重映射列维度', () => {
+    const insertTwice = { kind: 'insert' as const, at: 1, count: 2 };
+    expect(remapSelectorForColEdit('2:4', insertTwice)).toEqual({ ok: true, selector: '2:4' });
+    expect(remapSelectorForColEdit('2:2', insertTwice)).toEqual({ ok: true, selector: '2:2' });
+    expect(remapSelectorForColEdit('B:C', insertTwice)).toEqual({ ok: true, selector: 'D:E' });
+    expect(remapSelectorForColEdit('B2', insertTwice)).toEqual({ ok: true, selector: 'D2' });
+    expect(remapSelectorForColEdit('A1:C4', insertTwice)).toEqual({
+      ok: true,
+      selector: 'A1:E4',
+    });
+    expect(remapSelectorForColEdit('A:B', { kind: 'insert', at: 1, count: 1 })).toEqual({
+      ok: true,
+      selector: 'A:C',
+    });
+    expect(remapSelectorForColEdit('A1:C4', { kind: 'delete', at: 1, count: 1 })).toEqual({
+      ok: true,
+      selector: 'A1:B4',
+    });
+    expect(remapSelectorForColEdit('B:C', { kind: 'delete', at: 1, count: 1 })).toEqual({
+      ok: true,
+      selector: 'B:B',
+    });
+    expect(remapSelectorForColEdit('B2', { kind: 'delete', at: 1, count: 1 })).toEqual({
+      ok: true,
+      selector: null,
+    });
+  });
+});
+
+describe('公式列引用重写', () => {
+  it('列坐标下移 / 右移、区间展开、整列区间、跨表都改；保留 $ 与大小写', () => {
+    const promoted = rewriteFormulaForColEdit('=A2+$B$3+b2', {
+      formulaSheet: 'calc',
+      targetSheet: 'calc',
+      edit: { kind: 'insert', at: 1, count: 2 },
+    });
+    expect(promoted.ok).toBe(true);
+    if (!promoted.ok) return;
+    expect(promoted.source).toBe('=A2+$D$3+d2');
+
+    const expanded = rewriteFormulaForColEdit('=SUM(A2:B3)+SUM(2:4)', {
+      formulaSheet: 'calc',
+      targetSheet: 'calc',
+      edit: { kind: 'insert', at: 1, count: 1 },
+    });
+    expect(expanded.ok).toBe(true);
+    if (!expanded.ok) return;
+    expect(expanded.source).toBe('=SUM(A2:C3)+SUM(2:4)');
+
+    const wholeColumn = rewriteFormulaForColEdit('=SUM(A:C)', {
+      formulaSheet: 'calc',
+      targetSheet: 'calc',
+      edit: { kind: 'insert', at: 1, count: 1 },
+    });
+    expect(wholeColumn.ok).toBe(true);
+    if (!wholeColumn.ok) return;
+    expect(wholeColumn.source).toBe('=SUM(A:D)');
+
+    const cross = rewriteFormulaForColEdit('=calc!B2+other!B2', {
+      formulaSheet: 'summary',
+      targetSheet: 'calc',
+      edit: { kind: 'insert', at: 1, count: 1 },
+    });
+    expect(cross.ok).toBe(true);
+    if (!cross.ok) return;
+    expect(cross.source).toBe('=calc!C2+other!B2');
+  });
+
+  it('删除：引用被删列拒绝并给出原文；右方引用左移；整行引用不受影响', () => {
+    const rejected = rewriteFormulaForColEdit('=B2*2', {
+      formulaSheet: 'calc',
+      targetSheet: 'calc',
+      edit: { kind: 'delete', at: 1, count: 1 },
+    });
+    expect(rejected.ok).toBe(false);
+    if (rejected.ok) return;
+    expect(rejected.code).toBe('deleted-reference');
+    expect(rejected.message).toContain('引用了被删除的列：B2');
+
+    const rangeRejected = rewriteFormulaForColEdit('=SUM(A2:C3)', {
+      formulaSheet: 'calc',
+      targetSheet: 'calc',
+      edit: { kind: 'delete', at: 1, count: 1 },
+    });
+    expect(rangeRejected.ok).toBe(false);
+
+    const wholeColRejected = rewriteFormulaForColEdit('=SUM(B:B)', {
+      formulaSheet: 'calc',
+      targetSheet: 'calc',
+      edit: { kind: 'delete', at: 1, count: 1 },
+    });
+    expect(wholeColRejected.ok).toBe(false);
+
+    const shifted = rewriteFormulaForColEdit('=C2+$D$4', {
+      formulaSheet: 'calc',
+      targetSheet: 'calc',
+      edit: { kind: 'delete', at: 1, count: 1 },
+    });
+    expect(shifted.ok).toBe(true);
+    if (!shifted.ok) return;
+    expect(shifted.source).toBe('=B2+$C$4');
+
+    const wholeRow = rewriteFormulaForColEdit('=SUM(2:4)', {
+      formulaSheet: 'calc',
+      targetSheet: 'calc',
+      edit: { kind: 'delete', at: 0, count: 2 },
+    });
+    expect(wholeRow.ok).toBe(true);
   });
 });

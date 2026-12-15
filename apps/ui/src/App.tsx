@@ -43,6 +43,12 @@ import {
   conflictPanelOf,
   mergeChoicesOf,
 } from './conflict-panel';
+import {
+  columnCountArgument,
+  columnTargetFromSelection,
+  columnTransaction,
+  selectionAfterColEdit,
+} from './grid-columns';
 import { appendCount, appendedColumns, appendRowsTransaction } from './grid-extent';
 import { a1Of, recalculatedDirtyCells } from './grid-formula';
 import { type Grid, sheetTitle, toGrid } from './grid-projection';
@@ -65,7 +71,7 @@ import { UpdatePanel } from './UpdatePanel';
 import {
   createGridAdapter,
   type GridAdapter,
-  type RowCommandRequest,
+  type LineCommandRequest,
   type SheetdownSelection,
 } from './univer/adapter';
 
@@ -191,6 +197,13 @@ const ROW_ITEMS: readonly CommandId[] = [
   COMMAND_ID.insertRowsAbove,
   COMMAND_ID.insertRowsBelow,
   COMMAND_ID.deleteRows,
+];
+
+/** 中间插列 / 删列：作用于当前选区的列（整行选区不适用，菜单里置灰）。 */
+const COLUMN_ITEMS: readonly CommandId[] = [
+  COMMAND_ID.insertColumnsLeft,
+  COMMAND_ID.insertColumnsRight,
+  COMMAND_ID.deleteColumns,
 ];
 
 const ALIGN_LABEL_KEYS = {
@@ -764,14 +777,14 @@ export function App(): JSX.Element {
   );
 
   /**
-   * 引擎插行 / 删行命令的落点：折成**一笔** `rows.insert` / `rows.delete` 事务交给 Document。
+   * 引擎插行 / 删行 / 插列 / 删列命令的落点：折成**一笔** rows.* / cols.* 事务交给 Document。
    *
-   * 引擎自己的 mutation 已被 beforeCommandExecuted 取消，所以这里不存在"Document 认了、引擎也改一遍"
-   * 或值回流再折成 cells.set 的双写。主进程拒单（例如删除被公式引用的行）时返回 false，
-   * 网格留在原样、状态栏原样显示拒绝原因（含是哪个公式引用的）。
+   * 引擎自己的 mutation 已被 beforeCommandExecuted 取消，所以不存在"Document 认了、引擎也改一遍"
+   * 或值回流再折成 cells.set 的双写。主进程拒单（删除被公式引用的行 / 列、表尾插空列等）时
+   * 返回 false，网格留在原样、状态栏原样显示拒绝原因。
    */
-  const handleRowCommand = useCallback(
-    async (request: RowCommandRequest): Promise<boolean> => {
+  const handleLineCommand = useCallback(
+    async (request: LineCommandRequest): Promise<boolean> => {
       const adapter = adapterRef.current;
       const selection = adapter?.selection() ?? null;
       const beforeSnapshot = stateRef.current.snapshot;
@@ -781,9 +794,9 @@ export function App(): JSX.Element {
           : undefined;
       let transaction: Transaction;
       if (request.undo === true) {
-        // 撤销插入 = 反向删除 [at, at+count)。插行时被 Excel 规则"展开"过的公式区间会覆盖到
-        // 新插入的空行，直接 rows.delete 会被"删行被公式引用"挡下；这里先摘掉当前公式条目、
-        // 反向删行、再把插行前的公式原样写回（同一笔事务，仍是原子的一步）。
+        // 撤销插入 = 反向删除 [at, at+count)。插行 / 插列时被 Excel 规则"展开"过的公式区间会覆盖到
+        // 新插入的空行 / 空列，直接反向删除会被"被公式引用"挡下；这里先摘掉当前公式条目、
+        // 反向删除、再把插入前的公式原样写回（同一笔事务，仍是原子的一步）。
         const current = beforeSnapshot;
         const removeOps: Transaction['ops'][number][] = [];
         if (current !== null) {
@@ -811,19 +824,26 @@ export function App(): JSX.Element {
             }
           }
         }
-        transaction = {
-          ops: [
-            ...removeOps,
-            { op: 'rows.delete', sheet: request.sheet, at: request.at, count: request.count },
-            ...restoreOps,
-          ],
-        };
+        const inverse =
+          request.axis === 'row'
+            ? ({
+                op: 'rows.delete',
+                sheet: request.sheet,
+                at: request.at,
+                count: request.count,
+              } as const)
+            : ({
+                op: 'cols.delete',
+                sheet: request.sheet,
+                at: request.at,
+                count: request.count,
+              } as const);
+        transaction = { ops: [...removeOps, inverse, ...restoreOps] };
       } else {
-        transaction = rowTransaction(
-          request.sheet,
-          request.kind,
-          request.at,
-          request.count,
+        transaction = (
+          request.axis === 'row'
+            ? rowTransaction(request.sheet, request.kind, request.at, request.count)
+            : columnTransaction(request.sheet, request.kind, request.at, request.count)
         ) as Transaction;
       }
       const outcome = await applyTransaction(transaction);
@@ -847,26 +867,39 @@ export function App(): JSX.Element {
         outcome.status === 'ok'
           ? outcome.snapshot.sheets.find((sheet) => sheet.dir === request.sheet)
           : beforeSnapshot?.sheets.find((sheet) => sheet.dir === request.sheet);
-      const extent = sheetSnapshot?.extent ?? {
-        rows: Math.max(0, request.kind === 'insert' ? request.at + request.count : request.at),
-        cols: 1,
-      };
-      const target = selectionAfterRowEdit(
-        selection,
-        request.kind,
-        request.at,
-        request.count,
-        extent,
-      );
+      const extent =
+        sheetSnapshot?.extent ??
+        (request.axis === 'row'
+          ? {
+              rows: Math.max(
+                0,
+                request.kind === 'insert' ? request.at + request.count : request.at,
+              ),
+              cols: 1,
+            }
+          : {
+              rows:
+                stateRef.current.snapshot?.sheets.find((sheet) => sheet.dir === request.sheet)
+                  ?.extent.rows ?? 1,
+              cols: Math.max(
+                0,
+                request.kind === 'insert' ? request.at + request.count : request.at,
+              ),
+            });
+      const target =
+        request.axis === 'row'
+          ? selectionAfterRowEdit(selection, request.kind, request.at, request.count, extent)
+          : selectionAfterColEdit(selection, request.kind, request.at, request.count, extent);
       adapterRef.current?.selectCellAfterRebuild(target.row, target.col);
-      setStatus(
-        withWarnings(
-          keyText(request.kind === 'insert' ? 'rows.inserted' : 'rows.deleted', {
-            count: request.count,
-          }),
-          warnings,
-        ),
-      );
+      const statusKey =
+        request.axis === 'row'
+          ? request.kind === 'insert'
+            ? 'rows.inserted'
+            : 'rows.deleted'
+          : request.kind === 'insert'
+            ? 'cols.inserted'
+            : 'cols.deleted';
+      setStatus(withWarnings(keyText(statusKey, { count: request.count }), warnings));
       return true;
     },
     [applyTransaction, reportApply],
@@ -893,6 +926,31 @@ export function App(): JSX.Element {
       }
       if (target.kind === 'insert') adapter.requestInsertRows(target.at, target.count);
       else adapter.requestDeleteRows(target.at, target.count);
+    },
+    [],
+  );
+
+  /** 右键菜单 / 命令：按当前选区发一次引擎列命令（经 beforeCommandExecuted 接管）。 */
+  const runColumnOp = useCallback(
+    (action: 'insert-left' | 'insert-right' | 'delete', argument?: string): void => {
+      const adapter = adapterRef.current;
+      if (adapter === null) return;
+      const override = columnCountArgument(argument);
+      if (override === null) {
+        setStatus(keyText('cols.invalidCount'));
+        return;
+      }
+      const target = columnTargetFromSelection(
+        adapter.selection(),
+        action,
+        override === undefined ? undefined : override,
+      );
+      if (target === null) {
+        setStatus(keyText('cols.invalidSelection'));
+        return;
+      }
+      if (target.kind === 'insert') adapter.requestInsertColumns(target.at, target.count);
+      else adapter.requestDeleteColumns(target.at, target.count);
     },
     [],
   );
@@ -1093,6 +1151,9 @@ export function App(): JSX.Element {
     registry.register(COMMAND_ID.insertRowsAbove, (arg) => runRowOp('insert-above', arg));
     registry.register(COMMAND_ID.insertRowsBelow, (arg) => runRowOp('insert-below', arg));
     registry.register(COMMAND_ID.deleteRows, (arg) => runRowOp('delete', arg));
+    registry.register(COMMAND_ID.insertColumnsLeft, (arg) => runColumnOp('insert-left', arg));
+    registry.register(COMMAND_ID.insertColumnsRight, (arg) => runColumnOp('insert-right', arg));
+    registry.register(COMMAND_ID.deleteColumns, (arg) => runColumnOp('delete', arg));
   }, [
     registry,
     reportOutcome,
@@ -1106,6 +1167,7 @@ export function App(): JSX.Element {
     runAppendRows,
     runAppendColumns,
     runRowOp,
+    runColumnOp,
   ]);
 
   // 挂载时拉一次 + 订阅推送：推送与拉取谁先到都不会把界面留空。
@@ -1225,7 +1287,7 @@ export function App(): JSX.Element {
     adapter.onResize((request) => {
       void runResize(request);
     });
-    adapter.onRowCommand((request) => handleRowCommand(request));
+    adapter.onLineCommand((request) => handleLineCommand(request));
     adapter.onNotice((text) => setStatus(rawText(text)));
     // 重算收尾：只说“变了几个公式格”。它不落在盘上——保存时才写（值以 data.tsv 为准）。
     adapter.onRecalc((report) => {
@@ -1244,7 +1306,7 @@ export function App(): JSX.Element {
       adapter.dispose();
       adapterRef.current = null;
     };
-  }, [hasWorkbook, reportApply, applyTransaction, runResize, handleRowCommand]);
+  }, [hasWorkbook, reportApply, applyTransaction, runResize, handleLineCommand]);
 
   const draftOfActive = activeSheet === null ? 0 : (draftColumns[activeSheet] ?? 0);
   const grid = useMemo(
@@ -1852,6 +1914,27 @@ export function App(): JSX.Element {
           {ROW_ITEMS.map((id) => {
             const meta = commandById(id);
             const enabled = gridMenu.kind === 'cells' || gridMenu.kind === 'rows';
+            return (
+              <button
+                key={id}
+                type="button"
+                role="menuitem"
+                className="grid-menu-item"
+                data-testid={`menu-${id}`}
+                disabled={!enabled}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  setGridMenu(null);
+                  void registry.run(id);
+                }}
+              >
+                <span>{t(meta.titleKey)}</span>
+              </button>
+            );
+          })}
+          {COLUMN_ITEMS.map((id) => {
+            const meta = commandById(id);
+            const enabled = gridMenu.kind === 'cells' || gridMenu.kind === 'columns';
             return (
               <button
                 key={id}

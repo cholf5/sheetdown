@@ -48,6 +48,9 @@ export const en = {
   'cmd.insertRowsAbove': 'Insert Rows Above',
   'cmd.insertRowsBelow': 'Insert Rows Below',
   'cmd.deleteRows': 'Delete Rows',
+  'cmd.insertColumnsLeft': 'Insert Columns Left',
+  'cmd.insertColumnsRight': 'Insert Columns Right',
+  'cmd.deleteColumns': 'Delete Columns',
 
   // ------------------------------------------------------------------ menu
   'menu.file': 'File',
@@ -363,6 +366,10 @@ export const en = {
   'rows.inserted': 'Inserted {count} row(s)',
   'rows.deleted': 'Deleted {count} row(s)',
   'rows.invalidSelection': 'Select a cell or full rows first.',
+  'cols.inserted': 'Inserted {count} column(s)',
+  'cols.deleted': 'Deleted {count} column(s)',
+  'cols.invalidSelection': 'Select a cell or full columns first.',
+  'cols.invalidCount': 'The number of columns must be an integer ≥ 1.',
   'rows.invalidCount': 'The number of rows must be an integer ≥ 1.',
   'append.rowsDone':
     'Appended {count} row(s) at the end (empty rows are saved too: each is a line in data.tsv)',

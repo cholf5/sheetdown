@@ -47,6 +47,9 @@ export const zhCN = {
   'cmd.insertRowsAbove': '在上方插入行',
   'cmd.insertRowsBelow': '在下方插入行',
   'cmd.deleteRows': '删除行',
+  'cmd.insertColumnsLeft': '在左侧插入列',
+  'cmd.insertColumnsRight': '在右侧插入列',
+  'cmd.deleteColumns': '删除列',
 
   // ------------------------------------------------------------------ menu
   'menu.file': '文件',
@@ -331,6 +334,10 @@ export const zhCN = {
   'rows.inserted': '已插入 {count} 行',
   'rows.deleted': '已删除 {count} 行',
   'rows.invalidSelection': '请先选中单元格或整行。',
+  'cols.inserted': '已插入 {count} 列',
+  'cols.deleted': '已删除 {count} 列',
+  'cols.invalidSelection': '请先选中单元格或整列。',
+  'cols.invalidCount': '列数必须是 ≥ 1 的整数。',
   'rows.invalidCount': '行数必须是 ≥ 1 的整数。',
   'append.rowsDone': '已在末尾加 {count} 行（空行本身也会存盘：它就是 data.tsv 里的一行）',
   'append.columnsDone':

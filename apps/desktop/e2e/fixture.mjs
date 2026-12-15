@@ -611,3 +611,92 @@ export async function createRowEditFixtureWorkbook(options = {}) {
     },
   };
 }
+
+/**
+ * 列插入 / 删除 e2e 的夹具：一张 4 行 × 4 列的 `items` 表，带 style.css（列宽 / 行高 /
+ * 单元格 / 矩形）与 formula.tsv（单元格引用 + 跨列引用）。
+ *
+ * `referencingColB: true` 时把 D4 换成引用 B1:B4 的公式，用来测"删除被公式引用的列"被拒。
+ */
+const COLUMN_EDIT_CSS = `${[
+  'A:A { width: 120 }',
+  'B:C { width: 90 }',
+  '2:4 { height: 30 }',
+  'B2 { italic }',
+  'C2 { bold }',
+  'A1:D4 { bg: #FFFFFF }',
+].join('\n')}\n`;
+
+export async function createColumnEditFixtureWorkbook(options = {}) {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-col-edit-e2e-'));
+  const dir = path.join(root, 'col-book');
+  const referencingColB = options.referencingColB === true;
+  const rangeFormula = options.rangeFormula === true;
+  const formulas = referencingColB
+    ? ['C2\t=A2*10', 'D2\t=C2*2', 'C3\t=A3*10', 'C4\t=A4*10', 'D4\t=COUNTA(B1:B4)']
+    : rangeFormula
+      ? ['C2\t=A2*10', 'D2\t=C2*2', 'C3\t=A3*10', 'D3\t=COUNTA(A1:B1)', 'C4\t=A4*10']
+      : ['C2\t=A2*10', 'D2\t=C2*2', 'C3\t=A3*10', 'C4\t=A4*10'];
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'items',
+        rows: [
+          row('id', 'name', 'val', 'double'),
+          [numberCell('1'), textCell('史莱姆'), numberCell('10'), numberCell('20')],
+          [
+            numberCell('2'),
+            textCell('哥布林'),
+            numberCell('20'),
+            numberCell(rangeFormula ? '2' : '40'),
+          ],
+          [
+            numberCell('3'),
+            textCell('哥布林王'),
+            numberCell('30'),
+            numberCell(referencingColB ? '4' : '60'),
+          ],
+        ],
+        formulas: [
+          { coordinate: { row: 2, col: 3 }, source: '=A2*10' },
+          { coordinate: { row: 2, col: 4 }, source: '=C2*2' },
+          { coordinate: { row: 3, col: 3 }, source: '=A3*10' },
+          { coordinate: { row: 4, col: 3 }, source: '=A4*10' },
+          ...(referencingColB
+            ? [{ coordinate: { row: 4, col: 4 }, source: '=COUNTA(B1:B4)' }]
+            : rangeFormula
+              ? [{ coordinate: { row: 3, col: 4 }, source: '=COUNTA(A1:B1)' }]
+              : []),
+        ],
+      },
+    ],
+  });
+  const sheetDir = path.join(dir, 'items');
+  await writeFile(path.join(sheetDir, 'style.css'), COLUMN_EDIT_CSS, 'utf8');
+  await writeFile(path.join(sheetDir, 'formula.tsv'), `${formulas.join('\n')}\n`, 'utf8');
+
+  const file = (name) => path.join(sheetDir, name);
+  return {
+    dir,
+    async dataText() {
+      return readFile(file('data.tsv'), 'utf8');
+    },
+    async styleText() {
+      return readFile(file('style.css'), 'utf8');
+    },
+    async formulaText() {
+      return readFile(file('formula.tsv'), 'utf8');
+    },
+    async bytes() {
+      return {
+        data: await readFile(file('data.tsv')),
+        style: await readFile(file('style.css')),
+        formula: await readFile(file('formula.tsv')),
+      };
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}

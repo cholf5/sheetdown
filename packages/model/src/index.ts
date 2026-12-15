@@ -25,6 +25,8 @@ export type {
   CellsClearOp,
   CellsSetOp,
   CellUnit,
+  ColsDeleteOp,
+  ColsInsertOp,
   ConflictCode,
   DirUnit,
   Document,
