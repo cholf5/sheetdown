@@ -1,6 +1,7 @@
 # apps/ui — 渲染层（React + Univer）
 
-一个 workbook 的视图：左边 sheet 列表、中间 Univer 网格、底下状态栏与诊断面板。
+一个窗口的视图：顶部标签栏（每项是一份 workbook）、左边 sheet 列表、中间 Univer 网格、
+底下状态栏与诊断面板。
 这一轮起**可以编辑**：改动折成事务交给主进程，保存也由主进程做——渲染层仍然一个字节都不写盘。
 
 ```
@@ -45,6 +46,28 @@ apps/ui/
 单元格的**类型判据只有一处**：`@sheetdown/model` 的 `isNumberLiteral`（就是 `spec/02` 的数字模式
 `NUMBER_LITERAL_PATTERN`）。渲染层不重写这条正则、也不"看起来像数字就猜"——`data.tsv` 里 `1` 与 `"1"`
 字节不同，第二条判据等于静默改数据。
+
+## 标签与视图状态
+
+标签的**事实**在主进程（`Map<tabId, WorkbookSession>` + 每窗口的顺序 / 活动标签）；渲染层只画标签栏、
+存"这一格在哪看"：
+
+| 状态 | 在哪 | 切标签时 |
+| --- | --- | --- |
+| 快照 / dirty / 撤销栈 / 诊断 | 主进程，每标签一份 | 主进程推 `snapshotChanged { tabId, snapshot }`；渲染层只应用与活动标签一致的那份 |
+| 当前表（sheet 目录名） | `TabViewState.sheet` | 切走时存、切回来时恢复（表不在新快照里就回第一张） |
+| 选区（左上格） | `TabViewState.selection` + 适配器 | 切回来在下一轮投影前交给 `selectCellAfterRebuild`，重建 / 同步后落上去 |
+| 筛选条件 | `TabViewState.filters`（`tabId → sheet → 条件`） | 每标签自己的；同名表在两本书里互不串 |
+| 加列宽度 | `TabViewState.draftColumns` | 同上（纯视图状态，永不写盘） |
+| 冲突面板 | `TabViewState.conflict` | 条目 / 选边 / 错误恢复；二次确认框与忙碌状态不恢复 |
+| 公式栏草稿 | 不保存 | 切走即放弃（不提交）；状态栏说一句"草稿已放弃" |
+| 查找 / 替换 | 不按标签保存 | 浮条保留查询词，命中按新网格重算 |
+
+切标签对引擎就是**换文档**：`projectionKey` 带 workbook 目录，跨 workbook 切换走整份 `rebuild`，
+同一本里换表仍按形状走 `rebuild` / `sync`。两条路都**不发事务、不改 dirty、不进撤销栈**（值变事件在
+`muted` / `baseline` 重置之后才可能被看到，diff 为空；引擎 undo 栈在重建时清空）。
+
+窗口标题与标签栏的脏标记都来自主进程；渲染层不自己判断"脏没脏"。
 
 ## toGrid 的形状
 
@@ -519,8 +542,8 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 
 目录与 `index.sd` 的字节**只由 `writeWorkbook` 产生**（ADR-003：只有一个写路径），桌面壳不手写
 `index.sd`。新建出来的 workbook 有 **0 张表**——`sd init` 的口径；界面会提示去点「新建表」。
-新建会**替换当前窗口**的 workbook（不是开新窗口），所以有未保存改动时先弹与关窗 / 重新加载
-同一个 dirty 守卫，取消就一个目录都不建。
+新建会**在当前窗口开一个新标签**（`TabInfo` 由主进程推来），原来的标签连同未保存改动原样留着；
+所以新建不再需要 dirty 守卫，一个字节都不会被覆盖。
 
 **sheet 的三个动作都只是事务**：`sheet.create` / `sheet.rename` / `sheet.delete` 交给
 `Document.apply`，进 dirty，`Ctrl/Cmd+S` 才落盘。界面不为"立即反映"去动磁盘。
@@ -579,7 +602,8 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 | `sheet.delete-columns` | 删除列 | — | 按选区发 `cols.delete`；被公式引用时拒绝并说明是哪个公式 |
 
 导入分两段：先只选（文件 + 父目录），再确认目录名。界面只在第二段出现一个提示框，
-不改名字就按"文件名去扩展名"直接导入；导入写进新目录并在**新窗口**打开，当前窗口的 workbook 不动。
+不改名字就按"文件名去扩展名"直接导入；导入写进新目录并在**当前窗口开一个新标签**，
+其它标签原样不动。丢弃报告按目录记，标签激活后取一次。
 失败（目标非空 / 容量超限 / 非法 sheet 名）留在提示框里报 `code` + 一句人话，让用户改个名字重试。
 
 快捷键监听挂在 **window 的捕获阶段**并 `stopImmediatePropagation()`：网格引擎自己也有一批同名键位

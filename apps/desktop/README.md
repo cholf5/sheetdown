@@ -2,13 +2,14 @@
 
 Electron 主进程 + preload。新建 / 打开 / 重载 / 导入 / 导出 / 提交事务 / 保存 / 退出。唯一写盘的地方就在这里：
 渲染层交上来的 `Transaction` 进 `Document.apply`，`save()`、`writeWorkbook`（新建 workbook 与导入）与目标 xlsx
-（导出）也只在主进程调用。没有多标签；保存冲突走渲染层的三选面板（`IPC.saveConflict` 推送 +
-`resolveMerge` / `resolveReload` / `resolveKeepMine` 三个出口）。
+（导出）也只在主进程调用。**一个窗口一个标签栏**，每个标签是一份独立的 `WorkbookSession`；
+保存冲突走渲染层的三选面板（`IPC.saveConflict` 推送 + `resolveMerge` / `resolveReload` /
+`resolveKeepMine` 三个出口）。设计见 [`docs/design/tabs.md`](../docs/design/tabs.md)。
 
 ```
 apps/desktop/
   electron.vite.config.ts   # main / preload / renderer 三个入口；renderer 的源码在 ../ui
-  src/main/index.ts         # 窗口、菜单、IPC、会话
+  src/main/index.ts         # 窗口、菜单、IPC、标签会话（Map<tabId, WorkbookSession>）
   src/main/dialogs.ts       # Dialogs 端口（选目录 / 新建 workbook 的位置 / 选 xlsx / 四个确认框）
   src/main/session.ts       # 磁盘 → 快照 + check + 列宽；事务 / 保存后的载荷刷新
   src/main/new-workbook.ts  # 新建 workbook 的目录语义（不 import electron、复用 writeWorkbook）
@@ -37,56 +38,66 @@ apps/desktop/
 
 ## IPC 面
 
-preload 只暴露这十八个方法（`window.sheetdown`）与五个订阅，没有 `ipcRenderer` 本体、没有 fs：
+preload 只暴露下面这些方法（`window.sheetdown`）与订阅，没有 `ipcRenderer` 本体、没有 fs。
+**碰工作簿的方法第一个参数永远是 `tabId`**——主进程里没有"当前会话"，认不出的 `tabId` 一律报
+`error.noWorkbook`：
 
 | 方法 | 方向 | 说明 |
 | --- | --- | --- |
-| `getSnapshot()` | invoke | 拉当前窗口的快照；没有 workbook 返回 `null` |
-| `newWorkbook()` | invoke | 新建 workbook：选位置 → 写 `index.sd` → 在**当前窗口**打开；有未保存改动先问 |
-| `open()` | invoke | 弹目录框并打开；返回 `ok` / `canceled` / `error` |
-| `reload()` | invoke | 重读同一个目录，整份换掉快照；有未保存改动先问一句 |
-| `apply(transaction)` | invoke | 一笔事务（一次用户动作）→ `ok`（带 warnings）/ `rejected` / `error` |
-| `undo()` / `redo()` | invoke | 主进程唯一撤销 / 重做栈（快照栈，每步一个用户动作）；`ok` / `empty` / `error` |
-| `save()` | invoke | `Document.save()`，返回写了哪些文件、吸收了几处外部改动、失败时一句话 + 一个 code |
-| `resolveMerge(choices)` | invoke | 冲突面板的逐项选边；漏选一个结果不等的单元就报错，一个字节都不写 |
-| `resolveReload()` | invoke | 冲突面板的「重新加载（丢弃本地）」 |
-| `resolveKeepMine()` | invoke | 冲突面板的「保留本地（覆盖磁盘）」 |
+| `getTabs()` | invoke | 标签栏状态：`{ tabs: [{ id, dir, title, dirty }], activeId }` |
+| `switchTab(tabId)` | invoke | 切活动标签；返回新活动标签的快照（同时会推送 `tabsChanged` + `snapshotChanged`） |
+| `closeTab(tabId)` | invoke | 关标签；脏的话先在主进程弹确认框，取消则什么都不变 |
+| `getSnapshot(tabId)` | invoke | 拉这个标签的快照；标签不存在返回 `null` |
+| `newWorkbook()` | invoke | 新建 workbook：选位置 → 写 `index.sd` → 在当前窗口**开新标签**（不再需要 dirty 守卫） |
+| `open()` | invoke | 弹目录框并打开；已打开的目录只激活已有标签（按绝对路径去重） |
+| `reload(tabId)` | invoke | 重读同一个目录，整份换掉这个标签的快照；有未保存改动先问一句 |
+| `apply(tabId, transaction)` | invoke | 一笔事务（一次用户动作）→ `ok`（带 warnings）/ `rejected` / `error` |
+| `undo(tabId)` / `redo(tabId)` | invoke | 每个标签自己的撤销 / 重做栈（快照栈，每步一个用户动作）；`ok` / `empty` / `error` |
+| `save(tabId)` | invoke | `Document.save()`，返回写了哪些文件、吸收了几处外部改动、失败时一句话 + 一个 code |
+| `review(tabId)` | invoke | 保存前审阅（内存快照 vs baseline，不读盘、不写盘） |
+| `resolveMerge(tabId, choices)` | invoke | 冲突面板的逐项选边；漏选一个结果不等的单元就报错，一个字节都不写 |
+| `resolveReload(tabId)` | invoke | 冲突面板的「重新加载（丢弃本地）」 |
+| `resolveKeepMine(tabId)` | invoke | 冲突面板的「保留本地（覆盖磁盘）」 |
 | `importXlsx()` | invoke | 只选不写：挑 xlsx + 目标父目录，返回 `{ sourceFile, parentDir, name }` 计划 |
-| `importConfirm(request)` | invoke | 写一棵新目录并在**新窗口**打开；返回丢弃摘要，或 `code` + 一句人话 |
-| `getImportReport()` | invoke | 这个窗口是导入出来的就给一次丢弃报告（取完即删），否则 `null` |
-| `exportXlsx()` | invoke | 脏先存 → 跑 check → 选目标 → 从**快照**导；已存在默认拒绝 |
+| `importConfirm(request)` | invoke | 写一棵新目录并在当前窗口**开新标签**；返回 `tabId` + 丢弃摘要，或 `code` + 一句人话 |
+| `getImportReport(tabId)` | invoke | 这个标签是导入出来的就给一次丢弃报告（取完即删），否则 `null` |
+| `exportXlsx(tabId)` | invoke | 脏先存 → 跑 check → 选目标 → 从**快照**导；已存在默认拒绝 |
 | `getUpdateState()` | invoke | 当前更新状态（窗口挂载时拉一次） |
 | `checkForUpdates()` | invoke | 检查更新（检查中 / 下载中重复点不会发第二个请求） |
 | `downloadUpdate()` | invoke | 下载已发现的更新（只有 Windows / Linux 的 auto 路有） |
 | `installUpdate()` | invoke | 重启并安装（**用户点才走**，不自动重启） |
 | `openUpdateReleasePage()` | invoke | 打开 Release 页（macOS 手动路） |
-| `onSnapshotChanged(cb)` | 推送 | 菜单 / 快捷键 / 事务 / 保存之后主进程推快照 |
+| `onTabsChanged(cb)` | 推送 | 标签栏变化（打开 / 关闭 / 切换 / 脏标记变化） |
+| `onSnapshotChanged(cb)` | 推送 | **活动标签**的新快照，载荷是 `{ tabId, snapshot }`（后台标签不推，切回来时再发） |
 | `onNotice(cb)` | 推送 | 菜单触发的保存 / 导出 / 导入结果的**一句话**（渲染层没接返回值时靠它） |
 | `onImportPlan(cb)` | 推送 | 菜单发起的导入：主进程选好文件与父目录，让渲染层弹"改目录名" |
 | `onSaveConflict(cb)` | 推送 | 菜单发起的保存撞上冲突：面板由推送打开 |
 | `onUpdateStateChanged(cb)` | 推送 | 检查中 / 有新版 / 下载进度 / 就绪 / 失败 / 无新版 |
 
-频道名见 `src/shared/ipc.ts`（`sheetdown:get-snapshot` / `:new-workbook` / `:open` / `:reload` / `:apply` /
-`:undo` / `:redo` / `:save` /
-`:import-xlsx` / `:import-confirm` / `:import-report` / `:export-xlsx` / `:snapshot-changed` /
-`:notice` / `:import-plan` / `:save-conflict` / `:update-get-state` / `:update-check` /
-`:update-download` / `:update-install` / `:update-open-release-page` / `:update-state-changed`）。
+频道名见 `src/shared/ipc.ts`（`sheetdown:get-tabs` / `:switch-tab` / `:close-tab` / `:get-snapshot` /
+`:new-workbook` / `:open` / `:reload` / `:apply` / `:undo` / `:redo` / `:save` / `:review` /
+`:import-xlsx` / `:import-confirm` / `:import-report` / `:export-xlsx` / `:tabs-changed` /
+`:snapshot-changed` / `:notice` / `:import-plan` / `:save-conflict` / `:update-get-state` /
+`:update-check` / `:update-download` / `:update-install` / `:update-open-release-page` /
+`:update-state-changed`）。
 
-## 窗口
+## 窗口与标签
 
-- **一个窗口一个 workbook**。同名（同绝对路径）重复打开 = 聚焦已有窗口，不新开、不做标签页。
-  **新建 workbook 是例外**：它替换当前窗口的 workbook（有未保存改动先问），因为"新建一份文档"
-  就是换掉手上这份，而不是再开一个窗口。
-- 窗口标题是 `<workbook 目录名> — Sheetdown`；有未保存改动时多一个 ` •`（唯一来源是 `dirtyUnits()`）。
-- 菜单分「文件」与「编辑」两组：新建 workbook…（CmdOrCtrl+N）、打开 workbook…（CmdOrCtrl+O）、导入 xlsx…、导出 xlsx…、
-  保存（CmdOrCtrl+S）、重新加载（CmdOrCtrl+R）、退出；编辑菜单有撤销 / 重做（快捷键由渲染层捕获：`Ctrl/Cmd+Z`、
-  `Ctrl/Cmd+Shift+Z`、`Ctrl/Cmd+Y`）。标题与快捷键元数据来自 `src/shared/commands.ts`，
-  与渲染层的快捷键是同一份元数据；"新建"与"打开"永远可用，"重新加载"在没打开 workbook 时是灰的，
-  "保存"还要求有未保存改动，"导出"只要求有 workbook。
-- **导入永远开新窗口**：当前窗口的 workbook 不 bind、不 reload、不动快照。新窗口走同一条
-  `loadSession` / `bind` / `publish`，所以标题、侧栏、诊断与普通打开完全一致。
-- 标题只由会话快照决定：`page-title-updated` 被拦掉，渲染层的 `<title>` 不会把窗口标题盖回 "Sheetdown"。
-- **有未保存改动就拦一下**：关窗与重新加载都先问"确定丢掉吗"，选取消就什么都不做。
+- **一个窗口一个标签栏**：打开 / 导入 / 新建都在当前窗口开标签（或激活已打开的那个），不再另开窗口。
+  同一个目录（绝对路径）永远只有一个标签——再"打开"只激活它，不重复加载、不丢它的未保存改动。
+- 主进程持有 `Map<tabId, WorkbookSession>`，加上每个窗口的标签顺序与活动标签；**没有"当前会话"**。
+  菜单 / 快捷键 / 「视图」菜单的 enabled 判据全部读**活动标签**（`setViewState` 也带 `tabId`）。
+- 窗口标题跟活动标签：`<workbook 目录名> — Sheetdown`，有未保存改动时多一个 ` •`（唯一来源是
+  该会话的 `dirtyUnits()`）。标签栏里每个脏标签自己带点，后台标签脏不改窗口标题。
+- 菜单分「文件」「编辑」「视图」三组：新建 workbook…（CmdOrCtrl+N）、打开 workbook…（CmdOrCtrl+O）、
+  导入 xlsx…、导出 xlsx…、保存（CmdOrCtrl+S）、审阅改动…、重新加载（CmdOrCtrl+R）、退出；
+  编辑菜单有撤销 / 重做（快捷键由渲染层捕获：`Ctrl/Cmd+Z`、`Ctrl/Cmd+Shift+Z`、`Ctrl/Cmd+Y`）。
+  标题与快捷键元数据来自 `src/shared/commands.ts`，与渲染层的快捷键是同一份元数据。
+- 切标签复用"换表"那条整份重建路径（`projectionKey` 带 workbook 目录）：不发事务、不改 dirty、
+  不进撤销栈；切回来恢复该标签的选区左上格与筛选条件（渲染层按 `tabId` 存视图状态）。
+- **脏守卫看全部标签**：关单个标签只问那一个；关窗口 / 退出把所有脏标签列进**同一个**确认框
+  （`A（3 处）、B（1 处）`），取消则一个标签都不关。重新加载只作用于活动标签。
+- 标题只由主进程设置：`page-title-updated` 被拦掉，渲染层的 `<title>` 不会把窗口标题盖回 "Sheetdown"。
 
 ## 开发
 
