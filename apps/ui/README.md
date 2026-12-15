@@ -21,6 +21,10 @@ apps/ui/
   src/grid-fill.ts       # 拖拽填充：平铺取源、公式引用偏移、目标越界拒绝、一笔事务
   src/sheet-names.ts     # 新表默认名 SheetN：跳过快照与磁盘上还占着的目录名
   src/commands.ts        # 命令注册表（run 的渲染层实现 + 快捷键匹配）
+  src/ConflictDialog.tsx # 冲突面板：纯展示（三元 / 选边）
+  src/conflict-panel.ts  # 冲突投影：ExternalChange → 面板条目 + 选边状态机（纯函数）
+  src/ReviewDialog.tsx   # 审阅改动面板：纯展示保存前 diff 模型
+  src/review-panel.ts    # 审阅投影：同一修改行的单元格合成一项（纯函数）
   src/univer/adapter.ts  # 唯一 import @univerjs/* 的地方（两个方向 + 就地样式同步）
   test/                  # toGrid / fromGrid / grid-style / 快捷键匹配的单测
 ```
@@ -378,7 +382,7 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 ## 命令注册表
 
 `id / title / shortcut / enabled` 只有一份，在 `apps/desktop/src/shared/commands.ts`
-（主进程建菜单也用它）。`run` 按端注册：主进程跑原生动作，渲染层跑状态切换。本轮八个外壳命令
+（主进程建菜单也用它）。`run` 按端注册：主进程跑原生动作，渲染层跑状态切换。本轮九个外壳命令
 （外加十个样式命令、四个隐藏行列与两个末尾扩展）：
 
 | id | 标题 | 快捷键 | 渲染层做什么 |
@@ -387,6 +391,7 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 | `workbook.open` | 打开 workbook… | CmdOrCtrl+O | `window.sheetdown.open()` |
 | `workbook.reload` | 重新加载 | CmdOrCtrl+R | `window.sheetdown.reload()` |
 | `workbook.save` | 保存 | CmdOrCtrl+S | `window.sheetdown.save()` |
+| `workbook.review` | 审阅改动… | CmdOrCtrl+Shift+S | `window.sheetdown.review()` → 只读审阅面板（不写盘、不改状态） |
 | `edit.undo` | 撤销 | CmdOrCtrl+Z | `window.sheetdown.undo()`（主进程唯一快照栈） |
 | `edit.redo` | 重做 | CmdOrCtrl+Shift+Z（别名 CmdOrCtrl+Y） | `window.sheetdown.redo()` |
 | `sheet.select` | 切换 sheet | — | 接收 sheet 目录名，切当前表 |
@@ -433,6 +438,26 @@ Univer 侧只拆了两道闸：`workbook.setEditable(true)`，以及不渲染工
 
 状态栏说人话：写了哪些文件、`absorbedExternal` 非空时“已吸收外部改动 N 处”、`save()` 的错误是一句
 人话加一个 code。冲突不在这里说，它开面板（见下一节）。
+
+## 审阅改动（保存前 diff 审阅）
+
+命令 `workbook.review`（菜单「文件 → 审阅改动…」/ `Cmd/Ctrl+Shift+S`）打开一个**只读的审阅面板**，
+让用户在保存前看清"这一轮到底改了什么"。**保存的默认行为不变**：`Ctrl/Cmd+S` 仍然直接保存；
+审阅不是强制门，关掉面板什么都不发生，面板里的「保存」按钮走的是同一条 `save()` 路径。
+
+- **数据只来自内存**：主进程 `Document.review()` 比较当前快照与 baseline（不读盘、不写盘、
+  不推进 revision、不动 dirty、不进撤销栈、不触发重算）；同一快照重复打开得到同一份模型。
+  设计见 [`docs/design/review.md`](../../docs/design/review.md) 与 ADR-013。
+- **粒度**：按 sheet 分组，组里再分 `data.tsv` / `style.css` / `formula.tsv` / `meta.toml`，
+  目录动作（将新建 / 改名 / 移到 `.trash/`）与 `SavePlan` 的结构动作同源。
+  - `data.tsv`：行新增 / 删除 / 修改；修改行只列改了的单元格（`B 列（name）：旧 → 新`），不刷整行；
+  - `style.css`：规则新增 / 删除 / 改 decl（属性旧 → 新）；
+  - `formula.tsv`：公式格新增 / 删除 / 旧式 → 新式；
+  - `meta.toml`：键的旧 → 新。
+- **上限**：模型层最多带出 500 条（`REVIEW_ITEM_LIMIT`），`total` / `hidden` 仍准确；
+  面板底部写「还有 N 处未显示」。投影在 `review-panel.ts`（把同一修改行的单元格合成一项），
+  展示组件在 `ReviewDialog.tsx`（`data-testid="review-panel"` / `review-empty` / `review-truncated`）。
+- **空状态**是一句「没有未保存的改动」；中英词表齐全；打开时快捷键暂停、`Esc` 关闭。
 
 ## 保存冲突面板
 

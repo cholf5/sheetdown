@@ -26,6 +26,7 @@ import {
   type RecentItem,
   type RecentOpenOutcome,
   type ResolveReloadOutcome,
+  type ReviewOutcome,
   type SaveConflict,
   type SaveOutcome,
   type SheetdownApi,
@@ -50,6 +51,7 @@ const api: SheetdownApi = {
   undo: () => ipcRenderer.invoke(IPC.undo) as Promise<HistoryOutcome>,
   redo: () => ipcRenderer.invoke(IPC.redo) as Promise<HistoryOutcome>,
   save: () => ipcRenderer.invoke(IPC.save) as Promise<SaveOutcome>,
+  review: () => ipcRenderer.invoke(IPC.review) as Promise<ReviewOutcome>,
   resolveMerge: (choices: Readonly<Record<string, MergeSide>>) =>
     ipcRenderer.invoke(IPC.resolveMerge, choices) as Promise<MergeOutcome>,
   resolveReload: () => ipcRenderer.invoke(IPC.resolveReload) as Promise<ResolveReloadOutcome>,

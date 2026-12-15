@@ -18,6 +18,7 @@ import type { Cell, SheetData } from './cell.js';
 import type { CheckIssue } from './check.js';
 import type { FormulaCell } from './formula.js';
 import type { MetaTable, MetaValue, SheetMeta } from './meta.js';
+import type { ReviewModel } from './review.js';
 import type { Decl, SheetExtent, StyleKey, StyleRule } from './style.js';
 
 /**
@@ -640,6 +641,11 @@ export interface Document {
   snapshot(): DocumentSnapshot;
   /** 稳定序列化的 dirty 单元，如 `cell:items:2:1` */
   dirtyUnits(): readonly string[];
+  /**
+   * 保存前审阅：内存快照 vs baseline 的改动模型（只读、不读盘、不写盘、不改任何状态）。
+   * 粒度与上限见 `docs/design/review.md` 与 `ReviewModel`。
+   */
+  review(): ReviewModel;
   apply(transaction: Transaction): ApplyResult;
   /**
    * 用一份先前捕获的不可变快照替换当前内存快照（撤销 / 重做用）。

@@ -21,6 +21,7 @@ describe('命令注册表', () => {
       COMMAND_ID.open,
       COMMAND_ID.reload,
       COMMAND_ID.save,
+      COMMAND_ID.review,
       COMMAND_ID.undo,
       COMMAND_ID.redo,
       COMMAND_ID.importXlsx,
@@ -55,6 +56,7 @@ describe('命令注册表', () => {
     expect(new Set(COMMANDS.map((command) => command.id)).size).toBe(COMMANDS.length);
     expect(commandById(COMMAND_ID.newWorkbook).shortcut).toBe('CmdOrCtrl+N');
     expect(commandById(COMMAND_ID.save).shortcut).toBe('CmdOrCtrl+S');
+    expect(commandById(COMMAND_ID.review).shortcut).toBe('CmdOrCtrl+Shift+S');
     expect(commandById(COMMAND_ID.undo).shortcut).toBe('CmdOrCtrl+Z');
     expect(commandById(COMMAND_ID.redo).shortcut).toBe('CmdOrCtrl+Shift+Z');
     expect(commandById(COMMAND_ID.styleBold).shortcut).toBe('CmdOrCtrl+B');
@@ -105,6 +107,10 @@ describe('命令注册表', () => {
     expect(
       commandById(COMMAND_ID.save).isEnabled({ ...ready, dirty: true, hasWorkbook: false }),
     ).toBe(false);
+    // 审阅是独立入口：干净文档也能打开（面板给空状态），没有 workbook 时不可用。
+    expect(commandById(COMMAND_ID.review).isEnabled(ready)).toBe(true);
+    expect(commandById(COMMAND_ID.review).isEnabled({ ...ready, dirty: true })).toBe(true);
+    expect(commandById(COMMAND_ID.review).isEnabled(idle)).toBe(false);
     expect(commandById(COMMAND_ID.undo).isEnabled(ready)).toBe(true);
     expect(commandById(COMMAND_ID.undo).isEnabled({ ...ready, canUndo: false })).toBe(false);
     expect(commandById(COMMAND_ID.redo).isEnabled(ready)).toBe(true);

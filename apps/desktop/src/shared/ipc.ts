@@ -15,6 +15,7 @@ import type {
   ExternalChange,
   MergeSide,
   ResolvedSheetStyle,
+  ReviewModel,
   SheetSnapshot,
   Transaction,
   TransactionProblem,
@@ -49,6 +50,8 @@ export const IPC = {
   redo: 'sheetdown:redo',
   /** 渲染层请求保存当前 workbook，返回 SaveOutcome */
   save: 'sheetdown:save',
+  /** 渲染层请求保存前审阅模型（只比较内存快照与 baseline，不读盘不写盘） */
+  review: 'sheetdown:review',
   /** 渲染层提交冲突面板的逐项选边，返回 MergeOutcome（调和之后**直接接着保存**） */
   resolveMerge: 'sheetdown:resolve-merge',
   /** 渲染层选“重新加载（丢弃本地）”，返回 ResolveReloadOutcome */
@@ -232,6 +235,11 @@ export type ApplyOutcome =
   | { readonly status: 'rejected'; readonly problems: readonly TransactionProblem[] }
   | { readonly status: 'error'; readonly message: string };
 
+/** 一次审阅请求的结果：成功给纯值模型；没有 workbook 等失败给一句人话。 */
+export type ReviewOutcome =
+  | { readonly status: 'ok'; readonly model: ReviewModel }
+  | { readonly status: 'error'; readonly message: string };
+
 /** 一次保存里"顺带发生了什么"的人话材料。 */
 export interface SaveSummary {
   /** 写成功的文件（workbook 相对路径，按写盘顺序） */
@@ -348,6 +356,8 @@ export interface SheetdownApi {
   /** 重做一步 */
   redo(): Promise<HistoryOutcome>;
   save(): Promise<SaveOutcome>;
+  /** 保存前审阅（只读内存快照与 baseline 的比较，不读盘、不写盘、不改状态） */
+  review(): Promise<ReviewOutcome>;
   /** 冲突面板的逐项选边：`choices` 缺一个结果不等的单元就报错，一个字节都不写 */
   resolveMerge(choices: Readonly<Record<string, MergeSide>>): Promise<MergeOutcome>;
   /** 冲突面板的"重新加载（丢弃本地）" */

@@ -4,6 +4,7 @@ import {
   MAX_FONT_SIZE_PT,
   type MergeSide,
   MIN_FONT_SIZE_PT,
+  type ReviewModel,
   type SheetSnapshot,
   type Transaction,
 } from '@sheetdown/model';
@@ -72,6 +73,7 @@ import {
   type VisibilityCommand,
   visibilityTransactionForCommand,
 } from './grid-visibility';
+import { ReviewDialog } from './ReviewDialog';
 import { nextSheetDir } from './sheet-names';
 import { UpdatePanel } from './UpdatePanel';
 import {
@@ -287,6 +289,9 @@ export function App(): JSX.Element {
   const [conflictConfirm, setConflictConfirm] = useState<ConflictConfirmation | null>(null);
   const [conflictError, setConflictError] = useState<UiText | null>(null);
   const [conflictBusy, setConflictBusy] = useState(false);
+  /** 审阅面板：`null` = 没打开。模型来自主进程对内存快照 vs baseline 的比较，是一面镜子 */
+  const [reviewModel, setReviewModel] = useState<ReviewModel | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
   const workbookDirRef = useRef<string | null>(null);
   /** 冲突面板的原始投影输入：语言切换时按同一份单元重投影，选边状态不丢。 */
   const conflictSourceRef = useRef<{
@@ -331,6 +336,9 @@ export function App(): JSX.Element {
   /** 键盘事件要读“面板开没开、是不是在二次确认”，而快捷键只在挂载时绑一次，所以留一份 ref。 */
   const conflictRef = useRef<{ readonly confirming: boolean } | null>(null);
   conflictRef.current = conflictPanel === null ? null : { confirming: conflictConfirm !== null };
+  /** 审阅面板开着时快捷键一律不跑（Esc 关面板除外），同冲突面板的模态口径。 */
+  const reviewRef = useRef<{ readonly busy: boolean } | null>(null);
+  reviewRef.current = reviewModel === null ? null : { busy: reviewBusy };
 
   const applySnapshot = useCallback((next: WorkbookSnapshot | null) => {
     // 换了一个 workbook：加列拓出来的宽度不再属于新文档（D 列存不存在是每张表自己的事）。
@@ -1117,6 +1125,58 @@ export function App(): JSX.Element {
     setGridMenu({ x: event.clientX, y: event.clientY, kind });
   }, []);
 
+  /** 保存的共用实现：`Ctrl/Cmd+S`、菜单与审阅面板里的「保存」都走这一条。 */
+  const runSaveNow = useCallback(async (): Promise<void> => {
+    // 保存**前**先数一遍：这一笔里有多少处是“公式重算改出来的值”。只告知，不阻断。
+    const recalculated = recalculatedDirtyCells(
+      stateRef.current.snapshot ?? { sheets: [], dirty: [] },
+    );
+    const outcome = await window.sheetdown.save();
+    if (outcome.snapshot !== null) applySnapshot(outcome.snapshot);
+    // 冲突面板不在这里开：主进程统一推送（命令与菜单两条路径共用一处）。
+    if (outcome.status === 'conflict') {
+      setStatus(codeText(outcome.code, outcome.message));
+      return;
+    }
+    const verdict = saveStatus(outcome);
+    setStatus(
+      recalculated === 0
+        ? verdict
+        : {
+            kind: 'list',
+            parts: [keyText('save.recalculatedPrefix', { count: recalculated }), verdict],
+          },
+    );
+  }, [applySnapshot, saveStatus]);
+
+  /** 打开审阅面板：只向主进程要一份内存比较模型，不动快照 / dirty / 撤销栈，也不写盘。 */
+  const openReview = useCallback(async (): Promise<void> => {
+    const outcome = await window.sheetdown.review();
+    if (outcome.status !== 'ok') {
+      setStatus(rawText(outcome.message));
+      return;
+    }
+    setReviewBusy(false);
+    setReviewModel(outcome.model);
+  }, []);
+
+  const closeReview = useCallback((): void => {
+    setReviewModel(null);
+    setReviewBusy(false);
+  }, []);
+
+  /** 审阅面板里的「保存」：走与 `Ctrl/Cmd+S` 完全相同的保存路径，完成后收起面板。 */
+  const saveFromReview = useCallback(async (): Promise<void> => {
+    if (reviewBusy) return;
+    setReviewBusy(true);
+    try {
+      await runSaveNow();
+    } finally {
+      setReviewBusy(false);
+      setReviewModel(null);
+    }
+  }, [reviewBusy, runSaveNow]);
+
   useEffect(() => {
     registry.register(COMMAND_ID.newWorkbook, runNewWorkbook);
     registry.register(COMMAND_ID.open, async () => {
@@ -1125,28 +1185,8 @@ export function App(): JSX.Element {
     registry.register(COMMAND_ID.reload, async () => {
       reportOutcome(await window.sheetdown.reload());
     });
-    registry.register(COMMAND_ID.save, async () => {
-      // 保存**前**先数一遍：这一笔里有多少处是“公式重算改出来的值”。只告知，不阻断。
-      const recalculated = recalculatedDirtyCells(
-        stateRef.current.snapshot ?? { sheets: [], dirty: [] },
-      );
-      const outcome = await window.sheetdown.save();
-      if (outcome.snapshot !== null) applySnapshot(outcome.snapshot);
-      // 冲突面板不在这里开：主进程统一推送（命令与菜单两条路径共用一处）。
-      if (outcome.status === 'conflict') {
-        setStatus(codeText(outcome.code, outcome.message));
-        return;
-      }
-      const verdict = saveStatus(outcome);
-      setStatus(
-        recalculated === 0
-          ? verdict
-          : {
-              kind: 'list',
-              parts: [keyText('save.recalculatedPrefix', { count: recalculated }), verdict],
-            },
-      );
-    });
+    registry.register(COMMAND_ID.save, runSaveNow);
+    registry.register(COMMAND_ID.review, openReview);
     registry.register(COMMAND_ID.importXlsx, beginImport);
     registry.register(COMMAND_ID.exportXlsx, runExport);
     registry.register(COMMAND_ID.selectSheet, (arg) => {
@@ -1189,8 +1229,8 @@ export function App(): JSX.Element {
   }, [
     registry,
     reportOutcome,
-    applySnapshot,
-    saveStatus,
+    runSaveNow,
+    openReview,
     runHistory,
     runNewWorkbook,
     runStyle,
@@ -1232,7 +1272,7 @@ export function App(): JSX.Element {
     });
     // 原生「视图」菜单里的命令：走渲染层同一份注册表（同一套 enabled / 事务路径）。
     const unsubscribeCommand = window.sheetdown.onCommand((id) => {
-      if (!alive || conflictRef.current !== null) return;
+      if (!alive || conflictRef.current !== null || reviewRef.current !== null) return;
       void registry.run(id);
     });
     // 这个窗口是导入出来的：取一次丢弃报告（取完主进程就删，不会跟着目录长期留着）。
@@ -1276,6 +1316,19 @@ export function App(): JSX.Element {
         }
         return;
       }
+      // 审阅面板也是模态的：Esc 收起；开面板时其它快捷键一律不跑（与冲突面板同口径）。
+      const review = reviewRef.current;
+      if (review !== null) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          if (!review.busy) {
+            setReviewModel(null);
+            setReviewBusy(false);
+          }
+        }
+        return;
+      }
       // 撤销 / 重做：不论栈是否为空都先吞掉按键，绝不交给引擎自己的 undo 栈。
       const historyDirection: 'undo' | 'redo' | null = matchesAccelerator('CmdOrCtrl+Z', event)
         ? 'undo'
@@ -1294,7 +1347,7 @@ export function App(): JSX.Element {
         event.preventDefault();
         event.stopImmediatePropagation();
         // 面板开着的时候，快捷键一律不跑：在冲突没有落定之前重存 / 重载只会把状态越绕越乱。
-        if (conflictRef.current !== null) return;
+        if (conflictRef.current !== null || reviewRef.current !== null) return;
         void registry.run(id);
         return;
       }
@@ -2187,6 +2240,15 @@ export function App(): JSX.Element {
             </div>
           </div>
         </div>
+      )}
+
+      {reviewModel !== null && (
+        <ReviewDialog
+          model={reviewModel}
+          busy={reviewBusy}
+          onSave={() => void saveFromReview()}
+          onClose={closeReview}
+        />
       )}
 
       {conflictPanel !== null && (

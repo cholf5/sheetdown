@@ -75,6 +75,31 @@ export { type DataIssue, hasError, type IssueLevel } from './issue.js';
 export type { MetaTable, MetaValue, ParsedSheetMeta, SheetMeta } from './meta.js';
 export type { CanonicalTsv, ParsedTsv } from './parsed-tsv.js';
 export {
+  REVIEW_ITEM_LIMIT,
+  type ReviewCellChange,
+  type ReviewCellValue,
+  type ReviewChange,
+  type ReviewDataChange,
+  type ReviewDeclChange,
+  type ReviewDeclValue,
+  type ReviewFileChanges,
+  type ReviewFileName,
+  type ReviewFormulaAdded,
+  type ReviewFormulaChange,
+  type ReviewFormulaDeleted,
+  type ReviewFormulaModified,
+  type ReviewMetaChange,
+  type ReviewModel,
+  type ReviewRowAdded,
+  type ReviewRowDeleted,
+  type ReviewRuleAdded,
+  type ReviewRuleDeleted,
+  type ReviewRuleModified,
+  type ReviewSheetChanges,
+  type ReviewStructureChange,
+  type ReviewStyleChange,
+} from './review.js';
+export {
   type CellRange,
   type LineRange,
   selectorForCells,

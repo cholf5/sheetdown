@@ -6,7 +6,7 @@
  * `run` 的**实现**按端分开（主进程跑原生动作，渲染层跑状态切换）——同一个 id 在一个进程里
  * 只注册一次，所以不存在"两套菜单各写一遍标题"的机会。
  *
- * 登记三十四个：新建 workbook、打开、重新加载、保存、导入 xlsx、导出 xlsx、切换 sheet（选一张）、
+ * 登记三十五个：新建 workbook、打开、重新加载、保存、审阅改动、导入 xlsx、导出 xlsx、切换 sheet（选一张）、
  * 下一张 sheet，十个只走我们自己的样式命令（加粗 / 斜体 / 下划线 / 删除线 / 换行 / 字号 /
  * 字体色 / 背景色 / 水平对齐 / 垂直对齐），四个隐藏 / 取消隐藏行列，
  * 末尾加行 / 加列，中间插行（上方 / 下方）与删除行，以及中间插列（左侧 / 右侧）与删除列，
@@ -22,6 +22,7 @@ export const COMMAND_ID = {
   open: 'workbook.open',
   reload: 'workbook.reload',
   save: 'workbook.save',
+  review: 'workbook.review',
   undo: 'edit.undo',
   redo: 'edit.redo',
   importXlsx: 'workbook.import',
@@ -108,6 +109,13 @@ export const COMMANDS: readonly CommandMeta[] = [
     titleKey: 'cmd.save',
     shortcut: 'CmdOrCtrl+S',
     isEnabled: (context) => context.hasWorkbook && context.dirty,
+  },
+  {
+    // 审阅是单独的入口，不改保存的默认行为；干净文档也能打开（面板给空状态）。
+    id: COMMAND_ID.review,
+    titleKey: 'cmd.review',
+    shortcut: 'CmdOrCtrl+Shift+S',
+    isEnabled: (context) => context.hasWorkbook,
   },
   {
     // 撤销 / 重做走主进程唯一的快照栈；引擎自带的 undo 栈始终为空。

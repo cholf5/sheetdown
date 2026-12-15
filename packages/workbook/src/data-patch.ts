@@ -116,27 +116,8 @@ interface Match {
   readonly target: number;
 }
 
-/**
- * 行级对齐（Myers 最短编辑脚本）。只用于"按行段搬"：
- * 插行 / 删行会让后面所有行整体平移，逐行改会把没变过的行的字节全部重写；
- * 对齐之后匹配上的行原样保留，只有插入 / 删除 / 改写的行段进 splice。
- */
-function alignedRows(
-  baseRows: SheetData,
-  targetRows: SheetData,
-  dirty: ReadonlySet<number>,
-): Match[] {
-  const baseKeys = baseRows.map((row) => rowKey(row));
-  // 磁盘上没被我们碰过的行（含外部改动、随后会被吸收的行）按磁盘值对齐：
-  // 它们不进 splice，也不该因为快照里还是旧值而被当成"要改写的行"。
-  const targetKeys = targetRows.map((row, index) => {
-    if (!dirty.has(index)) {
-      if (baseRows[index] !== undefined) return baseKeys[index] as string;
-      return `\u0000drop:${index}`;
-    }
-    return rowKey(row);
-  });
-
+/** 两份行键序列的最短编辑对齐（公共前后缀 + 中段 Myers）。 */
+function alignKeys(baseKeys: readonly string[], targetKeys: readonly string[]): Match[] {
   let prefix = 0;
   while (
     prefix < baseKeys.length &&
@@ -176,6 +157,43 @@ function alignedRows(
     });
   }
   return matches;
+}
+
+/**
+ * 纯比较用行对齐：按行语义键对齐两份行序列。
+ * 审阅（`review.ts`）用它区分"新增 / 删除"与"修改"——插行不会把后面每一行都说成改了。
+ */
+export function alignRowSequences(
+  baseRows: SheetData,
+  targetRows: SheetData,
+): readonly { readonly base: number; readonly target: number }[] {
+  return alignKeys(
+    baseRows.map((row) => rowKey(row)),
+    targetRows.map((row) => rowKey(row)),
+  );
+}
+
+/**
+ * 行级对齐（Myers 最短编辑脚本）。只用于"按行段搬"：
+ * 插行 / 删行会让后面所有行整体平移，逐行改会把没变过的行的字节全部重写；
+ * 对齐之后匹配上的行原样保留，只有插入 / 删除 / 改写的行段进 splice。
+ */
+function alignedRows(
+  baseRows: SheetData,
+  targetRows: SheetData,
+  dirty: ReadonlySet<number>,
+): Match[] {
+  const baseKeys = baseRows.map((row) => rowKey(row));
+  // 磁盘上没被我们碰过的行（含外部改动、随后会被吸收的行）按磁盘值对齐：
+  // 它们不进 splice，也不该因为快照里还是旧值而被当成"要改写的行"。
+  const targetKeys = targetRows.map((row, index) => {
+    if (!dirty.has(index)) {
+      if (baseRows[index] !== undefined) return baseKeys[index] as string;
+      return `\u0000drop:${index}`;
+    }
+    return rowKey(row);
+  });
+  return alignKeys(baseKeys, targetKeys);
 }
 
 /**

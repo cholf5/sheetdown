@@ -46,6 +46,7 @@ import {
   type RecentItem,
   type RecentOpenOutcome,
   type ResolveReloadOutcome,
+  type ReviewOutcome,
   type SaveConflict,
   type SaveOutcome,
   type SaveSummary,
@@ -877,6 +878,7 @@ function menuTemplate(): MenuItemConstructorOptions[] {
   const open = commandById(COMMAND_ID.open);
   const reload = commandById(COMMAND_ID.reload);
   const save = commandById(COMMAND_ID.save);
+  const review = commandById(COMMAND_ID.review);
   const importXlsx = commandById(COMMAND_ID.importXlsx);
   const exportXlsx = commandById(COMMAND_ID.exportXlsx);
 
@@ -964,6 +966,8 @@ function menuTemplate(): MenuItemConstructorOptions[] {
       },
     },
     saveItem,
+    // 审阅是单独的入口，不改保存的默认行为；菜单点击把命令交给渲染层同一份注册表。
+    rendererCommandItem(review),
     {
       id: reload.id,
       label: t(reload.titleKey),
@@ -1260,6 +1264,19 @@ ipcMain.handle(IPC.save, async (event): Promise<SaveOutcome> => {
   // 两种发起方式（渲染层命令 / 菜单快捷键）要拿到同一个面板：冲突一律推送，
   // 渲染层只在一个地方 `onSaveConflict()` 里开面板，不各写一遍。
   return runSave(win, session, { pushConflict: true });
+});
+
+/**
+ * 保存前审阅：只比较内存里的快照与 baseline（`Document.review()`），
+ * **不读盘、不写盘、不 publish 快照、不动 dirty / revision / 撤销栈**。
+ */
+ipcMain.handle(IPC.review, (event): ReviewOutcome => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const session = sessionOf(win);
+  if (win === null || session === null) {
+    return { status: 'error', message: t('error.noWorkbook') };
+  }
+  return { status: 'ok', model: session.document.review() };
 });
 
 ipcMain.handle(IPC.resolveMerge, async (event, choices: unknown): Promise<MergeOutcome> => {

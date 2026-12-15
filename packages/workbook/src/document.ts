@@ -72,6 +72,7 @@ import type {
   MetaSetOp,
   MetaTable,
   OpenedWorkbook,
+  ReviewModel,
   RowsAppendOp,
   RowsDeleteOp,
   RowsInsertOp,
@@ -115,6 +116,7 @@ import { openWorkbook } from './open.js';
 import { type StructureOverlay, withFiles } from './overlay.js';
 import { applySplices } from './patch.js';
 import { reconcile } from './reconcile.js';
+import { buildReview } from './review.js';
 import {
   compareCodeUnits,
   DATA_FILE,
@@ -135,6 +137,7 @@ import {
   pathExists,
   pathInsideWorkbook,
 } from './structure.js';
+import { structureDiff } from './structure-diff.js';
 import {
   declOf,
   declsEqual,
@@ -424,45 +427,6 @@ function dirtyUnitsOf(
   }
   units.push(...[...structural].sort());
   return units;
-}
-
-/* ------------------------------------------------------------------ 结构差分 */
-
-/**
- * 结构差分：快照 vs 磁盘，三种结论。
- *
- * 这是"改名"这件事**唯一**的推导处：没有旁路映射表，没有操作历史。读者只有四个——
- * dirty 推导（`diskDirOf`）、`planStructure`、写盘时的路径、check 的覆盖层。
- */
-interface StructureDiff {
-  /** 磁盘上有、快照里没有，且不是某次改名的来源 → 移进 `.trash/` */
-  readonly removed: readonly string[];
-  /** 快照里有、磁盘上没有 → 新建目录 */
-  readonly created: readonly string[];
-  /** 快照名 → 磁盘名（真的改名：还占着旧目录、名字不同） */
-  readonly renamed: ReadonlyMap<string, string>;
-}
-
-function structureDiff(
-  sheets: ReadonlyMap<string, SheetSnapshot>,
-  diskNames: ReadonlySet<string>,
-): StructureDiff {
-  const renamed = new Map<string, string>();
-  for (const sheet of sheets.values()) {
-    const from = sheet.diskDir;
-    // `assertStructure` 已经保证 `from` 一定在 baseline 里、而且与 `dir` 不同；
-    // 这里再按名字比一次，是为了让"差分"这个函数自己站得住、不依赖外面的断言。
-    if (from === null || from === sheet.dir || !diskNames.has(from)) continue;
-    renamed.set(sheet.dir, from);
-  }
-  const movedFrom = new Set(renamed.values());
-  const removed = [...diskNames]
-    .filter((name) => !sheets.has(name) && !movedFrom.has(name))
-    .sort(compareCodeUnits);
-  const created = [...sheets.keys()]
-    .filter((name) => !diskNames.has(name) && !renamed.has(name))
-    .sort(compareCodeUnits);
-  return { removed, created, renamed };
 }
 
 /* ------------------------------------------------------------------ 事务校验 */
@@ -2586,6 +2550,15 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
       return { revision, sheets };
     },
     dirtyUnits,
+    /**
+     * 保存前审阅：只拿内存里的快照与 baselineSheets 现算，**不读盘、不写盘、不改状态**
+     * （revision、dirty、phase、撤销栈都不动）。结构动作来自与 `buildSavePlan` 同一个
+     * `structureDiff`，所以面板上写的就是保存会执行的那几步（`.trash/` 下的目标目录名
+     * 在保存时由 `freeTrashPath` 读盘分配，这里只显示"移到 `.trash/`"）。
+     */
+    review(): ReviewModel {
+      return buildReview({ revision, current: sheets, baseline: baselineSheets });
+    },
     apply,
     restoreSnapshot,
     revert,
