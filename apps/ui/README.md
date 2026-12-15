@@ -8,6 +8,7 @@ apps/ui/
   index.html
   src/main.tsx           # React 挂载
   src/App.tsx            # 侧栏 / 工具栏 / 网格 / 状态栏 / 诊断，命令的接线
+  src/UpdatePanel.tsx    # 侧栏更新入口：检查 / 有新版 / 下载进度 / 就绪 / 失败（不自动轮询）
   src/grid-projection.ts # toGrid：快照 → 网格
   src/grid-edit.ts       # fromGrid：网格上的一次动作 → 一笔 Transaction
   src/grid-formula.ts    # 重算收尾：引擎算完的值 → 只吸收公式格（纯函数 + 警告）
@@ -22,7 +23,7 @@ apps/ui/
 
 ## 三条硬边界
 
-1. **不碰 fs、不 import `node:*`**。所有文件操作走 `window.sheetdown`（preload 暴露的九个方法）。
+1. **不碰 fs、不 import `node:*`**。所有文件操作走 `window.sheetdown`（preload 暴露的方法）。
 2. **不解析格式**。不 import `@sheetdown/codec` 的任何 parse / serialize，不拼 `data.tsv`，
    不读 `style.css`。进来的只有快照类型（`@sheetdown/model` 的 `SheetSnapshot`）与主进程算好的
    层叠样式结果（`ResolvedSheetStyle`）。

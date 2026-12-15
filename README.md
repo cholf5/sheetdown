@@ -9,8 +9,14 @@
 > （有未保存改动先存、有 error 不导、目标已存在默认拒绝覆盖）。保存只改该改的字节（行级 patch，
 > CRLF / BOM / 未触碰的行逐字节保留）。样式改动目前不可撤销（撤销栈只覆盖单元格值）；公式编辑还没开始。
 >
-> 当前版本 **`0.1.0-alpha.1`，尚未发布**：能产出 NSIS 安装包与免安装 zip（未签名，未接自动更新，
-> 也还没有 GitHub Release）。打包与本地验证的口径见 [docs/build.md](docs/build.md)。
+> 当前版本 **`0.1.0-alpha.1`，尚未发布**。发版管线已经就绪：推 `v*` tag 会由 `release.yml` 建一个
+> draft Release，三个平台各自构建并用真产物跑冒烟，Windows / Linux 接上了 electron-updater。
+> 但**第一次发版还没有发生**。产物未签名、未公证（见 [ADR-007](docs/decisions.md)）；
+> 自动更新只支持 Windows（NSIS）与 Linux（AppImage），macOS 没有——未签名会被 Squirrel.Mac 拒绝。
+> 打包、发版与本地验证的口径见 [docs/build.md](docs/build.md)。
+>
+> 未签名意味着 Windows SmartScreen 与 macOS Gatekeeper 会各拦一次；下载后请校验 `SHA256SUMS`
+> （见下面的[下载与校验](#下载与校验)）。
 
 ## 为什么
 
@@ -90,17 +96,59 @@ npm run conformance
 npm run dev          # 构建 packages + 启动壳，Ctrl/Cmd+O 打开一个 workbook 目录
 npm run e2e          # 构建 + Playwright 的 Electron e2e（Linux CI 里用 xvfb-run）
 
-# 打包（产物在 apps/desktop/release，未签名、不发布）
+# 打包（产物在 apps/desktop/release，未签名、不自动发布）
 npm run dist:win     # Windows：NSIS 安装包 + 免安装 zip
-npm run dist:mac     # macOS：dmg（arm64）
+npm run dist:mac     # macOS：当前机器架构的 dmg（发版脚本产 arm64 + x64）
 npm run dist:linux   # Linux：AppImage
 npm run e2e:packaged # 打包 → 从 zip / AppImage / dmg 取出可执行文件 → 跑冒烟
+
+# 版本号唯一来源守卫（本地可跑）
+node scripts/check-release-version.mjs v0.1.0-alpha.1
 ```
 
 `npm run verify` 串起依赖自检 / typecheck / lint / 单测 / 黄金用例；e2e 与打包各自一条，
 因为它们要启动真正的 Electron、也都比 verify 慢得多。两个 app 的说明见
 [apps/desktop/README.md](apps/desktop/README.md) 与 [apps/ui/README.md](apps/ui/README.md)；
-打包、未签名提示与手工验证步骤见 [docs/build.md](docs/build.md)。
+打包、发版、未签名提示与手工验证步骤见 [docs/build.md](docs/build.md)。
+
+## 下载与校验
+
+发布后，产物在 [GitHub Releases](https://github.com/cholf5/sheetdown/releases) 上。
+每个 Release 都附一份 `SHA256SUMS`。
+
+**未签名声明**：这些包没有代码签名，也没有 Apple 公证。代码开源——信得过就用 Release，
+信不过就自己编译。签名只影响首次运行的信誉提示，不影响代码可审计性
+（为什么决定不签，见 [ADR-007](docs/decisions.md)）。
+
+**Windows（SmartScreen）**：首次运行安装包或 zip 里的 exe 会看到「Windows 已保护你的电脑」。
+点「更多信息」→「仍要运行」。这是未签名的预期行为，不是包坏了。
+
+**macOS（Gatekeeper）**：第一次打开会提示「无法验证开发者」或「已损坏」。两种绕过方式：
+
+1. Finder 里右键（或按住 Control 点）→「打开」→ 再点「打开」；
+2. 终端里 `xattr -dr com.apple.quarantine /Applications/Sheetdown.app`。
+
+macOS 15 之后右键打开经常不再放行，第 2 条更稳。arm64 与 x64 的 dmg 都在 Release 里。
+
+**Linux**：`chmod +x Sheetdown-*.AppImage` 之后直接运行；AppImage 不签名，也没有 Gatekeeper。
+
+**校验 SHA256**：
+
+```bash
+sha256sum -c SHA256SUMS
+```
+
+Windows 上用 PowerShell：
+
+```powershell
+Get-FileHash .\Sheetdown-0.1.0-alpha.1-setup-x64.exe -Algorithm SHA256
+```
+
+把结果与 `SHA256SUMS` 里对应文件的那一行比对。
+
+**自动更新**：Windows（NSIS 安装版）与 Linux（AppImage）可以在应用内检查、下载，
+由你点「重启并安装」；macOS 没有自动更新（未签名 → Squirrel.Mac 拒绝），
+应用内的同一个入口只会打开 Release 页。免安装 zip 想用自动更新的话，请改用安装包。
 
 需要 Node 24 及以上（当前 LTS 是 26，见 `.nvmrc`）。贡献流程与规矩见 [CONTRIBUTING.md](CONTRIBUTING.md)，
 设计取舍见 [docs/architecture.md](docs/architecture.md) 与 [docs/decisions.md](docs/decisions.md)；

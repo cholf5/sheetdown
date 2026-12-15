@@ -25,6 +25,7 @@ import {
   type SheetdownApi,
   type WorkbookSnapshot,
 } from '../shared/ipc.js';
+import type { UpdateState } from '../shared/updater.js';
 
 const api: SheetdownApi = {
   getSnapshot: () => ipcRenderer.invoke(IPC.getSnapshot) as Promise<WorkbookSnapshot | null>,
@@ -42,6 +43,12 @@ const api: SheetdownApi = {
     ipcRenderer.invoke(IPC.importConfirm, request) as Promise<ImportOutcome>,
   getImportReport: () => ipcRenderer.invoke(IPC.importReport) as Promise<ImportSummary | null>,
   exportXlsx: () => ipcRenderer.invoke(IPC.exportXlsx) as Promise<ExportOutcome>,
+  getUpdateState: () => ipcRenderer.invoke(IPC.updateGetState) as Promise<UpdateState>,
+  checkForUpdates: () => ipcRenderer.invoke(IPC.updateCheck) as Promise<UpdateState>,
+  downloadUpdate: () => ipcRenderer.invoke(IPC.updateDownload) as Promise<UpdateState>,
+  installUpdate: () => ipcRenderer.invoke(IPC.updateInstall) as Promise<UpdateState>,
+  openUpdateReleasePage: () =>
+    ipcRenderer.invoke(IPC.updateOpenReleasePage) as Promise<UpdateState>,
   onSnapshotChanged: (listener) => {
     const handler = (_event: unknown, snapshot: WorkbookSnapshot | null): void =>
       listener(snapshot);
@@ -69,6 +76,13 @@ const api: SheetdownApi = {
     ipcRenderer.on(IPC.saveConflict, handler);
     return () => {
       ipcRenderer.removeListener(IPC.saveConflict, handler);
+    };
+  },
+  onUpdateStateChanged: (listener) => {
+    const handler = (_event: unknown, state: UpdateState): void => listener(state);
+    ipcRenderer.on(IPC.updateStateChanged, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.updateStateChanged, handler);
     };
   },
 };

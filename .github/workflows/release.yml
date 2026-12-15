@@ -1,0 +1,231 @@
+# 发版：tag → 三个平台构建 + 真实产物冒烟 → 上传到一个 **draft** Release → 汇总 SHA256SUMS。
+#
+# 边界：
+# 1. **不建 tag**：只认已经存在的 tag（`gh release create --verify-tag`）。tag 由人推。
+# 2. **不自动发布**：Release 停在 draft；人工检查完再点 Publish。
+# 3. **不签名、不公证**：见 docs/decisions.md 的 ADR-007。Windows / macOS 产物对用户都是未签名。
+# 4. **不在三个 job 里抢着建 Release**：draft 只由 prepare 建一次；build 只往上 `gh release upload`。
+#
+# 手动试跑：workflow_dispatch，`dry_run` 默认 true（只构建 + 冒烟，不建 Release、不上传）。
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要构建的 tag（必须已存在，且等于 apps/desktop/package.json 的 version）"
+        required: true
+        type: string
+      dry_run:
+        description: "只构建与冒烟，不创建 Release、不上传资产"
+        required: false
+        type: boolean
+        default: true
+
+# 默认只读；只有真正要写 Release 的 job 才提权到 contents: write。
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  # 发版不取消：半截的 Release 比慢几分钟更难收拾。
+  cancel-in-progress: false
+
+jobs:
+  # 只做两件事：校验版本号唯一来源；**建一次** draft Release。
+  prepare:
+    name: version guard + draft release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # push tag 用 tag 本身；手动试跑用输入的那个 tag（也必须已经存在）。
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Resolve tag / dry_run
+        id: meta
+        env:
+          DISPATCH_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="$DISPATCH_TAG"
+            DRY="${{ inputs.dry_run }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            DRY="false"
+          fi
+
+          if [ -z "$TAG" ]; then
+            echo "::error::workflow_dispatch 必须给 tag。"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$DRY" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG dry_run=$DRY"
+
+      # 版本号只有一个来源：tag 必须恰好是 v + apps/desktop/package.json 的 version。
+      # 不一致就不建 Release、不开始构建。
+      - name: Version guard
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: node scripts/check-release-version.mjs --tag "$TAG"
+
+      - name: Create draft Release (only once)
+        if: steps.meta.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null | grep -qx true; then
+            echo "draft 已存在：$TAG（沿用，构建结束后覆盖同名资产）"
+          elif gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::$TAG 已经有已发布的 Release；不覆盖、不改写。"
+            exit 1
+          else
+            # --verify-tag：tag 不存在就失败，绝不让 gh 顺手建一个 tag。
+            gh release create "$TAG" \
+              --draft \
+              --verify-tag \
+              --title "$TAG" \
+              --notes-file .github/release-notes.md
+          fi
+
+  # 三个平台各自构建 + 用**真产物**跑冒烟，然后上传到 prepare 建好的 draft。
+  build:
+    name: build + smoke (${{ matrix.os }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Version guard (same guard, again)
+        run: node scripts/check-release-version.mjs --tag "$TAG"
+
+      # 与 package.yml 同一条：build → 当前平台正式产物 → 从 zip / AppImage / dmg 取出可执行文件 →
+      # 打开 fixture → 改一格 → 保存 → 断言磁盘字节。CI 里没有产物就是失败，不会 SKIP。
+      - name: Package + smoke (Linux, xvfb)
+        if: runner.os == 'Linux'
+        run: xvfb-run --auto-servernum npm run e2e:packaged
+
+      - name: Package + smoke
+        if: runner.os != 'Linux'
+        run: npm run e2e:packaged
+
+      # ---- 上传：每个平台只传自己的东西；自动更新元数据缺一份就硬失败 ----
+      - name: Upload Windows assets to draft
+        if: runner.os == 'Windows' && needs.prepare.outputs.dry_run != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          test -f apps/desktop/release/latest.yml || {
+            echo "::error::缺少 latest.yml：Windows 自动更新元数据没有生成。"
+            exit 1
+          }
+          shopt -s nullglob
+          files=(apps/desktop/release/*.exe apps/desktop/release/*.zip apps/desktop/release/latest.yml apps/desktop/release/*.blockmap)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::没有找到 Windows 产物。"
+            exit 1
+          fi
+          printf '上传：%s\n' "${files[@]}"
+          gh release upload "$TAG" "${files[@]}" --clobber
+
+      - name: Upload macOS assets to draft
+        if: runner.os == 'macOS' && needs.prepare.outputs.dry_run != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          shopt -s nullglob
+          files=(apps/desktop/release/*.dmg apps/desktop/release/*.blockmap)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::没有找到 macOS 产物。"
+            exit 1
+          fi
+          printf '上传：%s\n' "${files[@]}"
+          gh release upload "$TAG" "${files[@]}" --clobber
+
+      - name: Upload Linux assets to draft
+        if: runner.os == 'Linux' && needs.prepare.outputs.dry_run != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          test -f apps/desktop/release/latest-linux.yml || {
+            echo "::error::缺少 latest-linux.yml：Linux 自动更新元数据没有生成。"
+            exit 1
+          }
+          shopt -s nullglob
+          files=(apps/desktop/release/*.AppImage apps/desktop/release/latest-linux.yml apps/desktop/release/*.blockmap)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::没有找到 Linux 产物。"
+            exit 1
+          fi
+          printf '上传：%s\n' "${files[@]}"
+          gh release upload "$TAG" "${files[@]}" --clobber
+
+  # 单点汇总：把 draft 里的全部资产下载回来，算一份 SHA256SUMS 再传上去。
+  # 不让三个 build job 各写一份半截的校验和——那样总有一个会晚到、覆盖掉别人。
+  checksums:
+    name: SHA256SUMS
+    needs: [prepare, build]
+    if: needs.prepare.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download draft assets and write SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          mkdir -p dist
+          gh release download "$TAG" --dir dist
+          rm -f dist/SHA256SUMS
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          gh release upload "$TAG" dist/SHA256SUMS --clobber
+          echo "---- SHA256SUMS ----"
+          cat dist/SHA256SUMS

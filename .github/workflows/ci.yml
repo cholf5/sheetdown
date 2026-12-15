@@ -53,6 +53,12 @@ jobs:
       - name: Deps
         run: npm run check:deps
 
+      # 版本号唯一来源守卫的本地可跑形态：真正带 tag 的调用在 release.yml。
+      # 这里至少保证脚本能在三个平台的 Node 上跑通，且 version 能构成一个合法 tag。
+      - name: Release version guard
+        shell: bash
+        run: node scripts/check-release-version.mjs --tag "v$(node -p "require('./apps/desktop/package.json').version")"
+
       - name: Test
         run: npm test
 

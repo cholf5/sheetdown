@@ -51,6 +51,7 @@ import {
   saveSession,
   type WorkbookSession,
 } from './session.js';
+import { createUpdateRuntime, registerUpdaterIpc } from './update-runtime.js';
 
 const isMac = process.platform === 'darwin';
 const dialogs: Dialogs = createDialogs();
@@ -833,6 +834,8 @@ app.setName('Sheetdown');
 
 void app.whenReady().then(() => {
   Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate()));
+  // 更新是主进程独占的：渲染层只发命令、看状态，没有 require electron-updater 的入口。
+  registerUpdaterIpc(createUpdateRuntime(app.getVersion()));
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

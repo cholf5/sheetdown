@@ -462,6 +462,53 @@ body {
   cursor: default;
 }
 
+/* 更新入口：只占侧栏一小块，不抢网格宽度；没有新版本时只有一行小字，不弹窗。 */
+.update-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed #e4e7eb;
+  font-size: 11px;
+  color: #4b5563;
+}
+
+.update-title {
+  margin: 0;
+  font-weight: 600;
+  color: #1f2328;
+}
+
+.update-note {
+  margin: 0;
+  color: #6b7280;
+  line-height: 1.4;
+}
+
+.update-error {
+  margin: 0;
+  color: #a4262c;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.update-progress {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: #e9edf2;
+  overflow: hidden;
+}
+
+.update-progress > span {
+  display: block;
+  height: 100%;
+  background: #2563eb;
+  transition: width 120ms linear;
+}
+
 /* 导入提示：只改目录名这一步，不是"导入向导" */
 .modal {
   position: fixed;

@@ -13,8 +13,11 @@ apps/desktop/
   src/main/session.ts       # 磁盘 → 快照 + check + 列宽；事务 / 保存后的载荷刷新
   src/main/import-xlsx.ts   # 导入的非 UI 部分：目录名校验、丢弃摘要聚合、写新目录（不 import electron）
   src/main/export-xlsx.ts   # 导出的非 UI 部分：目标路径建议、check 闸门、快照 → xlsx 字节
+  src/main/updater.ts       # 更新状态机 + 平台门（不 import electron、不发网络；单测在这里）
+  src/main/update-runtime.ts# electron-updater / GitHub API / shell.openExternal 的接线
   src/preload/index.ts      # contextBridge 暴露的全部能力
   src/shared/ipc.ts         # IPC 频道与纯 JSON 快照类型（渲染层也 import 这一份）
+  src/shared/updater.ts     # 更新状态类型（主进程与渲染层共用）
   src/shared/commands.ts    # 命令注册表的元数据（id / title / shortcut / enabled）
   e2e/                      # Playwright + Electron 的 e2e 与它现造的 fixture；packaged.test.mjs 跑打包产物
   electron-builder.yml      # 打包配置：白名单 files、asar、NSIS / dmg / AppImage
@@ -31,7 +34,7 @@ apps/desktop/
 
 ## IPC 面
 
-preload 只暴露这九个方法（`window.sheetdown`）与三个订阅，没有 `ipcRenderer` 本体、没有 fs：
+preload 只暴露这十七个方法（`window.sheetdown`）与五个订阅，没有 `ipcRenderer` 本体、没有 fs：
 
 | 方法 | 方向 | 说明 |
 | --- | --- | --- |
@@ -40,17 +43,28 @@ preload 只暴露这九个方法（`window.sheetdown`）与三个订阅，没有
 | `reload()` | invoke | 重读同一个目录，整份换掉快照；有未保存改动先问一句 |
 | `apply(transaction)` | invoke | 一笔事务（一次用户动作）→ `ok` / `rejected` / `error` |
 | `save()` | invoke | `Document.save()`，返回写了哪些文件、吸收了几处外部改动、失败时一句话 + 一个 code |
+| `resolveMerge(choices)` | invoke | 冲突面板的逐项选边；漏选一个结果不等的单元就报错，一个字节都不写 |
+| `resolveReload()` | invoke | 冲突面板的「重新加载（丢弃本地）」 |
+| `resolveKeepMine()` | invoke | 冲突面板的「保留本地（覆盖磁盘）」 |
 | `importXlsx()` | invoke | 只选不写：挑 xlsx + 目标父目录，返回 `{ sourceFile, parentDir, name }` 计划 |
 | `importConfirm(request)` | invoke | 写一棵新目录并在**新窗口**打开；返回丢弃摘要，或 `code` + 一句人话 |
 | `getImportReport()` | invoke | 这个窗口是导入出来的就给一次丢弃报告（取完即删），否则 `null` |
 | `exportXlsx()` | invoke | 脏先存 → 跑 check → 选目标 → 从**快照**导；已存在默认拒绝 |
+| `getUpdateState()` | invoke | 当前更新状态（窗口挂载时拉一次） |
+| `checkForUpdates()` | invoke | 检查更新（检查中 / 下载中重复点不会发第二个请求） |
+| `downloadUpdate()` | invoke | 下载已发现的更新（只有 Windows / Linux 的 auto 路有） |
+| `installUpdate()` | invoke | 重启并安装（**用户点才走**，不自动重启） |
+| `openUpdateReleasePage()` | invoke | 打开 Release 页（macOS 手动路） |
 | `onSnapshotChanged(cb)` | 推送 | 菜单 / 快捷键 / 事务 / 保存之后主进程推快照 |
 | `onNotice(cb)` | 推送 | 菜单触发的保存 / 导出 / 导入结果的**一句话**（渲染层没接返回值时靠它） |
 | `onImportPlan(cb)` | 推送 | 菜单发起的导入：主进程选好文件与父目录，让渲染层弹"改目录名" |
+| `onSaveConflict(cb)` | 推送 | 菜单发起的保存撞上冲突：面板由推送打开 |
+| `onUpdateStateChanged(cb)` | 推送 | 检查中 / 有新版 / 下载进度 / 就绪 / 失败 / 无新版 |
 
 频道名见 `src/shared/ipc.ts`（`sheetdown:get-snapshot` / `:open` / `:reload` / `:apply` / `:save` /
 `:import-xlsx` / `:import-confirm` / `:import-report` / `:export-xlsx` / `:snapshot-changed` /
-`:notice` / `:import-plan`）。
+`:notice` / `:import-plan` / `:save-conflict` / `:update-get-state` / `:update-check` /
+`:update-download` / `:update-install` / `:update-open-release-page` / `:update-state-changed`）。
 
 ## 窗口
 
@@ -77,7 +91,7 @@ npm run e2e          # 构建 + 跑 Playwright 的 Electron e2e
 只构建壳：`npm run build --workspace @sheetdown/desktop`（需要 `packages/*/dist` 已存在，
 因为主进程把 `@sheetdown/*` 打进包里之前要先有它们）。
 
-国内网络拉不下 Electron 时用镜像：
+国内网络拉不下 Electron 时用镜像（`e2e:packaged` 为另一个 mac arch 下载 Electron 时也读它）：
 
 ```bash
 ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ node node_modules/electron/install.js
@@ -88,14 +102,31 @@ ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ node node_modules/electr
 ```bash
 npm run dist:win     # → apps/desktop/release/Sheetdown-<version>-setup-x64.exe + ...-win.zip
 npm run pack         # → apps/desktop/release/win-unpacked/（不压缩）
-npm run e2e:packaged # 打包 → 解 zip → 用解出来的 exe 跑 packaged.test.mjs
+npm run e2e:packaged # 打包 → 解 zip / AppImage / dmg → 用解出来的可执行文件跑 packaged.test.mjs
 ```
 
 打包进产物的只有 `out/`（主进程 / preload / 渲染层）与一个没有 dependencies 的 `package.json`：
-`@sheetdown/*` 与 exceljs / jszip 在 `electron.vite.config.ts` 里已经打进 `out/main/index.js`，
-所以运行时不需要任何 `node_modules`，asar 也不需要 `asarUnpack`。主进程所有路径从 `__dirname` 推，
-不依赖 `process.cwd()`（打包后它的值是用户启动的位置）。细节、未签名提示与手工验证步骤见
-[docs/build.md](../../docs/build.md)。
+`@sheetdown/*`、exceljs / jszip 与 `electron-updater` 在 `electron.vite.config.ts` 里已经打进
+`out/main/index.js`，所以运行时不需要任何 `node_modules`，asar 也不需要 `asarUnpack`。主进程所有路径从
+`__dirname` 或 `process.resourcesPath` 推，不依赖 `process.cwd()`（打包后它的值是用户启动的位置）。
+`electron-builder.yml` 的 `publish` 段只用来生成 `app-update.yml` / `latest*.yml`；所有本地 dist 脚本
+都带 `--publish never`，上传只发生在 `.github/workflows/release.yml`。
+
+macOS 一次产 **arm64 + x64** 两份 dmg：`electronDist` 只指向当前机器那一份，另一个 arch 由
+`scripts/e2e-packaged.mjs` 用 `@electron/get` 下 zip 再通过 `--config.electronDist=<zip>` 指过去。
+冒烟按 `<version>-mac-<host arch>.dmg` 确定性选文件，不拿"最新那个"。
+细节、发版、未签名提示与手工验证步骤见 [docs/build.md](../../docs/build.md)。
+
+## 更新
+
+`src/main/updater.ts` 是纯状态机与平台门（单测在这里，不依赖网络）；`src/main/update-runtime.ts`
+才接 electron-updater / GitHub API / `shell.openExternal`。主进程是唯一持有者，渲染层只发
+`sheetdown:update-*` 命令、看推送状态。
+
+- Windows（NSIS）与 Linux（AppImage，且 `APPIMAGE` 存在）：检查 → 下载（带进度）→ 用户点「重启并安装」。
+- macOS：不启用 electron-updater（未签名 → Squirrel.Mac 拒绝）；检查到新版只打开 Release 页。
+- 开发态 / 未打包 / 非 AppImage 的 Linux：没有入口，渲染层显示一句原因。
+- 不自动检查、不自动下载、不自动重启。
 
 ## 手动验证
 
@@ -119,6 +150,8 @@ npm run e2e:packaged # 打包 → 解 zip → 用解出来的 exe 跑 packaged.t
 13. 把鼠标放到列标的右边线（光标变成横向双箭头）拖一下：拖动过程中宽度**不变**（只有一根幽灵线），
     松手那一刻才变；状态栏报「已把 B:B 的列宽设为 158px」，保存后 `style.css` 多一条 `B:B { width: 158 }`。
     拖到 5px 会被钳到 12px；拖动中按 `Esc` 松手，宽度回到原值且什么都不写。行高同理（行号下边线）。
+14. 侧栏里的更新入口：`npm run dev` 下应显示「开发版不检查更新」；打包后的 Windows 安装版
+    应显示「检查更新」。点它需要网络与一个**已发布**的 Release，才算真的验过（这一轮没有）。
 
 ## 已知边界
 
@@ -142,3 +175,7 @@ npm run e2e:packaged # 打包 → 解 zip → 用解出来的 exe 跑 packaged.t
 - **导入不覆盖、不留半成品**：目标已存在且非空就拒（提示换名）；容量守卫 / 非法 sheet 名整份拒绝，
   失败时连临时目录一起清掉。
 - 没有 watcher：磁盘变了不会提示，要手动「重新加载」。
+- **macOS 没有自动更新**：未签名 → Squirrel.Mac 拒绝，应用内只打开 Release 页（ADR-007）。
+- **Windows 免安装 zip 也会看到更新入口**：gate 分不出安装版与 zip；更新走 NSIS 安装器，
+  可能另装一份到默认目录。想用自动更新请装 NSIS 安装版。
+- **更新不会自动做任何事**：不轮询、不自动下载、不自动安装、不自动重启；每一步都要用户点。

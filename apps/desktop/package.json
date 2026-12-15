@@ -9,19 +9,22 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "pack": "electron-builder --dir --config electron-builder.yml",
-    "dist": "electron-builder --config electron-builder.yml",
-    "dist:win": "electron-builder --win --config electron-builder.yml",
-    "dist:mac": "electron-builder --mac --config electron-builder.yml",
-    "dist:linux": "electron-builder --linux --config electron-builder.yml"
+    "pack": "electron-builder --dir --config electron-builder.yml --publish never",
+    "dist": "electron-builder --config electron-builder.yml --publish never",
+    "dist:win": "electron-builder --win --config electron-builder.yml --publish never",
+    "dist:mac": "electron-builder --mac --config electron-builder.yml --publish never",
+    "dist:linux": "electron-builder --linux --config electron-builder.yml --publish never"
   },
   "devDependencies": {
     "@sheetdown/codec": "*",
     "@sheetdown/workbook": "*",
     "@sheetdown/xlsx": "*",
+    "@types/semver": "7.7.1",
     "electron": "45.7.0",
     "electron-builder": "26.18.0",
+    "electron-updater": "6.8.11",
     "electron-vite": "6.0.0",
+    "semver": "7.7.3",
     "vite": "8.4.3"
   }
 }

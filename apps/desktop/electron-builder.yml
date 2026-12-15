@@ -1,12 +1,15 @@
-# electron-builder：只产"能装、能跑"的本地包。不发版、不签名、不接自动更新。
+# electron-builder：产"能装、能跑"的包，并生成自动更新需要的元数据。不发版、不签名。
 #
-# 三件必须知道的事：
+# 四件必须知道的事：
 # 1. **打包进去的只有 `out/`**：主进程 / preload / 渲染层都是 electron-vite 的产物，
-#    `@sheetdown/*` 与 exceljs / jszip 已经打进 `out/main/index.js`（见 electron.vite.config.ts
-#    的 externalizeDepsPlugin 排除表），所以运行时不需要任何 node_modules，asar 里也没有第二份源码。
+#    `@sheetdown/*`、exceljs / jszip 与 electron-updater 已经打进 `out/main/index.js`
+#    （见 electron.vite.config.ts 的 externalizeDepsPlugin 排除表），所以运行时不需要
+#    任何 node_modules，asar 里也没有第二份源码。
 # 2. **asar 开着**：没有原生模块、没有子进程、不 spawn 任何东西，主进程只 `require` 内建模块与
 #    electron 本身，所以不需要 asarUnpack。
 # 3. **版本号只有一个来源**：`apps/desktop/package.json` 的 `version`。这里不写字面量。
+# 4. **`publish` 只用来生成 `app-update.yml` 与 `latest*.yml`**：真正的上传由 release.yml 用
+#    `gh release upload` 做；所有构建（本地与 CI）都带 `--publish never`。这里不配置 token。
 appId: app.sheetdown
 productName: Sheetdown
 copyright: Copyright © 2026 Sheetdown contributors
@@ -46,6 +49,9 @@ nsis:
   artifactName: ${productName}-${version}-setup-${arch}.${ext}
 
 # 未签名：没有 Developer ID，也没有公证。用户会看到 Gatekeeper 的"无法验证开发者"。
+# 两个 arch 都要：未签名意味着 Intel 用户没有别的路可以装。
+# arch 不写死在这里——`scripts/e2e-packaged.mjs` 与 release.yml 显式传 `--arm64` / `--x64`；
+# 直接 `npm run dist:mac` 则只产当前机器的那一个。
 mac:
   icon: build/icon.png
   category: public.app-category.productivity
@@ -53,7 +59,6 @@ mac:
   notarize: false
   target:
     - target: dmg
-      arch: [arm64]
 
 dmg:
   artifactName: ${productName}-${version}-mac-${arch}.${ext}
@@ -70,3 +75,11 @@ linux:
 
 appImage:
   artifactName: ${productName}-${version}-linux-${arch}.${ext}
+
+# 只用来生成 `app-update.yml`（打进 resources）与 `latest*.yml`（上传到 Release）。
+# `releaseType: draft` 是防御：万一有人绕过工作流直接 `--publish`，也只会落成草稿。
+publish:
+  - provider: github
+    owner: cholf5
+    repo: sheetdown
+    releaseType: draft

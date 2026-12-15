@@ -9,9 +9,10 @@
  *
  * - Windows：`--win nsis zip`，把 zip 用 .NET 的 `ZipFile` 解开（顺手断言源码 / 测试 / 夹具没混进去）；
  * - Linux：`--linux AppImage`，用 AppImage 自带的 `--appimage-extract` 解开（不需要 FUSE）；
- * - macOS：`--mac dmg`，`hdiutil` 挂载只读卷 → 把 `.app` 拷出来 → ad-hoc 签名 → 启动。
- *   arm64 上未签名 app 会被内核直接拒（不是 Gatekeeper 弹窗）；ad-hoc 签名只改 CI 里这份副本，
- *   不改变发行语义，原因与发行版的差别写在 `docs/build.md`。
+ * - macOS：`--mac dmg`，**arm64 与 x64 都产**（未签名意味着 Intel 用户没有别的路），
+ *   `hdiutil` 挂载只读卷 → 把 `.app` 拷出来 → ad-hoc 签名 → 启动。两台 arch 里只冒烟本机那一份；
+ *   另一份没有执行路径，但字节来自同一个构建。arm64 上未签名 app 会被内核直接拒（不是 Gatekeeper
+ *   弹窗）；ad-hoc 签名只改 CI 里这份副本，不改变发行语义，原因与发行版的差别写在 `docs/build.md`。
  *
  * 不需要签名的钥匙串、不需要发布 token：这一步只证明"发出去的那个包里，程序能跑、能写盘"。
  */
@@ -22,13 +23,15 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { downloadArtifact } from '@electron/get';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DESKTOP = path.join(ROOT, 'apps', 'desktop');
 const RELEASE = path.join(DESKTOP, 'release');
+const require = createRequire(import.meta.url);
+const VERSION = require(path.join(DESKTOP, 'package.json')).version;
 const isWindows = process.platform === 'win32';
 const isMac = process.platform === 'darwin';
-const require = createRequire(import.meta.url);
 
 /** 打包产物里不该出现的东西。命中就是 `files` 白名单漏了。 */
 const FORBIDDEN = [
@@ -91,6 +94,9 @@ function electronBuilder(args) {
       ...args,
       '--config',
       'electron-builder.yml',
+      // 显式关掉发布：本脚本只产包与冒烟，上传是 release.yml 的事。
+      '--publish',
+      'never',
     ],
     { cwd: DESKTOP },
   );
@@ -112,6 +118,22 @@ function newest(pattern) {
     })
     .sort((left, right) => right.mtime - left.mtime);
   return matches[0] ?? null;
+}
+
+/**
+ * 按 arch 后缀**确定性**地挑 dmg。
+ *
+ * mac 现在一次产两份（arm64 / x64）。继续用 `newest(/\.dmg$/)` 会随机挑到不是本机架构的那一份，
+ * 启动直接 SIGKILL（架构不对）。这里只认 `-mac-<arch>.dmg`，并且多于一个就报错——名字规则变了
+ * 应当让人知道，而不是悄悄选一个。
+ */
+function dmgForArch(arch) {
+  if (!existsSync(RELEASE)) return null;
+  // 名字是 `dmg.artifactName` 的确定产物：连版本一起认，release/ 里躺着旧版本也不会挑错。
+  const name = `Sheetdown-${VERSION}-mac-${arch}.dmg`;
+  if (!existsSync(path.join(RELEASE, name))) return null;
+  const full = path.join(RELEASE, name);
+  return { name, full, size: statSync(full).size };
 }
 
 /** 递归列出文件（相对 root、POSIX 分隔符），给"产物里混了什么"的断言用。 */
@@ -202,6 +224,7 @@ function findAppBundle(root) {
 // 只认磁盘上的 electronDist 路径，所以先把这一步落实，否则 CI 上会报 "electronDist does not exist"。
 log('确认 Electron 运行时');
 require('electron');
+const electronVersion = require('electron/package.json').version;
 
 log('构建 workspace（out/ 是打包的唯一输入）');
 await run('npm', ['run', 'build'], { shell: isWindows });
@@ -222,11 +245,32 @@ try {
     assertClean(entries);
     executablePath = findExecutable(scratch);
   } else if (isMac) {
-    log('打包 macOS：dmg（arm64，未签名未公证）');
-    await electronBuilder(['--mac', 'dmg']);
-    const dmg = newest(/^Sheetdown-.*\.dmg$/u);
-    if (dmg === null) throw new Error(`${RELEASE} 里没有 dmg 产物`);
-    console.log(`  产物：${path.basename(dmg.full)} ${humanSize(dmg.size)}`);
+    const hostArch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x64' : null;
+    if (hostArch === null) throw new Error(`不认识的 macOS 架构：${process.arch}`);
+
+    log('打包 macOS：dmg（arm64 + x64，未签名未公证）');
+    for (const arch of ['arm64', 'x64']) {
+      // `electronDist` 只指向当前机器那一份。另一份 arch 用 @electron/get 下 zip 再指过去：
+      // 不这样做的话，x64 包里会混进 arm64 的 Electron 二进制——能打出来，但启动就死。
+      const extra = [];
+      if (arch !== hostArch) {
+        log(`下载 ${arch} 的 Electron 运行时（${electronVersion}）`);
+        const zip = await downloadArtifact({
+          version: electronVersion,
+          platform: 'darwin',
+          arch,
+          artifactName: 'electron',
+        });
+        extra.push(`--config.electronDist=${zip}`);
+      }
+      await electronBuilder(['--mac', 'dmg', `--${arch}`, ...extra]);
+    }
+
+    const dmg = dmgForArch(hostArch);
+    if (dmg === null) throw new Error(`${RELEASE} 里没有 macOS ${hostArch} 的 dmg 产物`);
+    console.log(
+      `  产物：${path.basename(dmg.full)} ${humanSize(dmg.size)}（冒烟跑本机 ${hostArch}）`,
+    );
 
     scratch = await mkdtemp(path.join(tmpdir(), 'sheetdown-packaged-'));
     const mount = path.join(scratch, 'mnt');

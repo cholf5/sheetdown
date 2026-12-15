@@ -44,6 +44,7 @@ import {
   type VisibilityCommand,
   visibilityTransactionForCommand,
 } from './grid-visibility';
+import { UpdatePanel } from './UpdatePanel';
 import { createGridAdapter, type GridAdapter, type SheetdownSelection } from './univer/adapter';
 
 /** 失败结论的人读形态：有 code 就把 code 摆前面，让人能搜。 */
@@ -836,6 +837,7 @@ export function App(): JSX.Element {
               导出 xlsx…
             </button>
           </div>
+          <UpdatePanel />
         </div>
         <nav className="sheets" data-testid="sheet-list" aria-label="sheets">
           {sheets.map((sheet) => (

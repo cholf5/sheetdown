@@ -19,6 +19,7 @@ import type {
   Transaction,
   TransactionProblem,
 } from '@sheetdown/model';
+import type { UpdateState } from './updater.js';
 
 /** IPC 频道名。主进程与 preload 共用，避免字符串各写一份。 */
 export const IPC = {
@@ -54,6 +55,18 @@ export const IPC = {
   importPlan: 'sheetdown:import-plan',
   /** 主进程推来一份保存冲突（菜单发起的保存没有调用方接返回值，面板得由推送打开） */
   saveConflict: 'sheetdown:save-conflict',
+  /** 渲染层拉当前的更新状态（窗口挂载时用） */
+  updateGetState: 'sheetdown:update-get-state',
+  /** 渲染层请求检查更新（手动触发；没有自动轮询） */
+  updateCheck: 'sheetdown:update-check',
+  /** 渲染层请求下载已发现的更新（只有 auto 路有） */
+  updateDownload: 'sheetdown:update-download',
+  /** 渲染层请求重启并安装（只有 auto 路有；不会自动重启） */
+  updateInstall: 'sheetdown:update-install',
+  /** 渲染层请求打开 Release 页（macOS 手动路的主动作） */
+  updateOpenReleasePage: 'sheetdown:update-open-release-page',
+  /** 主进程推送更新状态（检查 / 进度 / 就绪 / 失败） */
+  updateStateChanged: 'sheetdown:update-state-changed',
 } as const;
 
 /** 主进程推给渲染层的一句话。`level` 只决定用哪种颜色，不改内容。 */
@@ -221,6 +234,18 @@ export interface SheetdownApi {
   getImportReport(): Promise<ImportSummary | null>;
   /** 导出：有未保存改动先问一句再存、跑 check、选目标文件、默认拒绝覆盖 */
   exportXlsx(): Promise<ExportOutcome>;
+  /** 当前更新状态（挂载时拉一次；之后靠 `onUpdateStateChanged`） */
+  getUpdateState(): Promise<UpdateState>;
+  /** 检查更新。检查中 / 下载中重复调用不会发第二个请求 */
+  checkForUpdates(): Promise<UpdateState>;
+  /** 下载已发现的更新（只有 Windows / Linux 的 auto 路有；macOS 会原样返回） */
+  downloadUpdate(): Promise<UpdateState>;
+  /** 重启并安装已下载的更新（**用户点才走**，不会自动重启） */
+  installUpdate(): Promise<UpdateState>;
+  /** 打开 Release 页（macOS 手动路；不自动打开浏览器） */
+  openUpdateReleasePage(): Promise<UpdateState>;
+  /** 返回取消订阅的函数 */
+  onUpdateStateChanged(listener: (state: UpdateState) => void): () => void;
   /** 返回取消订阅的函数 */
   onSnapshotChanged(listener: (snapshot: WorkbookSnapshot | null) => void): () => void;
   /** 主进程推来的一句话（菜单触发的保存、被拦下的操作）；返回取消订阅的函数 */

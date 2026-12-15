@@ -51,3 +51,24 @@
 - **状态**：已采纳
 - **决策**：共享公式从属格的展开作为 v0.2 的实现工作；外部工作簿引用、数组公式走 RFC。
 - **理由**：前者不改语法，只是补实现；后者会改语义，必须评审。
+
+### ADR-007：不做代码签名与公证；macOS 不启用自动更新
+
+- **状态**：已采纳（2026-12-15）
+- **决策**：不买代码签名证书、不做 Windows Authenticode 签名、不做 macOS Developer ID 签名、
+  不送 Apple 公证。发布走 GitHub Releases；Windows（NSIS）与 Linux（AppImage）启用 electron-updater，
+  macOS 只做"检查新版 → 打开 Release 页"，**不下载、不安装**。
+- **理由**：代码开源——信得过就用这里的 Release，信不过就自己编译。为一条 alpha 发版管线买证书、
+  维护签名密钥与公证流程，成本与收益不成比例；签名只影响首次运行的信誉提示，不影响代码可审计性。
+- **后果**（都是平台事实，不是"发布前还要补"的待办）：
+  1. **Windows**：SmartScreen 首次运行会拦一次（安装包与免安装 zip 里的 exe 都是）；自动更新跑
+     NSIS 安装器时也可能再被拦。用户要点「更多信息」→「仍要运行」。
+  2. **macOS**：Gatekeeper 会提示「无法验证开发者」或「已损坏」。macOS 15 之后右键打开也经常
+     不放行，`xattr -dr com.apple.quarantine` 才是稳的那条。
+  3. **macOS 没有自动更新**：Squirrel.Mac 要求签名，未签名的更新会被系统拒绝。应用内的同一个
+     入口只打开 Release 页，不假装能下载安装。
+  4. **Linux**：AppImage 没有签名机制，`chmod +x` 直接跑；自动更新可用，但信任只能来自
+     "你自己校验 `SHA256SUMS`"。
+- **替代方案**：买 OV/EV 证书与 Apple Developer Program。若将来改主意，要同时改三处：
+  electron-builder 的签名身份 / 公证、`update-runtime.ts` 的平台门、以及这一条 ADR（追加新条目，
+  不改写历史）。
