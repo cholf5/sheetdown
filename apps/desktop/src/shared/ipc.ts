@@ -42,6 +42,10 @@ export const IPC = {
   reload: 'sheetdown:reload',
   /** 渲染层交上来的一笔事务（一次用户动作），返回 ApplyOutcome */
   apply: 'sheetdown:apply',
+  /** 渲染层请求撤销一步（主进程唯一撤销栈），返回 HistoryOutcome */
+  undo: 'sheetdown:undo',
+  /** 渲染层请求重做一步，返回 HistoryOutcome */
+  redo: 'sheetdown:redo',
   /** 渲染层请求保存当前 workbook，返回 SaveOutcome */
   save: 'sheetdown:save',
   /** 渲染层提交冲突面板的逐项选边，返回 MergeOutcome（调和之后**直接接着保存**） */
@@ -147,6 +151,12 @@ export type NewWorkbookOutcome =
  *   （删掉 / 改名前的旧名要等保存完成才腾出来）。UI 用它挑新表的默认名、做重名预检；
  *   真正的判据仍在 `Document.apply`（`save/dir-taken`），这里只是让用户别先撞上。
  */
+/** 撤销 / 重做栈的条数（主进程是唯一持有者，这里只告诉渲染层能不能点）。 */
+export interface HistoryCounts {
+  readonly undo: number;
+  readonly redo: number;
+}
+
 export interface WorkbookSnapshot {
   readonly dir: string;
   /** 窗口标题与界面用的 workbook 名（目录名） */
@@ -157,7 +167,28 @@ export interface WorkbookSnapshot {
   readonly check: CheckReport;
   readonly dirty: readonly string[];
   readonly reservedSheetDirs: readonly string[];
+  /** 当前会话的撤销 / 重做栈条数 */
+  readonly history: HistoryCounts;
 }
+
+/** 一次撤销 / 重做请求的结果：`empty` = 对应栈是空的（状态不变）。 */
+export type HistoryOutcome =
+  | {
+      readonly status: 'ok';
+      readonly direction: 'undo' | 'redo';
+      readonly snapshot: WorkbookSnapshot;
+    }
+  | {
+      readonly status: 'empty';
+      readonly direction: 'undo' | 'redo';
+      readonly snapshot: WorkbookSnapshot | null;
+    }
+  | {
+      readonly status: 'error';
+      readonly direction: 'undo' | 'redo';
+      readonly snapshot: WorkbookSnapshot | null;
+      readonly message: string;
+    };
 
 /**
  * 一笔事务的结果。
@@ -291,6 +322,10 @@ export interface SheetdownApi {
   reload(): Promise<OpenOutcome>;
   /** 提交一笔事务（一次用户动作）。`true` = 收下了，`false` 或 `rejected` = 快照没变 */
   apply(transaction: Transaction): Promise<ApplyOutcome>;
+  /** 撤销一步（主进程唯一撤销栈；引擎自带的撤销栈始终为空） */
+  undo(): Promise<HistoryOutcome>;
+  /** 重做一步 */
+  redo(): Promise<HistoryOutcome>;
   save(): Promise<SaveOutcome>;
   /** 冲突面板的逐项选边：`choices` 缺一个结果不等的单元就报错，一个字节都不写 */
   resolveMerge(choices: Readonly<Record<string, MergeSide>>): Promise<MergeOutcome>;

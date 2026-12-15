@@ -21,6 +21,8 @@ export const COMMAND_ID = {
   open: 'workbook.open',
   reload: 'workbook.reload',
   save: 'workbook.save',
+  undo: 'edit.undo',
+  redo: 'edit.redo',
   importXlsx: 'workbook.import',
   exportXlsx: 'workbook.export',
   selectSheet: 'sheet.select',
@@ -58,6 +60,10 @@ export interface CommandContext {
   readonly sheetIndex: number;
   /** 有未保存改动（`dirtyUnits().length > 0`） */
   readonly dirty: boolean;
+  /** 主进程撤销栈里有没有可撤销的一步 */
+  readonly canUndo: boolean;
+  /** 主进程重做栈里有没有可重做的一步 */
+  readonly canRedo: boolean;
 }
 
 export interface CommandMeta {
@@ -94,6 +100,19 @@ export const COMMANDS: readonly CommandMeta[] = [
     titleKey: 'cmd.save',
     shortcut: 'CmdOrCtrl+S',
     isEnabled: (context) => context.hasWorkbook && context.dirty,
+  },
+  {
+    // 撤销 / 重做走主进程唯一的快照栈；引擎自带的 undo 栈始终为空。
+    id: COMMAND_ID.undo,
+    titleKey: 'cmd.undo',
+    shortcut: 'CmdOrCtrl+Z',
+    isEnabled: (context) => context.hasWorkbook && context.canUndo,
+  },
+  {
+    id: COMMAND_ID.redo,
+    titleKey: 'cmd.redo',
+    shortcut: 'CmdOrCtrl+Shift+Z',
+    isEnabled: (context) => context.hasWorkbook && context.canRedo,
   },
   {
     // 导入永远开新窗口，所以空状态（还没打开 workbook）也能导入。

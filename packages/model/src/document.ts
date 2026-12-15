@@ -641,6 +641,14 @@ export interface Document {
   /** 稳定序列化的 dirty 单元，如 `cell:items:2:1` */
   dirtyUnits(): readonly string[];
   apply(transaction: Transaction): ApplyResult;
+  /**
+   * 用一份先前捕获的不可变快照替换当前内存快照（撤销 / 重做用）。
+   *
+   * **baseline 不动**，`revision + 1`；dirty 仍由"快照 vs baseline"比较推导。
+   * `renames` 是目标快照里某张表在 baseline 里实际占着的目录名（撤销一次已保存的改名时
+   * 把旧名字指回新目录，让 SavePlan 走目录改名而不是"删旧建新"）；不成立时会被忽略。
+   */
+  restoreSnapshot(snapshot: DocumentSnapshot, renames?: ReadonlyMap<string, string>): void;
   /** 丢掉内存里的改动，回到 baseline（重新解析 baseline 字节），revision +1 */
   revert(): void;
   buildSavePlan(): Promise<SavePlan>;

@@ -116,7 +116,7 @@ test('样式编辑：点加粗 → Univer 生效 → 保存只追加 B2 规则 �
   assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
 });
 
-test('不重建：三次加粗 id 不变、选区不变、值 undo 栈还在', async (t) => {
+test('不重建：三次加粗 id 不变、选区不变；统一撤销栈按动作逆序逐步撤销', async (t) => {
   const fixture = await createStyleEditFixtureWorkbook();
   t.after(async () => {
     await fixture.cleanup();
@@ -124,7 +124,7 @@ test('不重建：三次加粗 id 不变、选区不变、值 undo 栈还在', a
   const { app, page, pageErrors } = await launch(t);
   await openFixture(app, page, fixture.dir);
 
-  // 先改一个值，留一笔 Univer 自己的值 undo。
+  // 先改一个值，再连续加粗三次（开 / 关 / 开）：四步都在主进程唯一的撤销栈里。
   await page.getByTestId('grid').click({ position: { x: 40, y: 40 } });
   assert.equal(await page.evaluate(() => window.sheetdownProbe.select('A2')), true);
   await page.waitForFunction(() => document.activeElement?.tagName === 'DIV', null, {
@@ -156,13 +156,31 @@ test('不重建：三次加粗 id 不变、选区不变、值 undo 栈还在', a
     );
   }
 
-  // 一次 Undo 只撤销值编辑（三次加粗没有把样式塞进 Univer 的 undo 栈）。
+  // 引擎自带的 undo 栈始终保持空：唯一栈在主进程。
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.engineUndoDepth()), 0);
+
+  // Ctrl+Z 按动作逆序：三次样式 / 一次值编辑，共四次。
+  await pressShortcut(page, 'z');
+  await page.waitForFunction(() => window.sheetdownProbe.cellStyle('B2')?.bl === 0, null, {
+    timeout: 15_000,
+  });
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('A2')), 'edited-X');
+  await pressShortcut(page, 'z');
+  await page.waitForFunction(() => window.sheetdownProbe.cellStyle('B2')?.bl === 1, null, {
+    timeout: 15_000,
+  });
+  await pressShortcut(page, 'z');
+  await page.waitForFunction(
+    () => (window.sheetdownProbe.cellStyle('B2')?.bl ?? null) === null,
+    null,
+    { timeout: 15_000 },
+  );
   await pressShortcut(page, 'z');
   await page.waitForFunction(() => window.sheetdownProbe.cell('A2') === '1', null, {
     timeout: 15_000,
   });
-  assert.equal(await page.evaluate(() => window.sheetdownProbe.cellStyle('B2')?.bl), 1);
   assert.equal(await page.evaluate(() => window.sheetdownProbe.workbookId()), workbookId);
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.engineUndoDepth()), 0);
 
   assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
 });

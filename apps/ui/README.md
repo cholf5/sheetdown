@@ -87,10 +87,10 @@ type GridCell = readonly ['text' | 'number', string];
 Univer 自带的工具栏与样式快捷键（Ctrl/Cmd+B/I/U、Ctrl+Shift+X、字号增减）被关掉/拦截，
 不产生第二条样式通道；样式变更也不进 Univer 的 undo 栈。
 
-**撤销口径**：单元格值与**插入行 / 插入列**可 `Ctrl+Z`（插入的撤销是同一笔反向事务：摘公式
-条目 → `rows.delete` / `cols.delete` → 写回插入前公式，保存后字节与插入前完全相同）；样式改动、
-sheet 的新建 / 改名 / 删除与**删除行 / 删除列**不可撤销。sheet 删除的恢复路径是 workbook 目录下的
-`.trash/`，不是 `Ctrl+Z`。
+**撤销口径**：每个用户动作都能被 `Ctrl/Cmd+Z` 撤回，`Ctrl/Cmd+Shift+Z` 或 `Ctrl/Cmd+Y` 重做
+（主进程持有唯一的快照栈；值 / 粘贴 / 样式 / 隐藏 / 宽高 / 行列增删 / 末尾加行 / sheet 新建改名删除
+全部覆盖，保存不清历史，引擎自带的 undo 栈始终保持为空；设计见 `docs/design/undo.md`）。
+侧栏有「撤销 / 重做」按钮，原生菜单「编辑」有同样入口。
 
 样式编辑这一轮只支持单元格 / 矩形选区；整行 / 整列选区会被拒绝并提示，不降级成矩形。
 隐藏 / 取消隐藏行列与列宽 / 行高拖拽各走另一条（见下两节）；精确输入（输入框填宽度）下一轮再做。
@@ -146,7 +146,7 @@ sheet 的新建 / 改名 / 删除与**删除行 / 删除列**不可撤销。shee
 **写入路径只有一条**：`writeCells()`。它走 `sheet.mutation.set-range-values`（不是 `setValues` 命令），
 并且**不碰 `f`**。两条理由都是踩出来的：
 
-- 走命令 = 进 Univer 的 undo 栈，用户按 Ctrl+Z 撤销的是我们自己的"投影同步"，
+- 走命令 = 污染撤销历史，用户按 Ctrl+Z 撤销的是我们自己的"投影同步"，
   而他刚才那次编辑纹丝不动（实测：撤销把另一个公式格的 `f` 抹了）；
 - `setValues` 会把普通值规范化成 `{v, p:null, f:null, si:null}`，`f: null` 在
   `overwriteCellPropertiesSet` 里就是"这格不再是公式"——整块写值于是顺手抹掉了公式注册，
@@ -261,10 +261,10 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 - 快照回来形状变了会整份重建；选区按 `grid-rows.ts` / `grid-columns.ts` 的规则在重建后落位
   （插入落在新插第一行 / 列或原位，删除后夹到合法行 / 列），不会回到 A1、也不会指向已不存在的
   行列。
-- **撤销**：插入行 / 列之后新的工作簿引擎撤销栈为空，`univer.command.undo` 被接管为反向事务
-  （先摘当前公式条目、再 `rows.delete` / `cols.delete`、再把插入前的公式写回，同一笔事务）；
-  撤销后快照与 baseline 语义相等，保存写 0 个文件。删除行 / 列不提供撤销（与 `sheet.delete`
-  同口径），redo 不做。
+- **撤销 / 重做**：统一的唯一栈在主进程（每个用户动作一步；`Ctrl/Cmd+Z` 撤销，
+  `Ctrl/Cmd+Shift+Z` / `Ctrl/Cmd+Y` 重做），引擎自带 undo 栈始终保持为空；插入 / 删除行列与
+  其它动作一样走快照撤销（不再有渲染层手写反向事务或 `rowUndoStack`）。撤销后快照回到操作前，
+  保存写 0 个文件；保存过再撤销后保存字节仍逐字节恢复（详见 `docs/design/undo.md`）。
 
 **后续候选（不在这一轮）**：在**最后一行按 Enter**时自动追加一行（并保持光标在下一行开头），
 这样连"点加行"都不用。要落地得先确认两件事：① 它必须走同一笔 `rows.append`（不能是引擎的
@@ -302,9 +302,9 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 - **重命名**：右键 sheet →「重命名」，就地在侧栏这一行改。改的是**目录名**（sheet 身份），
   有 `meta.name` 时一并同步；公式里的旧名**不自动改**，`sheet.rename` 的 warnings（"有 N 个公式
   可能引用了旧名"）原样显示在状态栏里，不吞。
-- **删除**：右键 →「删除」，**确认框**说清"目录移到 `.trash/`，保存后生效，不可撤销"。
-  这些结构动作不在 Univer 的 undo 栈里，删了不能 `Ctrl+Z`；要找回只能去 workbook 目录的
-  `.trash/` 里拿。`.trash` 靠点开头天然不是 sheet，界面与代码都不为它加特例清单。
+- **删除**：右键 →「删除」，**确认框**说清"目录移到 `.trash/`，保存后生效，`Ctrl/Cmd+Z` 可撤回"。
+  删除可 `Ctrl/Cmd+Z` 把表及内容恢复回来；保存后撤销再保存会把目录与文件建回来（原目录也仍在
+  `.trash/`）。`.trash` 靠点开头天然不是 sheet，界面与代码都不为它加特例清单。
 
 新建 / 删除会改变形状，网格整份重建（与加行 / 加列同一条 `projectionKey` 路径）；新建之后焦点
 落到新表。**空表**在网格里至少画一格（`renderedRows` / `renderedColumns` 的 `max(..., 1)`），
@@ -323,6 +323,8 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 | `workbook.open` | 打开 workbook… | CmdOrCtrl+O | `window.sheetdown.open()` |
 | `workbook.reload` | 重新加载 | CmdOrCtrl+R | `window.sheetdown.reload()` |
 | `workbook.save` | 保存 | CmdOrCtrl+S | `window.sheetdown.save()` |
+| `edit.undo` | 撤销 | CmdOrCtrl+Z | `window.sheetdown.undo()`（主进程唯一快照栈） |
+| `edit.redo` | 重做 | CmdOrCtrl+Shift+Z（别名 CmdOrCtrl+Y） | `window.sheetdown.redo()` |
 | `sheet.select` | 切换 sheet | — | 接收 sheet 目录名，切当前表 |
 | `sheet.next` | 下一张 sheet | CmdOrCtrl+PageDown | 循环切下一张 |
 | `workbook.import` | 导入 xlsx… | — | `window.sheetdown.importXlsx()` → 弹"改目录名"→ `importConfirm` |
@@ -388,7 +390,7 @@ Univer 侧只拆了两道闸：`workbook.setEditable(true)`，以及不渲染工
 
 `checkWorkbook` 的输出**原样**展示（级别 / code / 文件与位置 / 消息 / 统计），UI 不新增、
 不合并、不重新判断任何一条。它读的是**磁盘**，所以有未保存改动时它描述的是盘上那份——
-`dirty` 就是在提醒这件事。样式渲染与样式编辑已接入（样式编辑不可撤销），公式编辑下一轮。
+`dirty` 就是在提醒这件事。样式渲染与样式编辑已接入，样式改动同样可以 `Ctrl/Cmd+Z` 撤回；公式编辑已接入。
 
 导入出来的窗口在同一块面板上方多一行**丢弃报告摘要**：`导入丢弃 N 条（合计 M 处）：合并单元格 1 处、样式 2 处`。
 不弹几十行明细：完整列表（sheet / 特性 / 首个位置 / 详情）点「查看详情」才展开。
@@ -398,8 +400,9 @@ Univer 侧只拆了两道闸：`workbook.setEditable(true)`，以及不渲染工
 
 1. **一次用户动作 = 一个 Transaction**。粘贴一块、撤销一步、批量填充，都折成一笔事务交出去，
    不是每格一笔。Document 的 `apply` 是原子的：要么全通过、要么整笔拒。
-2. **Document 不做 undo 栈**。undo / redo 由 Univer 负责，结果作为**新事务**回灌；
-   "改了又改回去"不需要特殊处理——Document 的 dirty 是内容比较得出的（与基线相等就归零）。
+2. **撤销 / 重做栈归主进程，Document 只提供 `restoreSnapshot` 能力（ADR-012）**。
+   每个用户动作记一步操作前 / 操作后快照；渲染层只发 `undo()` / `redo()` 命令并重投影结果，
+   引擎自带的 undo 栈始终保持为空。撤销后 dirty 由内容比较自动得出，"改了又改回去"自然回到 clean。
 3. **脏单元是整行、网格是单元格级，这是有意的分层。** `data.tsv` 的写回就是整行替换（行级
    patch 才能做到"只改该改的字节"、保留未触碰字节），而 UI 需要的是单元格粒度。两者不是缺陷，
    也不要为了让它们一致而在任何一侧加转换层；冲突与吸收的粒度就按行算。
@@ -422,12 +425,14 @@ Univer 侧只拆了两道闸：`workbook.setEditable(true)`，以及不渲染工
    `freeze_rows` / `freeze_cols`（§8.5）。中间空列用连续制表符可以表达，删列后宽度自然收缩；
    但**尾随空列写不进 `data.tsv`**（列数 = 全表最大列数，行末空单元格写出时一律省略），所以
    **不能插在表尾**（会拒绝并提示用「末尾加列」），GUI 的「末尾加列」仍只是把编辑范围往右拓、
-   等真的填了内容才随内容落盘。`Ctrl+Z` 只覆盖插入行 / 列与单元格值，**删除行 / 列不在撤销栈里**。
+   等真的填了内容才随内容落盘。插入 / 删除行列与其它动作一样都在统一撤销栈里。
 4. **新敲一个公式通常是两笔事务**（源、值各一笔；见上）。两笔的含义都说得清，但"一次动作 = 一笔事务"
    在这条路径上不成立。
 5. 跨表引用的 UI（`Sheet2!A1` 这种选择器）、公式拖拽填充、共享公式展开都不做。
-6. **sheet 的新建 / 改名 / 删除不在撤销栈里**：删除要 `Ctrl/Cmd+S` 之后才真的进 `.trash/`，
-   恢复也只能去 `.trash/` 里拿；改名 / 删除之后，引用旧目录名的公式只收到一条警告，不会自动改。
+6. **sheet 的新建 / 改名 / 删除都在统一撤销栈里**：删除要 `Ctrl/Cmd+S` 之后才真的进 `.trash/`，
+   `Ctrl/Cmd+Z` 可以把表及内容恢复（已保存的删除撤销后再保存会把目录与文件建回来）；改名 / 删除
+   之后，引用旧目录名的公式只收到一条警告，不会自动改。重载 / 换 workbook / 冲突解决 / 外部改动
+   吸收会清空历史（见 `docs/design/undo.md`）。
 
 ## 界面语言（i18n）
 

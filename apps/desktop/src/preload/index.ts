@@ -12,6 +12,7 @@ import type { Locale } from '../shared/i18n/index.js';
 import {
   type ApplyOutcome,
   type ExportOutcome,
+  type HistoryOutcome,
   type ImportOutcome,
   type ImportPlanOutcome,
   type ImportRequest,
@@ -45,6 +46,8 @@ const api: SheetdownApi = {
   reload: () => ipcRenderer.invoke(IPC.reload) as Promise<OpenOutcome>,
   apply: (transaction: Transaction) =>
     ipcRenderer.invoke(IPC.apply, transaction) as Promise<ApplyOutcome>,
+  undo: () => ipcRenderer.invoke(IPC.undo) as Promise<HistoryOutcome>,
+  redo: () => ipcRenderer.invoke(IPC.redo) as Promise<HistoryOutcome>,
   save: () => ipcRenderer.invoke(IPC.save) as Promise<SaveOutcome>,
   resolveMerge: (choices: Readonly<Record<string, MergeSide>>) =>
     ipcRenderer.invoke(IPC.resolveMerge, choices) as Promise<MergeOutcome>,

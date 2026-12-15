@@ -1707,6 +1707,51 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
     revision += 1;
   };
 
+  /**
+   * 用一份先前捕获的快照替换当前内存快照（撤销 / 重做）：baseline 不动，dirty 自动重新推导。
+   *
+   * `diskDir` 必须按**现在的** baseline 重新归一，不能照搬旧快照里的值：保存之后 baseline
+   * 可能已经不含那个旧目录了（改过名 / 删过表），照搬会让 `assertStructure` 直接抛。
+   * 归一规则：
+   * - 目标名字就在 baseline 里 → `diskDir = null`（名字对得上，没有待落盘的改名）；
+   * - 目标名字不在 baseline 里 → 优先取 `renames` 给出的源目录（若 baseline 里确实有它、
+   *   且目标快照里没有同名表占位），这是撤销一次**已保存的**改名：SavePlan 走目录改名、
+   *   不重写文件；否则若旧快照自己带着合法的 `diskDir` 且指向 baseline 里的目录就保留；
+   * - 其余一律 `null`（目标快照里的表在 baseline 外，SavePlan 会按新建目录把它建回来）。
+   */
+  const restoreSnapshot = (
+    snapshot: DocumentSnapshot,
+    renames: ReadonlyMap<string, string> = new Map(),
+  ): void => {
+    const restored = new Map<string, SheetSnapshot>();
+    for (const [name, sheet] of snapshot.sheets) {
+      let diskDir: string | null = null;
+      if (!baselineSheets.has(name)) {
+        const hinted = renames.get(name);
+        if (
+          hinted !== undefined &&
+          hinted !== name &&
+          baselineSheets.has(hinted) &&
+          !snapshot.sheets.has(hinted)
+        ) {
+          diskDir = hinted;
+        } else if (
+          sheet.diskDir !== null &&
+          sheet.diskDir !== name &&
+          baselineSheets.has(sheet.diskDir) &&
+          !snapshot.sheets.has(sheet.diskDir)
+        ) {
+          diskDir = sheet.diskDir;
+        }
+      }
+      restored.set(name, diskDir === sheet.diskDir ? sheet : { ...sheet, dir: name, diskDir });
+    }
+    sheets = restored;
+    assertStructure();
+    revision += 1;
+    phase = 'ready';
+  };
+
   /** 保存前的结构动作：把"快照里有 / 没有"翻译成一个按固定顺序排好的步骤表。 */
   const buildSavePlan = async (): Promise<SavePlan> => {
     assertStructure();
@@ -2542,6 +2587,7 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
     },
     dirtyUnits,
     apply,
+    restoreSnapshot,
     revert,
     buildSavePlan,
     save,

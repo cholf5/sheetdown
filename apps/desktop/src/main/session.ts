@@ -25,10 +25,13 @@ import {
   openDocument,
 } from '@sheetdown/workbook';
 import type { SaveSummary, WorkbookSnapshot } from '../shared/ipc.js';
+import { type HistoryCounts, UndoHistory } from './history.js';
 
 export interface WorkbookSession {
   readonly dir: string;
   readonly document: Document;
+  /** 本会话唯一的撤销 / 重做栈（主进程持有；换 workbook / 重载 / 外部改动吸收时清空） */
+  readonly history: UndoHistory;
   /** 每次事务 / 保存 / 重载之后重建；主进程是唯一写它的人 */
   payload: WorkbookSnapshot;
 }
@@ -52,7 +55,12 @@ function sortedSheets(snapshot: { sheets: ReadonlyMap<string, SheetSnapshot> }):
  * `check` 是**磁盘**诊断（`checkWorkbook` 读的是文件，不是内存快照），所以事务之后不重跑它——
  * 有未保存改动时它描述的是盘上那份，界面用 `dirty` 提醒这件事。保存 / 重载之后盘变了，调用方重跑。
  */
-function payloadOf(document: Document, dir: string, check: CheckReport): WorkbookSnapshot {
+function payloadOf(
+  document: Document,
+  dir: string,
+  check: CheckReport,
+  history: HistoryCounts,
+): WorkbookSnapshot {
   const snapshot = document.snapshot();
   const sheets = sortedSheets(snapshot);
   const dirty = [...document.dirtyUnits()];
@@ -79,6 +87,7 @@ function payloadOf(document: Document, dir: string, check: CheckReport): Workboo
     check,
     dirty,
     reservedSheetDirs: [...reserved].sort(),
+    history,
   };
 }
 
@@ -89,16 +98,52 @@ export async function loadSession(dir: string): Promise<WorkbookSession> {
   const document = await openDocument(storage, dir);
   const check = await checkWorkbook(storage, dir);
   // 让 `payloadOf` 拿到一份 document 来算，声明式地与事务后的刷新共用同一条路径。
-  return { dir, document, payload: payloadOf(document, dir, check) };
+  const history = new UndoHistory();
+  return { dir, document, history, payload: payloadOf(document, dir, check, history.counts()) };
 }
 
 /** 事务落进快照之后刷新载荷。拒了就一个字节都不动（返回 `ApplyResult` 让调用方决定说什么）。 */
 export function applyTransaction(session: WorkbookSession, transaction: Transaction): ApplyResult {
+  const before = session.document.snapshot();
   const result = session.document.apply(transaction);
   if (result.ok) {
-    session.payload = payloadOf(session.document, session.dir, session.payload.check);
+    session.history.record(before, session.document.snapshot(), transaction);
+    session.payload = payloadOf(
+      session.document,
+      session.dir,
+      session.payload.check,
+      session.history.counts(),
+    );
   }
   return result;
+}
+
+/** 撤销一步：换回操作前的快照（baseline 不动），返回新载荷；没有历史返回 `null`。 */
+export function undoSession(session: WorkbookSession): WorkbookSnapshot | null {
+  const step = session.history.undo(session.document.snapshot());
+  if (step === null) return null;
+  session.document.restoreSnapshot(step.snapshot, step.renames);
+  session.payload = payloadOf(
+    session.document,
+    session.dir,
+    session.payload.check,
+    session.history.counts(),
+  );
+  return session.payload;
+}
+
+/** 重做一步：重新套用刚撤销的快照；没有可重做的返回 `null`。 */
+export function redoSession(session: WorkbookSession): WorkbookSnapshot | null {
+  const step = session.history.redo(session.document.snapshot());
+  if (step === null) return null;
+  session.document.restoreSnapshot(step.snapshot, step.renames);
+  session.payload = payloadOf(
+    session.document,
+    session.dir,
+    session.payload.check,
+    session.history.counts(),
+  );
+  return session.payload;
 }
 
 export interface SaveOutcomeDetail {
@@ -110,7 +155,7 @@ export interface SaveOutcomeDetail {
 export async function refreshSession(session: WorkbookSession): Promise<WorkbookSnapshot> {
   const storage = createFileSystemStorage();
   const check = await checkWorkbook(storage, session.dir);
-  session.payload = payloadOf(session.document, session.dir, check);
+  session.payload = payloadOf(session.document, session.dir, check, session.history.counts());
   return session.payload;
 }
 
@@ -128,6 +173,11 @@ export async function saveSession(
     options.force === true
       ? await session.document.resolveKeepMine()
       : await session.document.save();
+  // 历史不因普通保存清空：保存只把 baseline 推到刚写下的字节，旧快照仍能套回去。
+  // 只有"保存时吸收了语义外部改动"或"保留本地跳过冲突闸门"才让旧快照不再安全 → 清空。
+  if (result.ok && (result.absorbedExternal.length > 0 || options.force === true)) {
+    session.history.clear();
+  }
   await refreshSession(session);
   return {
     result,
@@ -149,6 +199,7 @@ export async function mergeSession(
   choices: MergeChoices,
 ): Promise<MergeResult> {
   const merged = await session.document.resolveMerge(choices);
+  session.history.clear();
   await refreshSession(session);
   return merged;
 }
@@ -156,6 +207,7 @@ export async function mergeSession(
 /** 丢弃本地、整份重读磁盘。布局坏到读不出来时抛（同 `resolveReload()`）。 */
 export async function reloadSession(session: WorkbookSession): Promise<{ revision: number }> {
   const result = await session.document.resolveReload();
+  session.history.clear();
   await refreshSession(session);
   return result;
 }

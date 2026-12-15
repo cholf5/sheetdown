@@ -27,6 +27,7 @@ import { getLocale, type Locale, resolveLocale, setLocale, t } from '../shared/i
 import {
   type ApplyOutcome,
   type ExportOutcome,
+  type HistoryOutcome,
   type ImportOutcome,
   type ImportPlanOutcome,
   type ImportRequest,
@@ -53,8 +54,10 @@ import {
   applyTransaction,
   loadSession,
   mergeSession,
+  redoSession,
   reloadSession,
   saveSession,
+  undoSession,
   type WorkbookSession,
 } from './session.js';
 import { createSettingsStore, SETTINGS_FILE_NAME } from './settings.js';
@@ -170,6 +173,8 @@ function contextOf(session: WorkbookSession | null): CommandContext {
     sheetCount: session?.payload.sheets.length ?? 0,
     sheetIndex: 0,
     dirty: (session?.payload.dirty.length ?? 0) > 0,
+    canUndo: (session?.payload.history.undo ?? 0) > 0,
+    canRedo: (session?.payload.history.redo ?? 0) > 0,
   };
 }
 
@@ -481,6 +486,46 @@ async function runSave(
     win.webContents.send(IPC.saveConflict, outcome.conflict);
   }
   return outcome;
+}
+
+/** 撤销 / 重做一步：主进程唯一栈 → Document 快照恢复 → 推新快照。 */
+function runHistory(
+  win: BrowserWindow,
+  session: WorkbookSession,
+  direction: 'undo' | 'redo',
+): HistoryOutcome {
+  try {
+    const snapshot = direction === 'undo' ? undoSession(session) : redoSession(session);
+    if (snapshot === null) {
+      return { status: 'empty', direction, snapshot: session.payload };
+    }
+    publish(win, session);
+    return { status: 'ok', direction, snapshot };
+  } catch (error) {
+    return {
+      status: 'error',
+      direction,
+      snapshot: session.payload,
+      message: messageOf(error),
+    };
+  }
+}
+
+/** 菜单（没有调用方接返回值）发起撤销 / 重做时补一句人话。 */
+function historyNotice(outcome: HistoryOutcome): Notice {
+  if (outcome.status === 'ok') {
+    return {
+      level: 'info',
+      message: outcome.direction === 'undo' ? t('history.undone') : t('history.redone'),
+    };
+  }
+  if (outcome.status === 'empty') {
+    return {
+      level: 'info',
+      message: outcome.direction === 'undo' ? t('history.nothingUndo') : t('history.nothingRedo'),
+    };
+  }
+  return { level: 'error', message: outcome.message };
 }
 
 /** “保留本地（覆盖磁盘）”：同一条保存路径，只跳过冲突闸门。 */
@@ -930,7 +975,38 @@ function menuTemplate(): MenuItemConstructorOptions[] {
       ],
     },
   );
-  const template: MenuItemConstructorOptions[] = [{ label: t('menu.file'), submenu: fileMenu }];
+  const undo = commandById(COMMAND_ID.undo);
+  const redo = commandById(COMMAND_ID.redo);
+  const editMenu: MenuItemConstructorOptions[] = [
+    {
+      id: undo.id,
+      label: t(undo.titleKey),
+      enabled: false,
+      click: () => {
+        const win = BrowserWindow.getFocusedWindow();
+        const session = sessionOf(win);
+        if (win === null || session === null) return;
+        const outcome = runHistory(win, session, 'undo');
+        notice(win, ...([historyNotice(outcome).level, historyNotice(outcome).message] as const));
+      },
+    },
+    {
+      id: redo.id,
+      label: t(redo.titleKey),
+      enabled: false,
+      click: () => {
+        const win = BrowserWindow.getFocusedWindow();
+        const session = sessionOf(win);
+        if (win === null || session === null) return;
+        const outcome = runHistory(win, session, 'redo');
+        notice(win, ...([historyNotice(outcome).level, historyNotice(outcome).message] as const));
+      },
+    },
+  ];
+  const template: MenuItemConstructorOptions[] = [
+    { label: t('menu.file'), submenu: fileMenu },
+    { label: t('menu.edit'), submenu: editMenu },
+  ];
   if (isMac) template.unshift({ role: 'appMenu' });
   return template;
 }
@@ -1076,6 +1152,24 @@ ipcMain.handle(IPC.apply, (event, transaction: unknown): ApplyOutcome => {
   }
   publish(win, session);
   return { status: 'ok', snapshot: session.payload, warnings: result.warnings };
+});
+
+ipcMain.handle(IPC.undo, (event): HistoryOutcome => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const session = sessionOf(win);
+  if (win === null || session === null) {
+    return { status: 'error', direction: 'undo', snapshot: null, message: t('error.noWorkbook') };
+  }
+  return runHistory(win, session, 'undo');
+});
+
+ipcMain.handle(IPC.redo, (event): HistoryOutcome => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const session = sessionOf(win);
+  if (win === null || session === null) {
+    return { status: 'error', direction: 'redo', snapshot: null, message: t('error.noWorkbook') };
+  }
+  return runHistory(win, session, 'redo');
 });
 
 /** 冲突面板的选择表：只接受 `ours` / `theirs`（不认识的边直接拒，不猜）。 */

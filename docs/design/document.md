@@ -25,7 +25,11 @@
     delete + add 一致）；跨平台没有可靠 inode，而 inode 也解不了"两张表同名互换"。
 11. **`reconcile` 是纯函数**：base / ours / theirs 进，merged + 冲突清单出，不读盘不写盘；
     `resolveMerge(choices)` 漏选任何一个结果不等的单元就**抛错并不写盘**，没有"静默默认"。
-12. **Document 不做 undo/redo、不做 watcher 自动重载、不做逐 hunk 的合并 UI。** 理由见 §3.4、§6、§7。
+12. **Document 自己不持有 undo/redo 栈；撤销 / 重做栈归主进程（ADR-012）。** Document 只提供
+   不可变快照与 `restoreSnapshot(snapshot, renames?)`（换回旧快照、baseline 不动、revision +1）；
+   唯一的快照栈在桌面主进程 `WorkbookSession.history`，引擎自带的 undo 栈始终为空。
+   不做 watcher 自动重载、不做逐 hunk 的合并 UI。理由见 §3.4、§6、§7 与
+   [`docs/design/undo.md`](undo.md)。
 13. 多文件保存**不原子**，只保证单文件原子。失败即停，已写文件的 baseline 前进，未写的留在 dirty 里重试，返回结果必须列出"哪些文件已经写成功"。
 
 ## 1. Document 是什么、不是什么
@@ -323,13 +327,26 @@ interface Transaction { readonly ops: readonly Op[]; }
 - **一次保存** = 一个 SavePlan = 一批步骤（结构动作 + 文件写）。它是磁盘上的单位，**不保证原子**（§4.5）。
 - 两者之间没有一一对应：多笔事务攒在一次保存里是常态。这也是 dirty 必须按 unit 记而不是按事务记的原因。
 
-### 3.4 不做 undo/redo
+### 3.4 撤销 / 重做：栈归主进程，Document 只提供快照恢复（ADR-012）
 
-**不在这一层做。** 理由三条：
+**这一节推翻了旧版"Document 不做 undo 栈、undo 由 Univer 负责"的说法**：旧口径导致撤销矩阵
+碎片化（单元格式走引擎栈、插行/插列走渲染层手写反向事务、样式 / 删除行列 / 结构动作 / 隐藏 /
+宽高都不可撤销），同一组按键在不同动作上行为不一致。现行口径（详见
+[`docs/design/undo.md`](undo.md) 与 ADR-012）：
 
-1. 需要的其实是"快照栈"，而上层（UI）本来就要维护自己的撤销栈——Univer 有自己的 undo，输入过程中的中间态不是事务。两套栈必然分叉。
-2. `apply` 是纯函数（旧快照 → 新快照），撤销就是"换回上一个快照并 revision +1"，Document 不需要额外机制。
-3. 撤销之后 dirty 会由内容比较自动退化为 clean——如果 Document 自己记操作历史，就还得额外解释"撤销回基线"这件事，多一处能错的地方。
+1. **唯一的撤销 / 重做栈在主进程**（`WorkbookSession.history`，`UndoHistory`）；每个用户动作的
+   成功 `apply` 记一步操作前 / 操作后快照。引擎（Univer）自带的 undo 栈禁用并始终保持为空：
+   命令执行后清空、重载重建时清空，引擎的 undo / redo 命令在拦截层转给主进程栈。
+2. **撤销单位是状态逆（快照），不是手写逆事务**：Document 新增 `restoreSnapshot(snapshot, renames?)`
+   ——换回旧快照的 sheets 映射、按当前 baseline 归一新表 `diskDir`（改名回退走目录改名）、
+   baseline 不动、`revision + 1`、`phase = 'ready'`；dirty 仍由内容比较推导。值 / 样式 / 行列增删 /
+   隐藏 / 宽高 / meta / 公式 / sheet 结构全部走同一条路径，不需要为跨表重映射手写逆事务。
+3. **撤销之后 dirty 自动退化**：一路撤到 baseline 时快照与 baseline 语义相等 → dirty 归零 →
+   保存写 0 个文件，字节与操作前相同。普通保存不清历史；保存后撤销让 dirty 重新 > 0，再保存走
+   既有 patch 把字节改回去。只有外部语义吸收、冲突调和 / 保留本地 / 重载才清空历史。
+4. 原 §3.4 的三条理由里，"换回上一个快照并 revision +1"被保留为 Document 的能力；"栈交给 UI /
+   引擎、两套栈必然分叉"正是不再采用旧口径的原因；"撤销得自己解释 dirty"不需要额外机制——
+   dirty 本来就是内容比较推导的。
 
 ## 4. SavePlan
 
@@ -524,7 +541,7 @@ base 里本来就有的病（比如未触碰行里的非法转义）**不算**�
 
 ### 6.4 删掉一个 sheet / 新建一个 sheet / 改一个 sheet 的名字
 
-- **删**：不是删文件，是 `rename` 整个目录到 `<workbook>/.trash/<dir>-<时间戳>/`（spec 01 §8）。SavePlan 里是 `trashDir`，不是 `delete`。事务立即从快照移除（用户马上看到它消失）；保存失败则目录还在、sheet 仍在 dirty 里，重试即可——不做"撤销消失"。
+- **删**：不是删文件，是 `rename` 整个目录到 `<workbook>/.trash/<dir>-<时间戳>/`（spec 01 §8）。SavePlan 里是 `trashDir`，不是 `delete`。事务立即从快照移除（用户马上看到它消失）；保存失败则目录还在、sheet 仍在 dirty 里，重试即可。**撤销（ADR-012）**：删除动作前快照保留在内存历史里，`Ctrl/Cmd+Z` 把表及其内容恢复回来；已保存的删除撤销后再保存会重新建目录与文件（原目录同时留在 `.trash/`）。
   - 时间戳形如 `20260101T120000Z`；目标名撞车（同一秒删了两次同名 sheet，或有人手工造过同名条目）就 `-2` / `-3` … 直到空位。**绝不覆盖已存在的 `.trash/` 条目**：覆盖等于静默毁掉上一次删除。
   - `.trash/` 以点开头，所以它天然不是 sheet（spec 01 §2）；**不加任何排除清单**，也不因为任何操作变成 sheet。
 - **新建**：`createDir` + 写 **0 字节** `data.tsv`（= 0 行，spec 02 §3）。不凭空造一行，也不凭空往 `meta.toml` 写 `version = 2`。保存前别指望 `listDir` 能看到它——重读只用于冲突判定，不用来发现文件。
@@ -566,7 +583,8 @@ base 里本来就有的病（比如未触碰行里的非法转义）**不算**�
 - **sheet 目录重命名**：**已做（切片三）**：`sheet.rename` 改目录名 + 同步 `meta.name`；
   公式只报不改（spec 05 的改名护栏）。详见 §8.3。
 - **`index.sd` 的编辑**：v0.1 它没有可编辑键；缺 `index.sd` 是打开失败（`workbook/missing-index`），Document 不创建它。
-- **Document 内部的 undo/redo**（§3.4）。
+- **Document 自己持有 undo/redo 栈**：不做；唯一的栈在主进程（ADR-012，§3.4），Document 只提供
+  `restoreSnapshot` 能力。
 
 ## 8. 决定
 
@@ -680,9 +698,9 @@ base / ours / theirs 进，merged + 冲突清单出，不读盘不写盘（`exte
   里读"这一笔写的是值还是公式"，折成 `formula.set`（记源 / 删源）与 `cells.set|clear`，两者在
   **同一笔事务**里。不用"引擎读不到 `f`"去推断删除：引擎的公式矩阵比写入晚一拍，靠它判断会漏掉
   "把公式改成普通值"这条删除，最后留下一个没人管的条目。写回网格也只走一条路
-  （`sheet.mutation.set-range-values`，不进 undo 栈、不碰 `f`）：走 `setValues` 命令会进 Univer 的
-  undo 栈（用户 Ctrl+Z 撤销的是我们的投影同步）且把 `f` 归一化成 `null`（公式注册被抹掉，
-  之后改引用格不再重算）。
+  （`sheet.mutation.set-range-values`，不进任何 undo 栈、不碰 `f`）：走 `setValues` 命令/值命令
+  会污染撤销历史（用户 Ctrl+Z 撤销的是我们的投影同步，而不是自己的动作）且把 `f` 归一化成 `null`
+  （公式注册被抹掉，之后改引用格不再重算）。
 
 ### 8.4 末尾扩展：行能表达，列不能（这一节决定了 UI 为什么不对称）
 
@@ -855,12 +873,15 @@ check 闸门仍跑在拟写出的字节上。
   网格与磁盘不动。
 - 快照回来形状变了会整份重建；选区按"插入落在新插第一行 / 列（选区在插入点之后时）/ 删除后夹到
   合法行 / 列"在重建后落位，不回 A1，也不指向不存在的位置。
-- **撤销**：Document 仍不做 undo 栈（§3.4）。插入行 / 列之后重建的新工作簿引擎撤销栈为空，渲染层在
-  `univer.command.undo` 的 before 拦截里提交反向事务：先摘掉当前公式条目、再做反向删除
-  （`rows.delete` / `cols.delete`）、随后把插入前的公式条目原样写回（同一笔事务——否则插入时被
-  Excel 规则展开过的区间会在反向删除时触发"被公式引用"）。撤销成功后快照与 baseline 语义相等，
-  dirty 归零；保存写 0 个文件、三个文件字节与插入前完全相同（若先保存过再撤销，保存会把字节逐字节
-  恢复）。删除行 / 列本身不在撤销栈里（与 `sheet.delete` 同口径）；redo 不做。
+- **撤销 / 重做（ADR-012，取代旧"渲染层反向事务、删除不可撤销、redo 不做"口径）**：
+  唯一的撤销 / 重做栈在主进程 `WorkbookSession.history`（`UndoHistory`，快照栈），引擎自带的
+  undo 栈保持为空；应用快捷键与引擎 undo/redo 命令都路由到主进程栈。撤销 = Document
+  `restoreSnapshot` 换回操作前快照（baseline 不动），插入 / 删除行列、删除 / 新建 / 改名 sheet、
+  单元格值、样式、隐藏、宽高、末尾加行等全部可 `Ctrl/Cmd+Z`，并支持 redo
+  （`Ctrl/Cmd+Shift+Z` / `Ctrl/Cmd+Y`）。可逆性：一路撤到 baseline 时 dirty=0 且保存写 0 个文件；
+  保存过再撤销后，保存会把字节逐字节改回（未触碰字节 / CRLF / BOM / 注释 / decl 顺序保留），
+  改名撤销走目录改回；已保存的删表撤销重建目录时是按快照语义重建（详见
+  [`docs/design/undo.md`](undo.md)）。
 
 #### 尾随空列仍然不可表达
 

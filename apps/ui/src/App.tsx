@@ -33,7 +33,7 @@ import type {
   WorkbookSnapshot,
 } from '../../desktop/src/shared/ipc';
 import { type ConflictConfirmation, ConflictDialog } from './ConflictDialog';
-import { CommandRegistry } from './commands';
+import { CommandRegistry, matchesAccelerator } from './commands';
 import {
   allSidesOf,
   type ConflictChoices,
@@ -315,16 +315,6 @@ export function App(): JSX.Element {
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   /** 键盘事件要读“面板开没开、是不是在二次确认”，而快捷键只在挂载时绑一次，所以留一份 ref。 */
   const conflictRef = useRef<{ readonly confirming: boolean } | null>(null);
-  /** 插行前的公式表（撤销插入时用来把被区间展开改过的公式源按原样爻回去） */
-  const rowUndoFormulasRef = useRef<
-    {
-      readonly sheet: string;
-      readonly formulas: readonly {
-        readonly sheet: string;
-        readonly formulas: SheetSnapshot['formulas'];
-      }[];
-    }[]
-  >([]);
   conflictRef.current = conflictPanel === null ? null : { confirming: conflictConfirm !== null };
 
   const applySnapshot = useCallback((next: WorkbookSnapshot | null) => {
@@ -349,6 +339,8 @@ export function App(): JSX.Element {
       sheetCount: sheets.length,
       sheetIndex: sheets.findIndex((sheet) => sheet.dir === current.activeSheet),
       dirty: (current.snapshot?.dirty.length ?? 0) > 0,
+      canUndo: (current.snapshot?.history.undo ?? 0) > 0,
+      canRedo: (current.snapshot?.history.redo ?? 0) > 0,
     };
   }, []);
 
@@ -415,6 +407,28 @@ export function App(): JSX.Element {
       }
       setStatus(rawText(outcome.message));
       return null;
+    },
+    [applySnapshot],
+  );
+
+  /**
+   * 撤销 / 重做一步：都交给主进程唯一的快照栈；引擎自带的 undo 栈始终为空。
+   * 结果回来按新快照重投影（形状变了整份重建，同形状就地同步值与样式 / 公式）。
+   */
+  const runHistory = useCallback(
+    async (direction: 'undo' | 'redo'): Promise<void> => {
+      const outcome =
+        direction === 'undo' ? await window.sheetdown.undo() : await window.sheetdown.redo();
+      if (outcome.snapshot !== null) applySnapshot(outcome.snapshot);
+      if (outcome.status === 'ok') {
+        setStatus(keyText(direction === 'undo' ? 'history.undone' : 'history.redone'));
+        return;
+      }
+      if (outcome.status === 'empty') {
+        setStatus(keyText(direction === 'undo' ? 'history.nothingUndo' : 'history.nothingRedo'));
+        return;
+      }
+      setStatus(rawText(outcome.message));
     },
     [applySnapshot],
   );
@@ -788,81 +802,14 @@ export function App(): JSX.Element {
       const adapter = adapterRef.current;
       const selection = adapter?.selection() ?? null;
       const beforeSnapshot = stateRef.current.snapshot;
-      const savedFormulas =
-        request.undo === true
-          ? rowUndoFormulasRef.current[rowUndoFormulasRef.current.length - 1]
-          : undefined;
-      let transaction: Transaction;
-      if (request.undo === true) {
-        // 撤销插入 = 反向删除 [at, at+count)。插行 / 插列时被 Excel 规则"展开"过的公式区间会覆盖到
-        // 新插入的空行 / 空列，直接反向删除会被"被公式引用"挡下；这里先摘掉当前公式条目、
-        // 反向删除、再把插入前的公式原样写回（同一笔事务，仍是原子的一步）。
-        const current = beforeSnapshot;
-        const removeOps: Transaction['ops'][number][] = [];
-        if (current !== null) {
-          for (const sheet of current.sheets) {
-            for (const formula of sheet.formulas) {
-              removeOps.push({
-                op: 'formula.set',
-                sheet: sheet.dir,
-                coord: `${colName(formula.coordinate.col)}${formula.coordinate.row}`,
-                source: null,
-              });
-            }
-          }
-        }
-        const restoreOps: Transaction['ops'][number][] = [];
-        if (savedFormulas !== undefined) {
-          for (const sheet of savedFormulas.formulas) {
-            for (const formula of sheet.formulas) {
-              restoreOps.push({
-                op: 'formula.set',
-                sheet: sheet.sheet,
-                coord: `${colName(formula.coordinate.col)}${formula.coordinate.row}`,
-                source: formula.source,
-              });
-            }
-          }
-        }
-        const inverse =
-          request.axis === 'row'
-            ? ({
-                op: 'rows.delete',
-                sheet: request.sheet,
-                at: request.at,
-                count: request.count,
-              } as const)
-            : ({
-                op: 'cols.delete',
-                sheet: request.sheet,
-                at: request.at,
-                count: request.count,
-              } as const);
-        transaction = { ops: [...removeOps, inverse, ...restoreOps] };
-      } else {
-        transaction = (
-          request.axis === 'row'
-            ? rowTransaction(request.sheet, request.kind, request.at, request.count)
-            : columnTransaction(request.sheet, request.kind, request.at, request.count)
-        ) as Transaction;
-      }
+      const transaction = (
+        request.axis === 'row'
+          ? rowTransaction(request.sheet, request.kind, request.at, request.count)
+          : columnTransaction(request.sheet, request.kind, request.at, request.count)
+      ) as Transaction;
       const outcome = await applyTransaction(transaction);
       const warnings = reportApply(outcome);
       if (warnings === null) return false;
-      if (request.undo === true) {
-        if (savedFormulas !== undefined) rowUndoFormulasRef.current.pop();
-      } else if (request.kind === 'insert') {
-        rowUndoFormulasRef.current.push({
-          sheet: request.sheet,
-          formulas:
-            beforeSnapshot?.sheets.map((sheet) => ({
-              sheet: sheet.dir,
-              formulas: sheet.formulas,
-            })) ?? [],
-        });
-      } else {
-        rowUndoFormulasRef.current.length = 0;
-      }
       const sheetSnapshot =
         outcome.status === 'ok'
           ? outcome.snapshot.sheets.find((sheet) => sheet.dir === request.sheet)
@@ -1132,6 +1079,8 @@ export function App(): JSX.Element {
       const next = sheets[(index + 1) % sheets.length];
       if (next !== undefined) setActiveSheet(next.dir);
     });
+    registry.register(COMMAND_ID.undo, () => runHistory('undo'));
+    registry.register(COMMAND_ID.redo, () => runHistory('redo'));
     registry.register(COMMAND_ID.styleBold, () => runStyle('bold'));
     registry.register(COMMAND_ID.styleItalic, () => runStyle('italic'));
     registry.register(COMMAND_ID.styleUnderline, () => runStyle('underline'));
@@ -1159,6 +1108,7 @@ export function App(): JSX.Element {
     reportOutcome,
     applySnapshot,
     saveStatus,
+    runHistory,
     runNewWorkbook,
     runStyle,
     beginImport,
@@ -1236,6 +1186,19 @@ export function App(): JSX.Element {
         }
         return;
       }
+      // 撤销 / 重做：不论栈是否为空都先吞掉按键，绝不交给引擎自己的 undo 栈。
+      const historyDirection: 'undo' | 'redo' | null = matchesAccelerator('CmdOrCtrl+Z', event)
+        ? 'undo'
+        : matchesAccelerator('CmdOrCtrl+Shift+Z', event) || matchesAccelerator('CmdOrCtrl+Y', event)
+          ? 'redo'
+          : null;
+      if (historyDirection !== null) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (conflictRef.current !== null) return;
+        void runHistory(historyDirection);
+        return;
+      }
       const id = registry.matchShortcut(event);
       if (id !== null) {
         event.preventDefault();
@@ -1253,7 +1216,7 @@ export function App(): JSX.Element {
     };
     window.addEventListener('keydown', onKeyDown, { capture: true });
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
-  }, [registry]);
+  }, [registry, runHistory]);
 
   // Univer 只在"真的有事要画"的时候初始化：空状态不该先付一遍网格引擎的启动成本，
   // 也不该让它的骨架屏盖在欢迎面板上抢点击。
@@ -1288,6 +1251,7 @@ export function App(): JSX.Element {
       void runResize(request);
     });
     adapter.onLineCommand((request) => handleLineCommand(request));
+    adapter.onHistory((direction) => void runHistory(direction));
     adapter.onNotice((text) => setStatus(rawText(text)));
     // 重算收尾：只说“变了几个公式格”。它不落在盘上——保存时才写（值以 data.tsv 为准）。
     adapter.onRecalc((report) => {
@@ -1306,7 +1270,7 @@ export function App(): JSX.Element {
       adapter.dispose();
       adapterRef.current = null;
     };
-  }, [hasWorkbook, reportApply, applyTransaction, runResize, handleLineCommand]);
+  }, [hasWorkbook, reportApply, applyTransaction, runResize, handleLineCommand, runHistory]);
 
   const draftOfActive = activeSheet === null ? 0 : (draftColumns[activeSheet] ?? 0);
   const grid = useMemo(
@@ -1420,6 +1384,26 @@ export function App(): JSX.Element {
             <div className="hint">{t('status.saved')}</div>
           )}
           <div className="sidebar-actions">
+            <button
+              type="button"
+              className="ghost-btn"
+              data-testid="undo-button"
+              title={t('history.undoTitle')}
+              disabled={snapshot === null || snapshot.history.undo === 0}
+              onClick={() => void registry.run(COMMAND_ID.undo)}
+            >
+              {t('cmd.undo')}
+            </button>
+            <button
+              type="button"
+              className="ghost-btn"
+              data-testid="redo-button"
+              title={t('history.redoTitle')}
+              disabled={snapshot === null || snapshot.history.redo === 0}
+              onClick={() => void registry.run(COMMAND_ID.redo)}
+            >
+              {t('cmd.redo')}
+            </button>
             <button
               type="button"
               className="ghost-btn"

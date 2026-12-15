@@ -84,6 +84,7 @@ const LINE_COMMANDS: ReadonlySet<string> = new Set([
   REMOVE_COL_BY_RANGE_COMMAND,
 ]);
 const UNDO_COMMAND = 'univer.command.undo';
+const REDO_COMMAND = 'univer.command.redo';
 /**
  * 宽高 / 隐藏用引擎自己的 mutation，**不能用** `set-row-data` / `set-col-data`。
  *
@@ -146,8 +147,6 @@ export interface LineCommandRequest {
   readonly kind: 'insert' | 'delete';
   readonly at: number;
   readonly count: number;
-  /** 撤销插入时的反向删除：不是一次新的用户编辑，不进撤销栈 */
-  readonly undo?: boolean;
 }
 
 export type RowCommandRequest = LineCommandRequest;
@@ -155,6 +154,9 @@ export type RowCommandRequest = LineCommandRequest;
 /** 行列命令交给上层折成 rows.* / cols.* 事务；返回 false = 主进程拒绝了。 */
 export type LineCommandHandler = (request: LineCommandRequest) => boolean | Promise<boolean>;
 export type RowCommandHandler = LineCommandHandler;
+
+/** 引擎里冒出来的撤销 / 重做（不是应用快捷键那条路）：统一转给主进程的栈。 */
+export type HistoryHandler = (direction: 'undo' | 'redo') => void;
 
 /**
  * 重算收尾的报告。
@@ -239,6 +241,8 @@ export interface SheetdownProbe {
    * 拖拽类 e2e 必须等这一条，否则指针打在一个还没挂上的 canvas 上。
    */
   rendered(): boolean;
+  /** 引擎自带 undo 栈的深度（应当始终为 0：唯一栈在主进程） */
+  engineUndoDepth(): number;
 }
 
 export interface SheetdownSelection extends StyleSelection {
@@ -299,6 +303,8 @@ export interface GridAdapter {
   onSelectionChange(handler: (selection: SheetdownSelection | null) => void): void;
   /** 公式编辑这轮不做：用户敲进来的 `=…` 不进事务，只用这句话告诉他为什么 */
   onNotice(listener: (message: string) => void): void;
+  /** 引擎里的撤销 / 重做命令被接管时转给上层（应用快捷键走命令注册表，这里是兜底） */
+  onHistory(handler: HistoryHandler): void;
   dispose(): void;
 }
 
@@ -517,12 +523,12 @@ function matrixOf(grid: Grid): string[][] {
   return grid.rows.map((row) => row.map(([, text]) => text));
 }
 
-/** 一次写回网格的最小单位：要么给值（文本 + 类型），要么给公式源。 */
+/** 一次写回网格的最小单位：要么给值（文本 + 类型），要么给公式源（`null` = 清掉公式）。 */
 interface WriteCell {
   readonly row: number;
   readonly col: number;
   readonly text?: string;
-  readonly formula?: string;
+  readonly formula?: string | null;
 }
 
 /** 一张表按 `rows × cols` 铺开的文本矩阵（缺的补 `''`）。 */
@@ -607,13 +613,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   let handler: EditHandler | null = null;
   let resizeHandler: ResizeHandler | null = null;
   let rowHandler: LineCommandHandler | null = null;
-  /** 插行 / 插列的撤销栈：反向删除 [at, at+count) 能精确回到插入前（并让 dirty 归零） */
-  const rowUndoStack: {
-    readonly sheet: string;
-    readonly axis: 'row' | 'col';
-    readonly at: number;
-    readonly count: number;
-  }[] = [];
+  let historyHandler: HistoryHandler | null = null;
   /** Esc 过：下一笔宽度 / 高度变化丢掉；每个 pointerdown 清一次 */
   let cancelledResize = false;
   let notice: ((message: string) => void) | null = null;
@@ -753,6 +753,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       return NATIVE_VISIBILITY_COMMANDS.some((id) => commands.hasCommand(id));
     },
     transactions: () => transactionCount,
+    engineUndoDepth: () => currentUndoCount(),
   };
   window.sheetdownProbe = probe;
 
@@ -791,6 +792,10 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       selectionHandler?.(activeSelectionInfo()),
     ),
   ];
+  /** 引擎自带的 undo 栈保持空：任何命令执行完都把它的历史清掉（唯一栈在主进程）。 */
+  const commandSubscription = univerAPI.addEvent(univerAPI.Event.CommandExecuted, () => {
+    setTimeout(() => clearEngineUndoStack(), 0);
+  });
   /**
    * 选区轮询（池底）。
    *
@@ -891,25 +896,10 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         }
         throw new CustomCommandExecutionError('line command handled by sheetdown');
       }
-      if (command.id === UNDO_COMMAND) {
-        // 插行 / 插列之后的新工作簿引擎撤销栈是空的：Ctrl+Z 走我们自己的反向删除事务。
-        const top = rowUndoStack[rowUndoStack.length - 1];
-        if (top !== undefined && currentUndoCount() === 0) {
-          rowUndoStack.pop();
-          dispatchRowCommand(
-            {
-              sheet: top.sheet,
-              axis: top.axis,
-              kind: 'delete',
-              at: top.at,
-              count: top.count,
-              undo: true,
-            },
-            top,
-          );
-          throw new CustomCommandExecutionError('undo handled by sheetdown');
-        }
-        return;
+      if (command.id === UNDO_COMMAND || command.id === REDO_COMMAND) {
+        // 引擎自己的 undo 栈始终为空；任何走引擎命令入口的撤销 / 重做都转给主进程唯一的栈。
+        historyHandler?.(command.id === UNDO_COMMAND ? 'undo' : 'redo');
+        throw new CustomCommandExecutionError('history handled by sheetdown');
       }
       if (muted) return;
       if (command.id === CLEAR_SELECTION_CONTENT_COMMAND) {
@@ -1001,7 +991,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     }
   }
 
-  /** 当前工作簿的引擎撤销栈深度（重建后的新工作簿是 0）。 */
+  /** 当前工作簿的引擎撤销栈深度（唯一栈在主进程，这里应当始终是 0）。 */
   function currentUndoCount(): number {
     const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
     if (fWorksheet === undefined) return 0;
@@ -1012,6 +1002,19 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       return undo.getUndoRedoStatus(worksheet.getUnitId()).undos;
     } catch {
       return 0;
+    }
+  }
+
+  /** 清空引擎自带 undo / redo 栈（禁用它的历史，只留主进程那一个）。 */
+  function clearEngineUndoStack(): void {
+    const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (fWorksheet === undefined) return;
+    try {
+      const worksheet = fWorksheet.getSheet();
+      const undo = fWorksheet.getInject().get(IUndoRedoService);
+      undo?.clearUndoRedo(worksheet.getUnitId());
+    } catch {
+      // 引擎还没就绪或已销毁：没有栈可清。
     }
   }
 
@@ -1050,44 +1053,18 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     };
   }
 
-  /** 把行列命令交给上层的事务回调；成功后维护插入撤销栈。 */
-  function dispatchRowCommand(
-    request: LineCommandRequest,
-    undoEntry?: {
-      readonly sheet: string;
-      readonly axis: 'row' | 'col';
-      readonly at: number;
-      readonly count: number;
-    },
-  ): void {
+  /** 把行列命令交给上层的事务回调（唯一撤销栈在主进程，这里不再记任何撤销项）。 */
+  function dispatchRowCommand(request: LineCommandRequest): void {
     const dispatch = rowHandler;
     if (dispatch === null) {
       notice?.(t('adapter.rowCommandRejected'));
-      if (undoEntry !== undefined) rowUndoStack.push(undoEntry);
       return;
     }
     void Promise.resolve(dispatch(request)).then(
       (accepted) => {
-        if (request.undo === true) {
-          if (!accepted && undoEntry !== undefined) rowUndoStack.push(undoEntry);
-          return;
-        }
-        if (!accepted) return;
-        if (request.kind === 'insert') {
-          rowUndoStack.push({
-            sheet: request.sheet,
-            axis: request.axis,
-            at: request.at,
-            count: request.count,
-          });
-        } else {
-          // 删除本身不在撤销栈里；它会让更早的插入撤销失去顺序，清掉。
-          rowUndoStack.length = 0;
-        }
+        if (accepted) clearEngineUndoStack();
       },
-      () => {
-        if (request.undo === true && undoEntry !== undefined) rowUndoStack.push(undoEntry);
-      },
+      () => undefined,
     );
   }
 
@@ -1640,7 +1617,9 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       line[cell.col] =
         cell.formula === undefined
           ? { v: cell.text ?? '', t: CellValueType.STRING }
-          : { f: cell.formula };
+          : cell.formula === null
+            ? { f: null }
+            : { f: cell.formula };
       cellValue[cell.row] = line;
     }
     muted = true;
@@ -1813,6 +1792,9 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     onLineCommand(next: LineCommandHandler): void {
       rowHandler = next;
     },
+    onHistory(next: HistoryHandler): void {
+      historyHandler = next;
+    },
     requestInsertRows(at: number, count: number): boolean {
       return requestLineEngineCommand('row', 'insert', at, count);
     },
@@ -1860,6 +1842,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       recalcPending = false;
       for (const dispose of formulaSubscriptions) dispose.dispose();
       for (const dispose of selectionSubscription) dispose.dispose();
+      commandSubscription.dispose();
       clearInterval(selectionPoller);
       window.removeEventListener('pointerdown', onPointerDown, { capture: true });
       for (const dispose of listeners.splice(0)) dispose();
@@ -1867,7 +1850,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       shown = null;
       shownKey = '';
       rowHandler = null;
-      rowUndoStack.length = 0;
+      historyHandler = null;
     },
   };
 
@@ -1897,6 +1880,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     shown = grid;
     shownKey = key;
     baseline = sized(matrixOf(grid), renderedRows(grid), renderedColumns(grid));
+    clearEngineUndoStack();
 
     for (const dispose of listeners.splice(0)) dispose();
     // 值变事件只负责“把这次动作标成有事发生”，真正的 diff 排到栈退完之后算一次。
@@ -1919,6 +1903,24 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     baseline = next;
     if (edits.length > 0) writeEdits(edits);
     if (previous !== null) {
+      // 公式源是快照的一部分：撤销 / 重做公式改动时形状可能没变（走 sync 不重建），
+      // 必须在同形状路径上把增删改的 `f` 同步回引擎，否则引擎还挂着旧公式。
+      const formulaCells: WriteCell[] = [];
+      const formulaKeys = new Set([
+        ...Object.keys(previous.formulas),
+        ...Object.keys(grid.formulas),
+      ]);
+      for (const key of formulaKeys) {
+        const before = previous.formulas[key] ?? null;
+        const after = grid.formulas[key] ?? null;
+        if (before === after) continue;
+        const [rowText = '-1', colText = '-1'] = key.split(':');
+        const row = Number(rowText);
+        const col = Number(colText);
+        if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || col < 0) continue;
+        formulaCells.push({ row, col, formula: after });
+      }
+      if (formulaCells.length > 0) writeCells(formulaCells);
       muted = true;
       try {
         syncPresentation(previous, grid);

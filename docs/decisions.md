@@ -75,7 +75,7 @@
 
 ### ADR-008：桌面端的新建 workbook 与 sheet 结构动作
 
-- **状态**：已采纳（2026-12-15）
+- **状态**：已采纳（2026-12-15）；第 5 条及"删除不可撤销"的后果已被 ADR-012 取代（删除现在可用 `Ctrl/Cmd+Z` 撤回，确认框文案改为说明可撤销）
 - **决策**：
   1. **新建 workbook 复用 `writeWorkbook`**，桌面壳不手写 `index.sd`。目标是**目录**：
      不存在 → 建；存在且空 → 允许（与 `sd init` 同口径）；存在且非空、或是一个文件 → 拒绝，
@@ -131,7 +131,7 @@
 
 ### ADR-010：行的中间插入 / 删除与重映射边界
 
-- **状态**：已采纳（2026-12-15）
+- **状态**：已采纳（2026-12-15）；撤销 / 重做口径（后果里的"删除行不可撤销、redo 不做"）已被 ADR-012 取代
 - **决策**：
   1. **新增 `rows.insert` / `rows.delete` 两个事务 op**（`at` 0 起算、`count ≥ 1`），一笔事务同时
      搬动 `data.tsv`、`style.css` 选择器行维度、`formula.tsv` 坐标与 A1 引用、`meta.freeze_rows`；
@@ -156,7 +156,7 @@
 
 ### ADR-011：列的中间插入 / 删除（尾随空列仍拒绝）
 
-- **状态**：已采纳（2026-12-15）
+- **状态**：已采纳（2026-12-15）；撤销 / 重做口径（"删除列不可撤销、redo 不做"）已被 ADR-012 取代
 - **决策**：
   1. 新增 `cols.insert` / `cols.delete`（`at` 0 起算、`count ≥ 1`），复用行那套区间重映射原语
      （`@sheetdown/codec` 的 `row-remap.ts` / `formula-refs.ts`），作用于列维度：
@@ -175,3 +175,54 @@
   没有理由不做。表尾拒绝是为了不提供"插了列保存后什么都没有"的假动作。
 - **后果**：`cols.insert` 的成功条件比 `rows.insert` 多一条（`at < 最大列数`）；空表不能插列；
   列宽 / 隐藏仍只随有内容的列存在。
+
+### ADR-012：统一的撤销口径 —— 主进程唯一快照栈，引擎 undo 栈始终为空
+
+- **状态**：已采纳（2026-12-15）；修订 ADR-008 / ADR-010 / ADR-011 中"不可撤销 / redo 不做"的结论，
+  推翻 `docs/design/document.md` 旧 §3.4 与 `apps/ui/README.md` 旧"Document 不做 undo 栈"的口径
+- **决策**：
+  1. **只有一个撤销栈，归主进程**：每个 `WorkbookSession` 持有一个 `UndoHistory`
+     （`apps/desktop/src/main/history.ts`）；渲染层、网格引擎都不持有历史。`Ctrl/Cmd+Z`、
+     `Ctrl/Cmd+Y`、`Ctrl/Cmd+Shift+Z`、工具栏按钮与「编辑」菜单全部路由到主进程栈。
+  2. **引擎自带的 undo 栈禁用 / 始终保持空**：适配器在 `CommandExecuted` 后清空
+     `IUndoRedoService`、重建工作簿时清空，并在 `beforeCommandExecuted` 拦截
+     `univer.command.undo` / `redo` 转给主进程；e2e 探针断言 `engineUndoDepth() === 0`。
+     不允许两套栈交替：引擎栈只覆盖值单元格、不覆盖样式 / 行列增删 / sheet 结构，两套并存时
+     `Ctrl+Z` 撤哪一步取决于哪个栈非空，用户不可预测。
+  3. **撤销单位是 Document 的不可变快照（状态逆），不是手写逆 Transaction**：
+     `Document.restoreSnapshot(snapshot, renames?)` 换回操作前快照，baseline 不动、revision +1、
+     dirty 按内容比较重新推导。覆盖 `cells.set/clear`（含粘贴）、`style.set/clear`（样式 / 隐藏 /
+     列宽行高）、`rows.insert/delete/append`、`cols.insert/delete`、`meta.set`、`formula.set`、
+     `sheet.create/rename/delete` 全部 op；不手算 `rows.delete` 这类跨表重映射的逆，也不从 op 重建
+     被删表。改名撤销通过 `renames` 提示让 SavePlan 走目录改名回退；已保存的删表撤销在内存里保留
+     被删内容快照，重新保存时把目录与文件建回来（原始字节仍在 `.trash/`；语义完整恢复）。
+  4. **历史不因普通保存清空**：保存只推进 baseline，不改变快照语义；保存后仍可撤销，撤销后
+     dirty > 0，再保存走 Document 既有 patch 把字节改回去。只有外部语义改动被吸收、冲突调和 /
+     保留本地 / 重载才清空历史（详见 `docs/design/undo.md` §4–§5）。切换当前 sheet 不清历史
+     （视图状态，且栈是文档级）。换 workbook 即新会话新栈。
+  5. **上限明确**：条数 100 条、估算内存 64 MiB，超限丢最旧；单条超字节上限不入栈。
+  6. **redo 一起做**：历史项保留 `before` / `after` 两快照，成本低；快捷键
+     `Ctrl/Cmd+Shift+Z` 与 `Ctrl/Cmd+Y`，工具栏与菜单都有入口；新动作清空 redo。
+  7. **一次用户动作 = 一步撤销**：引擎敲公式拆出的 `formula.set` → `cells.set` 与公式重算回写
+     的紧邻 `cells.set` 尾巴在 `UndoHistory.record` 里并入上一条历史项。
+- **理由**：
+  - 单元格编辑、样式、行列增删、sheet 结构各走不同块，主进程快照栈是唯一能统一覆盖且保持
+    字节级可逆（撤到 baseline dirty=0 保存 0 文件）的实现；手写逆事务在跨表公式重映射 /
+    样式 decl 顺序 / 被删表内容上极易漏或不可逆。
+  - 引擎栈与我们的栈语义不同源，同时存在会让撤销变得不可预测；清空引擎栈后只有一个真相。
+  - 保存不清历史避免"刚存就改错却撤不回"；失效边界显式定义并集中清空，避免旧快照套到新 baseline。
+- **替代方案**：
+  - 只保留 Univer 引擎 undo、把我们的操作也塞进引擎命令：样式 / 结构动作不在引擎模型里，
+    要重造所有模型且违背"UI 不自行改快照"；拒绝。
+  - 每类 op 手写反向 Transaction：覆盖不全、字节难保、跨表重映射易错；拒绝。
+  - 保存即清历史：换取实现简单，但用户"保存后立刻发现改错"只能手改/重载；代价由内存快照
+    上限（100 条 / 64 MiB）控制，不选。
+- **后果**：
+  - 文档级撤销 / 重做覆盖值、粘贴、样式、隐藏、宽高、行列增删、末尾加行、meta（Document 层）、
+    公式、sheet 新建 / 改名 / 删除；没有"例外清单"。
+  - 已保存的删表撤销后再保存是按快照语义重建文件（非规范字节 / 注释不保证逐字节复刻，原目录仍
+    在 `.trash/`）；`meta.toml` 仍沿用整文件重写口径。
+  - 历史只在内存、按会话；关窗 / 换 workbook / 重载 / 冲突调和 / 外部吸收清空；不做跨 workbook
+    全局撤销与协同。
+  - 引擎栈保持空，没有第二条撤销通道；旧 README / 设计文档里"不可撤销"的表述已改。
+  - 设计全文见 [`docs/design/undo.md`](design/undo.md)。

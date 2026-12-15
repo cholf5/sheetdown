@@ -15,12 +15,14 @@ function key(
 }
 
 describe('命令注册表', () => {
-  it('八个外壳命令 + 十个样式命令 + 四个隐藏行列 + 两个末尾扩展，id 唯一；保存的快捷键是 CmdOrCtrl+S', () => {
+  it('外壳命令 + 样式命令 + 隐藏行列 + 末尾扩展 + 撤销重做，id 唯一；保存的快捷键是 CmdOrCtrl+S', () => {
     expect(COMMANDS.map((command) => command.id)).toEqual([
       COMMAND_ID.newWorkbook,
       COMMAND_ID.open,
       COMMAND_ID.reload,
       COMMAND_ID.save,
+      COMMAND_ID.undo,
+      COMMAND_ID.redo,
       COMMAND_ID.importXlsx,
       COMMAND_ID.exportXlsx,
       COMMAND_ID.selectSheet,
@@ -51,6 +53,8 @@ describe('命令注册表', () => {
     expect(new Set(COMMANDS.map((command) => command.id)).size).toBe(COMMANDS.length);
     expect(commandById(COMMAND_ID.newWorkbook).shortcut).toBe('CmdOrCtrl+N');
     expect(commandById(COMMAND_ID.save).shortcut).toBe('CmdOrCtrl+S');
+    expect(commandById(COMMAND_ID.undo).shortcut).toBe('CmdOrCtrl+Z');
+    expect(commandById(COMMAND_ID.redo).shortcut).toBe('CmdOrCtrl+Shift+Z');
     expect(commandById(COMMAND_ID.styleBold).shortcut).toBe('CmdOrCtrl+B');
     expect(commandById(COMMAND_ID.styleStrike).shortcut).toBe('CmdOrCtrl+Shift+X');
     // 隐藏行列沿用 Excel 的键位；四个键位两两不同，不会互相抢活。
@@ -65,8 +69,22 @@ describe('命令注册表', () => {
   });
 
   it('新建 / 打开永远可用；重载要有 workbook；保存只在脏的时候可用；切表要有表', () => {
-    const idle = { hasWorkbook: false, sheetCount: 0, sheetIndex: -1, dirty: false };
-    const ready = { hasWorkbook: true, sheetCount: 2, sheetIndex: 0, dirty: false };
+    const idle = {
+      hasWorkbook: false,
+      sheetCount: 0,
+      sheetIndex: -1,
+      dirty: false,
+      canUndo: false,
+      canRedo: false,
+    };
+    const ready = {
+      hasWorkbook: true,
+      sheetCount: 2,
+      sheetIndex: 0,
+      dirty: false,
+      canUndo: true,
+      canRedo: true,
+    };
     expect(commandById(COMMAND_ID.newWorkbook).isEnabled(idle)).toBe(true);
     expect(commandById(COMMAND_ID.open).isEnabled(idle)).toBe(true);
     expect(commandById(COMMAND_ID.reload).isEnabled(idle)).toBe(false);
@@ -76,6 +94,11 @@ describe('命令注册表', () => {
     expect(
       commandById(COMMAND_ID.save).isEnabled({ ...ready, dirty: true, hasWorkbook: false }),
     ).toBe(false);
+    expect(commandById(COMMAND_ID.undo).isEnabled(ready)).toBe(true);
+    expect(commandById(COMMAND_ID.undo).isEnabled({ ...ready, canUndo: false })).toBe(false);
+    expect(commandById(COMMAND_ID.redo).isEnabled(ready)).toBe(true);
+    expect(commandById(COMMAND_ID.redo).isEnabled({ ...ready, canRedo: false })).toBe(false);
+    expect(commandById(COMMAND_ID.undo).isEnabled(idle)).toBe(false);
     expect(commandById(COMMAND_ID.selectSheet).isEnabled(idle)).toBe(false);
     // 导入永远可用（它开新窗口，空状态也能用）；导出跟 workbook 走。
     expect(commandById(COMMAND_ID.importXlsx).isEnabled(idle)).toBe(true);

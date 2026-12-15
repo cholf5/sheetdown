@@ -46,6 +46,7 @@ preload 只暴露这十八个方法（`window.sheetdown`）与五个订阅，没
 | `open()` | invoke | 弹目录框并打开；返回 `ok` / `canceled` / `error` |
 | `reload()` | invoke | 重读同一个目录，整份换掉快照；有未保存改动先问一句 |
 | `apply(transaction)` | invoke | 一笔事务（一次用户动作）→ `ok`（带 warnings）/ `rejected` / `error` |
+| `undo()` / `redo()` | invoke | 主进程唯一撤销 / 重做栈（快照栈，每步一个用户动作）；`ok` / `empty` / `error` |
 | `save()` | invoke | `Document.save()`，返回写了哪些文件、吸收了几处外部改动、失败时一句话 + 一个 code |
 | `resolveMerge(choices)` | invoke | 冲突面板的逐项选边；漏选一个结果不等的单元就报错，一个字节都不写 |
 | `resolveReload()` | invoke | 冲突面板的「重新加载（丢弃本地）」 |
@@ -65,7 +66,8 @@ preload 只暴露这十八个方法（`window.sheetdown`）与五个订阅，没
 | `onSaveConflict(cb)` | 推送 | 菜单发起的保存撞上冲突：面板由推送打开 |
 | `onUpdateStateChanged(cb)` | 推送 | 检查中 / 有新版 / 下载进度 / 就绪 / 失败 / 无新版 |
 
-频道名见 `src/shared/ipc.ts`（`sheetdown:get-snapshot` / `:new-workbook` / `:open` / `:reload` / `:apply` / `:save` /
+频道名见 `src/shared/ipc.ts`（`sheetdown:get-snapshot` / `:new-workbook` / `:open` / `:reload` / `:apply` /
+`:undo` / `:redo` / `:save` /
 `:import-xlsx` / `:import-confirm` / `:import-report` / `:export-xlsx` / `:snapshot-changed` /
 `:notice` / `:import-plan` / `:save-conflict` / `:update-get-state` / `:update-check` /
 `:update-download` / `:update-install` / `:update-open-release-page` / `:update-state-changed`）。
@@ -76,8 +78,9 @@ preload 只暴露这十八个方法（`window.sheetdown`）与五个订阅，没
   **新建 workbook 是例外**：它替换当前窗口的 workbook（有未保存改动先问），因为"新建一份文档"
   就是换掉手上这份，而不是再开一个窗口。
 - 窗口标题是 `<workbook 目录名> — Sheetdown`；有未保存改动时多一个 ` •`（唯一来源是 `dirtyUnits()`）。
-- 菜单七项：新建 workbook…（CmdOrCtrl+N）、打开 workbook…（CmdOrCtrl+O）、导入 xlsx…、导出 xlsx…、
-  保存（CmdOrCtrl+S）、重新加载（CmdOrCtrl+R）、退出。标题与快捷键来自 `src/shared/commands.ts`，
+- 菜单分「文件」与「编辑」两组：新建 workbook…（CmdOrCtrl+N）、打开 workbook…（CmdOrCtrl+O）、导入 xlsx…、导出 xlsx…、
+  保存（CmdOrCtrl+S）、重新加载（CmdOrCtrl+R）、退出；编辑菜单有撤销 / 重做（快捷键由渲染层捕获：`Ctrl/Cmd+Z`、
+  `Ctrl/Cmd+Shift+Z`、`Ctrl/Cmd+Y`）。标题与快捷键元数据来自 `src/shared/commands.ts`，
   与渲染层的快捷键是同一份元数据；"新建"与"打开"永远可用，"重新加载"在没打开 workbook 时是灰的，
   "保存"还要求有未保存改动，"导出"只要求有 workbook。
 - **导入永远开新窗口**：当前窗口的 workbook 不 bind、不 reload、不动快照。新窗口走同一条
@@ -173,7 +176,8 @@ macOS 一次产 **arm64 + x64** 两份 dmg：`electronDist` 只指向当前机�
 - **新建 workbook 不覆盖、只走 `writeWorkbook`**：目标不存在就建、存在且空允许、非空或是一个文件
   就拒且零写入；`index.sd` 的字节不在桌面壳里手写。新建出来是 **0 张表**，要接着「新建表」。
 - **sheet 的新建 / 改名 / 删除是事务，不是磁盘动作**：进 dirty，`Ctrl/Cmd+S` 才落盘。
-  删除不可撤销（不在 Univer 的 undo 栈里），恢复路径是 workbook 目录下的 `.trash/`。
+  删除可 `Ctrl/Cmd+Z` 撤回（主进程唯一快照栈保留被删内容快照）；已保存的删除原目录在 `.trash/`，
+  撤销后再保存会把目录与文件建回来。
 - **样式编辑只有一条通道**：工具栏按钮 / 命令注册表 → `selectorForCells` → `style.set`；
   取消值是 `bold: false` / `size: auto` / `color: none` / `align: auto`，不是删规则。
   Univer 自带的工具栏与样式快捷键被关掉 / 拦截，避免改到它自己的模型而丢失事务。
@@ -182,7 +186,10 @@ macOS 一次产 **arm64 + x64** 两份 dmg：`electronDist` 只指向当前机�
   点一下先选中那个范围再取消隐藏。
 - **列宽 / 行高拖拽用手柄，不叠热区**：手柄、幽灵线、光标都是引擎的；引擎松手时丢出的那条 delta 命令被接管，
   拖拽期间 0 事务，松手才一笔 `style.set`。列宽钳到 12px 下限，行高拒绝 `<= 0`，拖回原位不发事务。
-- **撤销只覆盖单元格值**：样式改动目前不可撤销（Document 不做 undo，样式也不进 Univer 命令层）。
+- **统一撤销 / 重做（ADR-012）**：主进程持有唯一的快照栈（`src/main/history.ts`，条数 100 /
+  估算 64 MiB 上限），引擎自带 undo 栈禁用并始终保持空；每个用户动作都能 `Ctrl/Cmd+Z` 撤回，
+  `Ctrl/Cmd+Shift+Z` / `Ctrl/Cmd+Y` 重做；普通保存不清历史，重载 / 换 workbook / 冲突解决 /
+  外部改动吸收清空历史（见 `docs/design/undo.md`）。
 - **数字一律按字面量呈现**（`001` 不会被吃成 `1`），数字格式随下一轮做。
 - 渲染层不碰 fs、不 import `node:*`，也不解析 `data.tsv` / `style.css`（见 `apps/ui/README.md`）。
 - **公式不产生事务**（下一轮）：用户敲 `=…` 会被拦下并提示，不会写成文本。
