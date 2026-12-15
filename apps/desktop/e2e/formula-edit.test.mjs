@@ -333,6 +333,10 @@ test('先敲公式、再改被引用的 A2：C3 自动重算，保存后两个�
   });
   // 源的落地比网格上的值晚一步：等它在快照里也稳了、重算窗口也关了，再动 A2
   await waitForFormula(page, 'C3', '=A2*2');
+  await waitFor(page, async () => {
+    const cell = (await window.sheetdown.getSnapshot()).sheets?.[0]?.data?.[2]?.[2];
+    return cell?.kind === 'number' && cell.literal === '200';
+  });
   await waitFor(page, () => window.sheetdownProbe.recalc().pending === false);
 
   await typeInto(page, 'A2', '50');
@@ -342,6 +346,11 @@ test('先敲公式、再改被引用的 A2：C3 自动重算，保存后两个�
   });
   // 重算之后公式没有被“抹掉”（注册还在，改一次 A2 就能再算一次）
   await waitForFormula(page, 'C3', '=A2*2');
+  // 重算结果要先真的进主进程快照再保存：只看引擎格值是“画布上已经算完，主进程还没收到”
+  await waitFor(page, async () => {
+    const cell = (await window.sheetdown.getSnapshot()).sheets?.[0]?.data?.[2]?.[2];
+    return cell?.kind === 'number' && cell.literal === '100';
+  });
 
   await save(page);
   assert.match(await fixture.dataText(), /^50\tkeep$/mu);

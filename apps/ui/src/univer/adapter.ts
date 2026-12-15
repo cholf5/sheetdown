@@ -620,6 +620,45 @@ function diffEdits(
   return edits;
 }
 
+/**
+ * 从"快照 → 网格"的值改动里剔掉**公式格**。
+ *
+ * 公式格的值只由引擎算出来再经 flush / 重算收尾吸收回快照，不能反着把快照里的旧值写回引擎：
+ * 快照可能还是“源已落地、值还没吸收”的中间态（新公式第一笔只有 `formula.set`），
+ * 或是重算前的旧缓存值；写回去会把引擎刚算出的结果盖掉，连公式注册一起抹掉。
+ * 没变的行 / 连续的普通格仍然合成块，保持一次 `cells.set` 的边界不变。
+ */
+function withoutFormulaCells(
+  edits: readonly GridEdit[],
+  formulas: Readonly<Record<string, string>>,
+): GridEdit[] {
+  const kept: GridEdit[] = [];
+  for (const edit of edits) {
+    edit.values.forEach((line, rowOffset) => {
+      const row = edit.row + rowOffset;
+      let blockStart = -1;
+      let block: string[] = [];
+      const endBlock = (): void => {
+        if (blockStart < 0) return;
+        kept.push({ row, col: blockStart, values: [block] });
+        blockStart = -1;
+        block = [];
+      };
+      line.forEach((text, colOffset) => {
+        const col = edit.col + colOffset;
+        if (formulas[`${row}:${col}`] !== undefined) {
+          endBlock();
+          return;
+        }
+        if (blockStart < 0) blockStart = col;
+        block.push(text);
+      });
+      endBlock();
+    });
+  }
+  return kept;
+}
+
 export function createGridAdapter(container: HTMLElement): GridAdapter {
   const { univerAPI } = createUniver({
     locale: LocaleType.EN_US,
@@ -661,8 +700,6 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   /** 一次填充正在算值 / 交事务 / 等快照落地：期间引擎值变不折成任何其它事务。 */
   let fillInFlight = false;
   let fillAwaitingProject = false;
-  /** 刚被填充写进引擎的公式格键（row:col）：下一份快照同步时引擎里已经是这个源，不再重写一遍。 */
-  let fillFormulaKeys: ReadonlySet<string> | null = null;
   let handler: EditHandler | null = null;
   let resizeHandler: ResizeHandler | null = null;
   let rowHandler: LineCommandHandler | null = null;
@@ -1547,16 +1584,10 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         rows: plan.selection.endRow - plan.selection.startRow + 1,
         cols: plan.selection.endColumn - plan.selection.startColumn + 1,
       };
-      fillFormulaKeys = new Set(
-        plan.cells
-          .filter((cell) => cell.kind === 'formula')
-          .map((cell) => `${cell.row}:${cell.col}`),
-      );
       transactionCount += 1;
       const accepted = await Promise.resolve(submit(transaction)).catch(() => false);
       if (!accepted) {
         pendingSelection = null;
-        fillFormulaKeys = null;
         restoreEngineCells(previousCells);
         fillInFlight = false;
         return;
@@ -1564,7 +1595,6 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       fillAwaitingProject = true;
     } catch (error) {
       pendingSelection = null;
-      fillFormulaKeys = null;
       restoreEngineCells(previousCells);
       fillInFlight = false;
       notice?.(error instanceof FillNotWritten ? error.message : t('adapter.fillRejectedGeneric'));
@@ -2253,19 +2283,16 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
 
   return {
     project(grid: Grid): void {
-      let skipFormulas: ReadonlySet<string> | null = null;
       if (fillAwaitingProject) {
         fillAwaitingProject = false;
         fillInFlight = false;
-        skipFormulas = fillFormulaKeys;
-        fillFormulaKeys = null;
       }
       const key = projectionKey(grid);
       if (shown === null || key !== shownKey) {
         rebuild(grid, key);
         return;
       }
-      sync(grid, skipFormulas);
+      sync(grid);
     },
     selection(): StyleSelection | null {
       const info = activeSelectionInfo();
@@ -2393,13 +2420,14 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   }
 
   /** 同一张表、同一形状：只推变了的值与样式（含隐藏 / 宽高），不 dispose 工作表。 */
-  function sync(grid: Grid, skipFormulas: ReadonlySet<string> | null = null): void {
+  function sync(grid: Grid): void {
     const previous = shown;
     shown = grid;
     const next = sized(matrixOf(grid), renderedRows(grid), renderedColumns(grid));
     // 只对**数据范围**判变化、也只写**真的变了**的那几块：草稿区不是数据，
     // 没变的格子也不该被重写一遍（重写会改掉格子类型、抹掉 `f`，只为了写出同一份文本）。
-    const edits = diffEdits(readValues(), dataPart(grid, next));
+    // 公式格的值不回写：引擎算出的结果可能比这份快照新（源刚落地 / 重算结果还没吸收）。
+    const edits = withoutFormulaCells(diffEdits(readValues(), dataPart(grid, next)), grid.formulas);
     baseline = next;
     if (edits.length > 0) writeEdits(edits);
     if (previous !== null) {
@@ -2418,9 +2446,10 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         const row = Number(rowText);
         const col = Number(colText);
         if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || col < 0) continue;
-        // 填充已经把这些公式预写进引擎并算完值了：再写一遍 {f} 会让引擎清掉缓存值再重算，
-        // 双份快照推送里的第二次 sync 正好落在重算中间，会把算好的数字值写成文本。
-        if (skipFormulas?.has(key) && after !== null) {
+        // 快照里的公式源与引擎里已经完全一致时不要再写一遍 `{f}`：重写会让引擎清掉刚算好的
+        // 缓存值再重算一轮，快照同步（例如刚敲完公式第一笔只带回源）正好落在这中间就会把
+        // 算出的数值写坏成文本。
+        if (after !== null) {
           const engineFormula =
             univerAPI
               .getActiveWorkbook()
