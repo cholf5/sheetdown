@@ -400,6 +400,24 @@ async function declaredZipSize(data: Uint8Array): Promise<number> {
   }
 }
 
+/**
+ * xlsx 里显式的冻结窗格。
+ *
+ * 只有 `state: 'frozen'` 且至少一个方向大于 0 才算"明确带了冻结"；
+ * 0/0 的 frozen 视图与没有视图等价，返回 `undefined`（新建导入不写它，更新时沿用目标）。
+ */
+function freezeOf(
+  worksheet: ExcelJS.Worksheet,
+): { readonly rows: number; readonly cols: number } | undefined {
+  const view = worksheet.views?.[0];
+  if (view === undefined || view.state !== 'frozen') return undefined;
+  const rows = view.ySplit ?? 0;
+  const cols = view.xSplit ?? 0;
+  if (!Number.isInteger(rows) || !Number.isInteger(cols)) return undefined;
+  if (rows <= 0 && cols <= 0) return undefined;
+  return { rows, cols };
+}
+
 export async function importXlsx(data: Uint8Array): Promise<ImportResult> {
   if (data.byteLength > MAX_FILE_BYTES) {
     checkImportLimits({ fileBytes: data.byteLength, uncompressedBytes: 0, sheets: [] });
@@ -501,6 +519,7 @@ export async function importXlsx(data: Uint8Array): Promise<ImportResult> {
     const rows = trimRows(grid);
     const height = rows.length;
     const width = rows[0]?.length ?? 0;
+    const freeze = freezeOf(worksheet);
     sheets.push({
       name,
       rows,
@@ -508,6 +527,7 @@ export async function importXlsx(data: Uint8Array): Promise<ImportResult> {
       formulas: formulas.filter(
         (formula) => formula.coordinate.row <= height && formula.coordinate.col <= width,
       ),
+      ...(freeze === undefined ? {} : { freeze }),
     });
   }
 

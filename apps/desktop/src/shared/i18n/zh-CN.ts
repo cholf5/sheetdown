@@ -126,6 +126,11 @@ export const zhCN = {
   'dialog.dirtyTabList': '{title}（{count} 处）',
   'dialog.dirtyReload': '{title} 还有 {count} 处未保存的改动。重新加载会丢掉它们。',
   'dialog.dirtyExport': '{title} 还有 {count} 处未保存的改动。先保存，再导出这份内容？',
+  'dialog.updateDirtyTitle': '目标 workbook 有未保存的改动',
+  'dialog.updateDirtyDetail':
+    '选"保存并继续"会先把本地改动落盘（旧内容仍会进备份）；选"丢弃并继续"会先丢掉这些改动，再写入 xlsx 的内容。',
+  'dialog.updateDiscardButton': '丢弃并继续',
+  'dialog.updateSaveButton': '保存并继续',
 
   // ------------------------------------------------------------------ main process
   'notice.recentMissing': '找不到这个 workbook：{dir}（已从最近列表移除）',
@@ -158,6 +163,7 @@ export const zhCN = {
   'menu.reloadCanceledDirty': '重新加载已取消：还有未保存的改动。',
   'ipc.recentInvalid': '最近项参数不合法：应当是一个目录路径。',
   'ipc.importInvalid': '导入参数形状不合法：应当是 { sourceFile, parentDir, name }。',
+  'ipc.importUpdateInvalid': '更新参数形状不合法：应当是 { sourceFile, targetDir, fingerprint }。',
   'ipc.transactionInvalid': '事务形状不合法：应当是一个 { ops: [...] } 对象。',
   'ipc.mergeChoicesInvalid': '选边表的形状不合法：应当是一个 { 单元键: "ours" | "theirs" } 对象。',
   'newWorkbook.invalidName': 'workbook 名不合法：{name}（{problem}）',
@@ -181,6 +187,37 @@ export const zhCN = {
     '有 sheet 名不能直接当目录名（路径分隔符 / 保留名 / 首尾空白之类），整份拒绝。',
   'importFail.duplicateSheetName': '有两张 sheet 重名，整份拒绝导入。',
   'import.failWithTarget': '{message}（目标：{raw}）',
+  'importUpdate.fail': '{message}',
+  'importUpdate.sourceChanged':
+    '预览之后 xlsx 文件被换过了；这次一个字节都没写。请重新导入一次，按新内容再预览。',
+  'importUpdate.done': '已更新 {dir}；旧内容在 {backup}',
+  'importUpdate.dirtyTab':
+    '这个 workbook 还有 {count} 处未保存的改动。从 xlsx 更新会替换它的数据。',
+  'importUpdate.saveFailed': '保存失败，更新已中止：{detail}',
+  'importUpdate.canceledDirty': '更新已取消：目标 workbook 的未保存改动没有动，磁盘也没有变化。',
+  'updatePreview.aria': '更新已有 workbook 的差异预览',
+  'updatePreview.title': '更新已有 workbook',
+  'updatePreview.source': '来源：{file}',
+  'updatePreview.target': '目标：{dir}',
+  'updatePreview.summary': '新增 {added} · 删除 {removed} · 更新 {updated} · 无变化 {unchanged}',
+  'updatePreview.totals':
+    '共 {cells} 格变化 · 公式 +{formulasAdded} ~{formulasChanged} −{formulasRemoved} · 样式规则保留 {styles} 条',
+  'updatePreview.metaKept':
+    '目标侧保留：显示名 {names} 个、顺序 {orders} 个、未知键 {keys} 个、冻结 {freeze} 个',
+  'updatePreview.indexKeys': 'index.sd 的未知键保留 {count} 个',
+  'updatePreview.freezeReplaced': '冻结改用 xlsx 的值：{count} 张表',
+  'updatePreview.stale': 'xlsx 里没有、将移进 .trash/（不是删除）：{list}',
+  'updatePreview.backup':
+    '写入前会把整个目标目录备份到同级；预览之后 xlsx 若被换过，就不会写任何文件。',
+  'updatePreview.discards':
+    'xlsx 里这 {count} 处特性（{features}）不会写进 workbook（与新建导入同一条口径）。',
+  'updatePreview.confirm': '更新 workbook',
+  'updatePreview.sheet.added': '＋ {name}：新增，{rows} 行 × {cols} 列',
+  'updatePreview.sheet.removed':
+    '− {name}：xlsx 里没有，{rows} 行和 {styles} 条样式规则一起移进 .trash/',
+  'updatePreview.sheet.unchanged': '＝ {name}：没有变化（{rows} 行）',
+  'updatePreview.sheet.updated':
+    '↻ {name}：{targetRows} → {sourceRows} 行，{cells} 格变化；公式 +{formulasAdded} ~{formulasChanged} −{formulasRemoved}；样式规则保留 {styles} 条',
   'export.blockedErrors': '有 {count} 个 error，不导出：{items}',
   'export.blockedMore': ' 等共 {count} 条',
 

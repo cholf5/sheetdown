@@ -4,7 +4,7 @@
  * `writeText` 是原子写：同目录临时文件 → `rename` 覆盖。rename 在同一文件系统内是原子的，
  * 所以目标要么是旧内容、要么是完整的新内容，永远不会是半截。
  */
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Storage, StorageEntry } from './storage.js';
 
@@ -61,6 +61,12 @@ export function createFileSystemStorage(): Storage {
 
     async rename(from: string, to: string): Promise<void> {
       await rename(from, to);
+    },
+
+    async copyDir(from: string, to: string): Promise<void> {
+      // 目标必须是新路径：`cp` 默认不覆盖已有条目，这里显式钉住，
+      // 免得将来 node 默认值变了，更新流程把一份旧副本混进来。
+      await cp(from, to, { recursive: true, errorOnExist: true, force: false });
     },
 
     async removeFile(file: string): Promise<void> {

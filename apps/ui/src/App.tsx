@@ -7,6 +7,7 @@ import {
   type SheetSnapshot,
   type SortDirection,
   type Transaction,
+  type UpdateSheetDiff,
 } from '@sheetdown/model';
 import { Fragment, type JSX, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -27,6 +28,7 @@ import type {
   ApplyOutcome,
   ImportRequest,
   ImportSummary,
+  ImportUpdatePreview,
   OpenOutcome,
   RecentItem,
   SaveConflict,
@@ -180,6 +182,40 @@ function withWarnings(base: UiText, warnings: readonly string[]): UiText {
 /** 失败结论的人读形态：有 code 就把 code 摆前面，让人能搜。 */
 function codeText(code: string | null, message: string): UiText {
   return code === null ? rawText(message) : keyText('common.codeMessage', { code, message });
+}
+
+/** 更新预览里的一张表：一句话，数字来自主进程算好的差异。 */
+function updateSheetText(sheet: UpdateSheetDiff): UiText {
+  switch (sheet.status) {
+    case 'added':
+      return keyText('updatePreview.sheet.added', {
+        name: sheet.name,
+        rows: sheet.sourceRows,
+        cols: sheet.sourceCols,
+      });
+    case 'removed':
+      return keyText('updatePreview.sheet.removed', {
+        name: sheet.name,
+        rows: sheet.targetRows,
+        styles: sheet.styleRulesKept,
+      });
+    case 'unchanged':
+      return keyText('updatePreview.sheet.unchanged', {
+        name: sheet.name,
+        rows: sheet.targetRows,
+      });
+    case 'updated':
+      return keyText('updatePreview.sheet.updated', {
+        name: sheet.name,
+        targetRows: sheet.targetRows,
+        sourceRows: sheet.sourceRows,
+        cells: sheet.cellsChanged,
+        formulasAdded: sheet.formulasAdded,
+        formulasChanged: sheet.formulasChanged,
+        formulasRemoved: sheet.formulasRemoved,
+        styles: sheet.styleRulesKept,
+      });
+  }
 }
 
 /** DiscardFeature 是库层词汇（原值是中文）：显示时映射成当前语言的标签，不改库层类型。 */
@@ -340,6 +376,9 @@ export function App(): JSX.Element {
   const [importRequest, setImportRequest] = useState<ImportRequest | null>(null);
   const [importName, setImportName] = useState('');
   const [importError, setImportError] = useState<UiText | null>(null);
+  /** 目标已是 workbook 时的差异预览：只读；确认后才写盘 */
+  const [importUpdate, setImportUpdate] = useState<ImportUpdatePreview | null>(null);
+  const [importUpdateError, setImportUpdateError] = useState<UiText | null>(null);
   /** 这个窗口是不是导入出来的：是就多一份丢弃报告（完整列表默认收起） */
   const [importReport, setImportReport] = useState<ImportSummary | null>(null);
   const [showDiscards, setShowDiscards] = useState(false);
@@ -1370,9 +1409,38 @@ export function App(): JSX.Element {
       setStatus(keyText('import.done', { dir: outcome.summary.dir }));
       return;
     }
+    // 目标已经是 workbook：不写盘，切到差异预览。预览取消后回到原提示框即可。
+    if (outcome.status === 'update-preview') {
+      setImportRequest(null);
+      setImportError(null);
+      setImportUpdate(outcome.preview);
+      setImportUpdateError(null);
+      return;
+    }
     // 目标非空 / 名字不合法：留在提示框里让用户改名字，不静默覆盖、不关窗。
     setImportError(codeText(outcome.code, outcome.message));
   }, [importRequest, importName]);
+
+  /** 预览确认：主进程重算指纹、处理脏标签、备份并用副本换入；失败时留在预览里。 */
+  const submitImportUpdate = useCallback(async (): Promise<void> => {
+    if (importUpdate === null) return;
+    const outcome = await window.sheetdown.importUpdateConfirm({
+      sourceFile: importUpdate.sourceFile,
+      targetDir: importUpdate.targetDir,
+      fingerprint: importUpdate.fingerprint,
+    });
+    if (outcome.status === 'ok') {
+      setImportUpdate(null);
+      setImportUpdateError(null);
+      setStatus(keyText('importUpdate.done', { dir: outcome.dir, backup: outcome.backupDir }));
+      return;
+    }
+    if (outcome.status === 'canceled') {
+      setStatus(keyText('importUpdate.canceledDirty'));
+      return;
+    }
+    setImportUpdateError(codeText(outcome.code, outcome.message));
+  }, [importUpdate]);
 
   const runExport = useCallback(async (): Promise<void> => {
     const tabId = activeTabIdRef.current;
@@ -3823,6 +3891,112 @@ export function App(): JSX.Element {
               </button>
               <button type="button" data-testid="import-submit" onClick={() => void submitImport()}>
                 {t('importModal.submit')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {importUpdate !== null && (
+        <div
+          className="modal"
+          data-testid="import-update-preview"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('updatePreview.aria')}
+        >
+          <div className="modal-card modal-card-wide">
+            <h2>{t('updatePreview.title')}</h2>
+            <p className="modal-source" data-testid="update-preview-source">
+              {t('updatePreview.source', { file: importUpdate.sourceFile })}
+            </p>
+            <p className="modal-source" data-testid="update-preview-target">
+              {t('updatePreview.target', { dir: importUpdate.targetDir })}
+            </p>
+            <p data-testid="update-preview-summary">
+              {t('updatePreview.summary', {
+                added: importUpdate.diff.added,
+                removed: importUpdate.diff.removed,
+                updated: importUpdate.diff.updated,
+                unchanged: importUpdate.diff.unchanged,
+              })}
+            </p>
+            <ul className="update-preview-sheets" data-testid="update-preview-sheets">
+              {importUpdate.diff.sheets.map((sheet) => (
+                <li key={sheet.name} data-update-status={sheet.status}>
+                  {textOf(updateSheetText(sheet))}
+                </li>
+              ))}
+            </ul>
+            <p data-testid="update-preview-totals">
+              {t('updatePreview.totals', {
+                cells: importUpdate.diff.cellsChanged,
+                formulasAdded: importUpdate.diff.formulasAdded,
+                formulasChanged: importUpdate.diff.formulasChanged,
+                formulasRemoved: importUpdate.diff.formulasRemoved,
+                styles: importUpdate.diff.styleRulesKept,
+              })}
+            </p>
+            <p data-testid="update-preview-meta">
+              {t('updatePreview.metaKept', {
+                names: importUpdate.diff.displayNamesKept,
+                orders: importUpdate.diff.ordersKept,
+                keys: importUpdate.diff.unknownKeysKept,
+                freeze: importUpdate.diff.freezeKept,
+              })}
+            </p>
+            {importUpdate.diff.indexUnknownKeysKept > 0 && (
+              <p data-testid="update-preview-index">
+                {t('updatePreview.indexKeys', { count: importUpdate.diff.indexUnknownKeysKept })}
+              </p>
+            )}
+            {importUpdate.diff.freezeReplaced > 0 && (
+              <p data-testid="update-preview-freeze-replaced">
+                {t('updatePreview.freezeReplaced', { count: importUpdate.diff.freezeReplaced })}
+              </p>
+            )}
+            {importUpdate.diff.staleSheets.length > 0 && (
+              <p className="hint" data-testid="update-preview-stale">
+                {t('updatePreview.stale', {
+                  list: importUpdate.diff.staleSheets.join(t('common.listSep')),
+                })}
+              </p>
+            )}
+            {importUpdate.discards.total > 0 && (
+              <p className="hint" data-testid="update-preview-discards">
+                {t('updatePreview.discards', {
+                  count: importUpdate.discards.total,
+                  features: importUpdate.discards.features
+                    .map((entry) => t(DISCARD_FEATURE_KEYS[entry.feature]))
+                    .join(t('common.listSep')),
+                })}
+              </p>
+            )}
+            <p className="hint" data-testid="update-preview-backup">
+              {t('updatePreview.backup')}
+            </p>
+            {importUpdateError !== null && (
+              <p className="modal-error" data-testid="import-update-error" role="alert">
+                {textOf(importUpdateError)}
+              </p>
+            )}
+            <div className="modal-actions">
+              <button
+                type="button"
+                data-testid="update-preview-cancel"
+                onClick={() => {
+                  setImportUpdate(null);
+                  setImportUpdateError(null);
+                }}
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                data-testid="update-preview-submit"
+                onClick={() => void submitImportUpdate()}
+              >
+                {t('updatePreview.confirm')}
               </button>
             </div>
           </div>

@@ -47,6 +47,13 @@ export interface ImportedSheet {
   readonly rows: SheetData;
   /** 公式原文（带 =）+ 坐标；值仍然是 Excel 最后的缓存值，我们不做求值 */
   readonly formulas: readonly FormulaCell[];
+  /**
+   * xlsx 里的冻结窗格（显式带 `frozen` 视图且至少一个方向大于 0）。
+   *
+   * 新建导入（`writeWorkbook`）**不写**它——spec/04 的口径是导入不做冻结；
+   * 只有「更新已有 workbook」用它判断"xlsx 是否明确带了冻结"。
+   */
+  readonly freeze?: { readonly rows: number; readonly cols: number };
 }
 
 /**

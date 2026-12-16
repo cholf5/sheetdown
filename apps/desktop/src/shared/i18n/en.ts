@@ -132,6 +132,11 @@ export const en = {
   'dialog.dirtyReload': '{title} has {count} unsaved change(s). Reloading will discard them.',
   'dialog.dirtyExport':
     '{title} has {count} unsaved change(s). Save first, then export this content?',
+  'dialog.updateDirtyTitle': 'Unsaved Changes in Target Workbook',
+  'dialog.updateDirtyDetail':
+    'Saving keeps your local edits in the backup; discarding drops them before the xlsx content is written.',
+  'dialog.updateDiscardButton': 'Discard Changes and Continue',
+  'dialog.updateSaveButton': 'Save and Continue',
 
   // ------------------------------------------------------------------ main process
   'notice.recentMissing': 'Workbook not found: {dir} (removed from the recent list)',
@@ -167,6 +172,8 @@ export const en = {
   'menu.reloadCanceledDirty': 'Reload canceled: there are unsaved changes.',
   'ipc.recentInvalid': 'Invalid recent item: expected a directory path.',
   'ipc.importInvalid': 'Invalid import request: expected { sourceFile, parentDir, name }.',
+  'ipc.importUpdateInvalid':
+    'Invalid update request: expected { sourceFile, targetDir, fingerprint }.',
   'ipc.transactionInvalid': 'Invalid transaction: expected an { ops: [...] } object.',
   'ipc.mergeChoicesInvalid':
     'Invalid choice map: expected an { unitKey: "ours" | "theirs" } object.',
@@ -194,6 +201,39 @@ export const en = {
     'A sheet name cannot be used as a directory name (path separator / reserved name / leading or trailing whitespace, etc.); the whole import is refused.',
   'importFail.duplicateSheetName': 'Two sheets share a name; the whole import is refused.',
   'import.failWithTarget': '{message} (target: {raw})',
+  'importUpdate.fail': '{message}',
+  'importUpdate.sourceChanged':
+    'The xlsx file changed after the preview; nothing was written. Import it again to review the new content.',
+  'importUpdate.done': 'Updated {dir}; previous contents are in {backup}',
+  'importUpdate.dirtyTab':
+    'This workbook has {count} unsaved change(s). Updating from xlsx replaces its data.',
+  'importUpdate.saveFailed': 'Save failed; update aborted: {detail}',
+  'importUpdate.canceledDirty':
+    'Update canceled: the target workbook keeps its unsaved changes and nothing on disk changed.',
+  'updatePreview.aria': 'Preview update of an existing workbook',
+  'updatePreview.title': 'Update existing workbook',
+  'updatePreview.source': 'From: {file}',
+  'updatePreview.target': 'Target: {dir}',
+  'updatePreview.summary':
+    '{added} added · {removed} removed · {updated} updated · {unchanged} unchanged',
+  'updatePreview.totals':
+    'Cells changed: {cells} · formulas +{formulasAdded} ~{formulasChanged} −{formulasRemoved} · style rules kept: {styles}',
+  'updatePreview.metaKept':
+    'Kept from target: display names {names}, order {orders}, unknown keys {keys}, frozen panes {freeze}',
+  'updatePreview.indexKeys': 'index.sd unknown keys kept: {count}',
+  'updatePreview.freezeReplaced': 'Frozen panes taken from xlsx: {count} sheet(s).',
+  'updatePreview.stale': 'Not in xlsx, moved to .trash/ (not deleted): {list}',
+  'updatePreview.backup':
+    'The whole target folder is backed up next to it before writing. If the xlsx changes after this preview, nothing is written.',
+  'updatePreview.discards':
+    'These {count} xlsx feature(s) ({features}) are not written into the workbook (same rule as a new import).',
+  'updatePreview.confirm': 'Update workbook',
+  'updatePreview.sheet.added': '＋ {name}: new, {rows} row(s) × {cols} col(s)',
+  'updatePreview.sheet.removed':
+    '− {name}: not in xlsx, {rows} row(s) and {styles} style rule(s) move to .trash/',
+  'updatePreview.sheet.unchanged': '＝ {name}: no changes ({rows} row(s))',
+  'updatePreview.sheet.updated':
+    '↻ {name}: {targetRows} → {sourceRows} row(s), {cells} cell(s) changed; formulas +{formulasAdded} ~{formulasChanged} −{formulasRemoved}; {styles} style rule(s) kept',
   'export.blockedErrors': '{count} error(s), export refused: {items}',
   'export.blockedMore': ' and {count} more in total',
 

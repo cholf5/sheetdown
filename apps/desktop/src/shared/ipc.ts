@@ -19,6 +19,7 @@ import type {
   SheetSnapshot,
   Transaction,
   TransactionProblem,
+  WorkbookUpdateDiff,
 } from '@sheetdown/model';
 import type { CommandId } from './commands.js';
 import type { Locale } from './i18n/index.js';
@@ -113,8 +114,10 @@ export const IPC = {
   resolveKeepMine: 'sheetdown:resolve-keep-mine',
   /** 渲染层请求导入 xlsx（弹选文件 + 选父目录），返回 ImportPlanOutcome */
   importXlsx: 'sheetdown:import-xlsx',
-  /** 渲染层确认导入（目录名可改），返回 ImportOutcome */
+  /** 渲染层确认导入（目录名可改），返回 ImportOutcome（目标是已有 workbook 时回预览，不写盘） */
   importConfirm: 'sheetdown:import-confirm',
+  /** 渲染层确认「更新已有 workbook」（带预览时算的指纹），返回 ImportUpdateOutcome */
+  importUpdateConfirm: 'sheetdown:import-update-confirm',
   /** 导入完成的那份丢弃报告（新窗口挂载时拉一次） */
   importReport: 'sheetdown:import-report',
   /** 渲染层请求导出 xlsx（先查 check、必要时先存、再选目标文件），返回 ExportOutcome */
@@ -637,8 +640,10 @@ export interface SheetdownApi {
   resolveKeepMine(tabId: TabId): Promise<SaveOutcome>;
   /** 选 xlsx 文件 + 目标父目录（只选，不写盘）；目录名由用户确认时给 */
   importXlsx(): Promise<ImportPlanOutcome>;
-  /** 确认导入：写一棵新目录，并在**当前窗口**开成新标签（原来的标签不动） */
+  /** 确认导入：目标是新目录就写新目录；目标是已有 workbook 就**只回预览**，不写盘 */
   importConfirm(request: ImportRequest): Promise<ImportOutcome>;
+  /** 确认「更新已有 workbook」；指纹与预览不一致时一个字节都不写 */
+  importUpdateConfirm(request: ImportUpdateConfirmRequest): Promise<ImportUpdateOutcome>;
   /** 这个标签是不是刚导入出来的；是的就给一份丢弃报告，否则 null */
   getImportReport(tabId: TabId): Promise<ImportSummary | null>;
   /** 导出：有未保存改动先问一句再存、跑 check、选目标文件、默认拒绝覆盖 */
@@ -734,6 +739,43 @@ export interface ImportSummary {
  */
 export type ImportOutcome =
   | { readonly status: 'ok'; readonly tabId: TabId; readonly summary: ImportSummary }
+  /** 目标是已有 workbook：只回差异预览，**一个字节都没写**，等 `importUpdateConfirm` */
+  | { readonly status: 'update-preview'; readonly preview: ImportUpdatePreview }
+  | { readonly status: 'error'; readonly code: string | null; readonly message: string };
+
+/** 一份「更新已有 workbook」预览：数字齐全，指纹用来防止预览后换包。 */
+export interface ImportUpdatePreview {
+  readonly sourceFile: string;
+  readonly targetDir: string;
+  /** xlsx 字节的 SHA-256；确认时再算一次，不一致就拒绝 */
+  readonly fingerprint: string;
+  readonly diff: WorkbookUpdateDiff;
+  readonly discards: ImportDiscardReport;
+}
+
+/** 确认更新：只带预览时的那三个值，主进程不接受别的目标。 */
+export interface ImportUpdateConfirmRequest {
+  readonly sourceFile: string;
+  readonly targetDir: string;
+  readonly fingerprint: string;
+}
+
+/**
+ * 更新已有 workbook 的结果。
+ *
+ * `canceled`：用户在脏标签三选一里选了取消，磁盘零变化；
+ * `source-changed`：预览后 xlsx 被换过，磁盘零变化。
+ */
+export type ImportUpdateOutcome =
+  | {
+      readonly status: 'ok';
+      readonly tabId: TabId;
+      readonly dir: string;
+      /** 旧内容整份搬到了这里（`<dir>.bak-<时间戳>`） */
+      readonly backupDir: string;
+      readonly diff: WorkbookUpdateDiff;
+    }
+  | { readonly status: 'canceled'; readonly reason: 'dirty' }
   | { readonly status: 'error'; readonly code: string | null; readonly message: string };
 
 /* ------------------------------------------------------------------ 导出 */

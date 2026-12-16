@@ -33,6 +33,13 @@ export interface Storage {
   createDir(path: string): Promise<void>;
   /** 同一文件系统内的 rename：写 workbook 时用“临时目录 → 目标目录”一次性提交 */
   rename(from: string, to: string): Promise<void>;
+  /**
+   * 递归复制一个目录（文件 + 子目录）。
+   *
+   * 只用于「更新已有 workbook」：先把整个目标复制到同级临时目录，在副本上做全部改动，
+   * 再用两次 rename 换入。缺这个方法时更新路径**拒绝写盘**，不退回"原地逐个覆盖"。
+   */
+  copyDir?(from: string, to: string): Promise<void>;
   /** 删除单个文件；不存在不算错 */
   removeFile(path: string): Promise<void>;
   /**

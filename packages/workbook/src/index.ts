@@ -55,4 +55,13 @@ export {
   type Storage,
   type StorageEntry,
 } from './storage.js';
+export {
+  applyWorkbookUpdate,
+  planWorkbookUpdate,
+  type UpdateWorkbookOptions,
+  type UpdateWorkbookResult,
+  WorkbookUpdateError,
+  type WorkbookUpdateFailure,
+  type WorkbookUpdatePlan,
+} from './update.js';
 export { sheetNameProblem, WriteWorkbookError, writeWorkbook } from './write.js';

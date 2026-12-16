@@ -151,6 +151,12 @@ export {
   type ValignValue,
 } from './style.js';
 export type {
+  UpdateFreezeSource,
+  UpdateSheetDiff,
+  UpdateSheetStatus,
+  WorkbookUpdateDiff,
+} from './update.js';
+export type {
   OpenedWorkbook,
   WorkbookIssue,
   WorkbookProject,

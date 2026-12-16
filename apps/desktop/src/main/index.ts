@@ -48,6 +48,8 @@ import {
   type ImportPlanOutcome,
   type ImportRequest,
   type ImportSummary,
+  type ImportUpdateConfirmRequest,
+  type ImportUpdateOutcome,
   IPC,
   type MergeOutcome,
   type NewWorkbookOutcome,
@@ -76,7 +78,8 @@ import {
 } from '../shared/ipc.js';
 import { createDialogs, type Dialogs } from './dialogs.js';
 import { checkBlockedMessage, exportBytesFromSnapshot, suggestedXlsxPath } from './export-xlsx.js';
-import { defaultDirectoryName, importXlsxToWorkbook } from './import-xlsx.js';
+import { confirmImportUpdate, previewImportUpdate, targetHasIndex } from './import-update.js';
+import { defaultDirectoryName, directoryNameProblem, importXlsxToWorkbook } from './import-xlsx.js';
 import { CreateWorkbookError, createWorkbookDir, DEFAULT_WORKBOOK_NAME } from './new-workbook.js';
 import { createRecentStore, directoryExists, probeRecent, RECENT_FILE_NAME } from './recent.js';
 import {
@@ -1020,6 +1023,17 @@ async function runImport(
     return { status: 'error', code: null, message: t('import.noWindow') };
   }
 
+  const problem = directoryNameProblem(request.name);
+  if (problem !== null) return { status: 'error', code: 'invalid-name', message: problem };
+
+  // 目标已经是 workbook：不写盘，只回一份差异预览；确认走 `importUpdateConfirm`。
+  const targetDir = path.join(request.parentDir, request.name);
+  if (await targetHasIndex(targetDir)) {
+    const preview = await previewImportUpdate(request.sourceFile, targetDir);
+    if (preview.status !== 'ok') return preview;
+    return { status: 'update-preview', preview: preview.preview };
+  }
+
   let written: Awaited<ReturnType<typeof importXlsxToWorkbook>>;
   try {
     written = await importXlsxToWorkbook(request);
@@ -1042,6 +1056,114 @@ async function runImport(
 
   notice(win, 'info', t('import.done', { dir: written.summary.dir }));
   return { status: 'ok', tabId: opened.tabId, summary: written.summary };
+}
+
+function isUpdateConfirmRequest(value: unknown): value is ImportUpdateConfirmRequest {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as { sourceFile?: unknown; targetDir?: unknown; fingerprint?: unknown };
+  return (
+    typeof record.sourceFile === 'string' &&
+    typeof record.targetDir === 'string' &&
+    typeof record.fingerprint === 'string' &&
+    record.fingerprint.length > 0
+  );
+}
+
+/**
+ * 确认「更新已有 workbook」：脏标签三选一 → 指纹闸门 → 备份 → 全有或全无写 → 刷新标签。
+ *
+ * 脏标签在**写盘之前**处理：选保存失败 / 取消都直接返回，磁盘零变化。
+ * 写成功后如果目标标签开着就换一份新会话（撤销历史清空）；没开就照常在新标签打开。
+ */
+async function runImportUpdate(
+  win: BrowserWindow | null,
+  request: ImportUpdateConfirmRequest,
+): Promise<ImportUpdateOutcome> {
+  if (win === null || win.isDestroyed()) {
+    return { status: 'error', code: null, message: t('import.noWindow') };
+  }
+
+  const key = dirKey(request.targetDir);
+  const existingId = tabByDir.get(key) ?? null;
+  const existing = sessionOfTab(existingId);
+
+  if (existing !== null && existing.payload.dirty.length > 0) {
+    const choice = dialogs.confirmUpdateDirty(
+      win,
+      t('importUpdate.dirtyTab', {
+        count: existing.payload.dirty.length,
+      }),
+    );
+    if (choice === 'cancel') return { status: 'canceled', reason: 'dirty' };
+    if (choice === 'save') {
+      let detail: Awaited<ReturnType<typeof saveSession>>;
+      try {
+        detail = await saveSession(existing);
+      } catch (error) {
+        return {
+          status: 'error',
+          code: null,
+          message: t('importUpdate.saveFailed', { detail: messageOf(error) }),
+        };
+      }
+      const saved = saveOutcomeOf(existing, detail);
+      if (saved.status !== 'ok') {
+        return {
+          status: 'error',
+          code: saved.code ?? 'save-failed',
+          message: t('importUpdate.saveFailed', { detail: saved.message }),
+        };
+      }
+      if (existingId !== null) publish(existingId);
+    }
+  }
+
+  const written = await confirmImportUpdate(request);
+  if (written.status !== 'ok') return written;
+
+  let tabId: TabId;
+  if (existing !== null && existingId !== null) {
+    let loaded: WorkbookSession;
+    try {
+      loaded = await loadSession(request.targetDir);
+    } catch (error) {
+      return {
+        status: 'error',
+        code: 'open-failed',
+        message: t('import.openFailed', {
+          dir: request.targetDir,
+          detail: messageOf(error),
+        }),
+      };
+    }
+    replaceSession(existingId, existing, loaded);
+    tabId = existingId;
+  } else {
+    const opened = await openDir(win, request.targetDir);
+    if (opened.outcome.status !== 'ok' || opened.tabId === null) {
+      const detail =
+        opened.outcome.status === 'error' ? opened.outcome.message : t('import.unknownReason');
+      return {
+        status: 'error',
+        code: 'open-failed',
+        message: t('import.openFailed', { dir: request.targetDir, detail }),
+      };
+    }
+    tabId = opened.tabId;
+  }
+
+  notice(
+    win,
+    'info',
+    t('importUpdate.done', { dir: request.targetDir, backup: written.backupDir }),
+  );
+  return {
+    status: 'ok',
+    tabId,
+    dir: request.targetDir,
+    backupDir: written.backupDir,
+    diff: written.diff,
+  };
 }
 
 function isImportRequest(value: unknown): value is ImportRequest {
@@ -1678,6 +1800,18 @@ ipcMain.handle(IPC.importConfirm, (event, request: unknown): Promise<ImportOutco
     });
   }
   return runImport(win, request);
+});
+
+ipcMain.handle(IPC.importUpdateConfirm, (event, request: unknown): Promise<ImportUpdateOutcome> => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!isUpdateConfirmRequest(request)) {
+    return Promise.resolve({
+      status: 'error',
+      code: 'invalid-request',
+      message: t('ipc.importUpdateInvalid'),
+    });
+  }
+  return runImportUpdate(win, request);
 });
 
 ipcMain.handle(IPC.importReport, (_event, tab: unknown): ImportSummary | null => {

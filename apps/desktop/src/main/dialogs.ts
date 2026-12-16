@@ -40,6 +40,12 @@ export interface Dialogs {
   confirmSaveBeforeExport(parent: BrowserWindow | null, message: string): boolean;
   /** 目标文件已存在：`true` = 用户显式确认覆盖；`false` = 默认拒绝。 */
   confirmOverwrite(parent: BrowserWindow | null, file: string): boolean;
+  /**
+   * 导入更新时目标标签脏着：三选一。
+   *
+   * `save` = 先存再更新；`discard` = 丢弃未保存改动继续；`cancel` = 什么都不做。
+   */
+  confirmUpdateDirty(parent: BrowserWindow | null, message: string): 'save' | 'discard' | 'cancel';
 }
 
 // 对话框的文字在每次弹出时按当前界面语言现取：菜单里切了语言，下一次弹框就是新语言。
@@ -200,6 +206,30 @@ export function createDialogs(): Dialogs {
           noLink: true,
         }) === 1
       );
+    },
+
+    confirmUpdateDirty(
+      parent: BrowserWindow | null,
+      message: string,
+    ): 'save' | 'discard' | 'cancel' {
+      // 按钮顺序固定：取消 / 丢弃 / 保存。保存摆在最后并做默认按钮，误点回车不会丢改动。
+      const choice = ask(parent, {
+        type: 'warning',
+        title: t('dialog.updateDirtyTitle'),
+        message,
+        detail: t('dialog.updateDirtyDetail'),
+        buttons: [
+          t('common.cancel'),
+          t('dialog.updateDiscardButton'),
+          t('dialog.updateSaveButton'),
+        ],
+        defaultId: 2,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (choice === 2) return 'save';
+      if (choice === 1) return 'discard';
+      return 'cancel';
     },
   };
 }

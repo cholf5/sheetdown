@@ -71,7 +71,13 @@ function temporaryDir(dir: string): string {
   return `${dir}.sheetdown-tmp-${suffix}`;
 }
 
-function buildFiles(input: WriteWorkbookInput): { path: string; content: string }[] {
+/**
+ * 把一份 workbook 输入排成"相对路径 → 文本"。
+ *
+ * 唯一做受管文件序列化的地方；`writeWorkbook` 与「更新已有 workbook」都走这里，
+ * 不另开一套写盘格式。`index.sd` 永远排在第一项。
+ */
+export function buildWorkbookFiles(input: WriteWorkbookInput): { path: string; content: string }[] {
   const files: { path: string; content: string }[] = [];
   const seen = new Set<string>();
 
@@ -112,7 +118,7 @@ export async function writeWorkbook(
   input: WriteWorkbookInput,
 ): Promise<WriteWorkbookResult> {
   // 1. 内容先在内存里排好：名字不合法就一个字节也不写
-  const files = buildFiles(input);
+  const files = buildWorkbookFiles(input);
   const trimmed = dir.replace(/[\\/]+$/u, '');
 
   // 2. 目标状态：不存在 / 空的 workbook（只有一个 index.sd）/ 非空（非空直接拒）

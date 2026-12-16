@@ -1343,6 +1343,21 @@ body {
   box-shadow: 0 12px 40px rgba(15, 23, 42, 0.24);
 }
 
+/* 导入更新预览：一张表一行，440px 放不下表名 + 数字 */
+.modal-card-wide {
+  width: min(620px, 100%);
+  max-height: 80vh;
+  overflow-y: auto;
+}
+
+.update-preview-sheets {
+  margin: 8px 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #374151;
+}
+
 .modal-card h2 {
   margin: 0 0 8px;
   font-size: 15px;

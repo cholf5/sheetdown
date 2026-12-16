@@ -19,6 +19,8 @@ import {
   type ImportPlanOutcome,
   type ImportRequest,
   type ImportSummary,
+  type ImportUpdateConfirmRequest,
+  type ImportUpdateOutcome,
   IPC,
   type MergeOutcome,
   type NewWorkbookOutcome,
@@ -100,6 +102,8 @@ const api: SheetdownApi = {
   importXlsx: () => ipcRenderer.invoke(IPC.importXlsx) as Promise<ImportPlanOutcome>,
   importConfirm: (request: ImportRequest) =>
     ipcRenderer.invoke(IPC.importConfirm, request) as Promise<ImportOutcome>,
+  importUpdateConfirm: (request: ImportUpdateConfirmRequest) =>
+    ipcRenderer.invoke(IPC.importUpdateConfirm, request) as Promise<ImportUpdateOutcome>,
   getImportReport: (tabId: TabId) =>
     ipcRenderer.invoke(IPC.importReport, tabId) as Promise<ImportSummary | null>,
   exportXlsx: (tabId: TabId) => ipcRenderer.invoke(IPC.exportXlsx, tabId) as Promise<ExportOutcome>,
