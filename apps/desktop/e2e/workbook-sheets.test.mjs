@@ -10,32 +10,13 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { createFileSystemStorage, openWorkbook } from '@sheetdown/workbook';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createFixtureWorkbook, createSheetManageFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch() {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 async function openFixture(app, page, dir) {
   await app.evaluate(({ dialog }, target) => {
@@ -46,14 +27,6 @@ async function openFixture(app, page, dir) {
 }
 
 /** 关窗前把"确定丢吗"一律答成"放弃改动"，否则有未保存改动的用例会被拦下。 */
-async function closeApp(app) {
-  await app
-    .evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    })
-    .catch(() => undefined);
-  await app.close();
-}
 
 /** 选中一个格子并真的键入一段文字（走 Univer 的编辑流程，不直接改模型）。 */
 async function typeInto(page, a1, text) {
@@ -91,10 +64,7 @@ test('新建 workbook → 新建表 → 改两格 → 保存：磁盘上目录�
     await rm(root, { recursive: true, force: true });
   });
 
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   const accelerator = await app.evaluate(({ Menu }) => {
     const item = Menu.getApplicationMenu()?.getMenuItemById('workbook.new');
@@ -159,10 +129,7 @@ test('删除表 → 保存：原目录不存在、.trash/ 下有它', async (t) 
     await fixture.cleanup();
   });
 
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFixture(app, page, fixture.dir);
   await page.getByTestId('sheet-items').waitFor({ timeout: 30_000 });
@@ -213,10 +180,7 @@ test('重命名 → 保存：目录名变了、重开显示新名，公式只警
     await fixture.cleanup();
   });
 
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFixture(app, page, fixture.dir);
   await page.getByTestId('sheet-items').waitFor({ timeout: 30_000 });
@@ -274,10 +238,7 @@ test('菜单项「新建 workbook…」与空状态按钮走同一条路', async
     await rm(root, { recursive: true, force: true });
   });
 
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await app.evaluate(({ dialog }, filePath) => {
     dialog.showSaveDialog = async () => ({ canceled: false, filePath });
@@ -311,10 +272,7 @@ test('新建到非空目录：明确报错、零写入', async (t) => {
     await rm(root, { recursive: true, force: true });
   });
 
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await app.evaluate(({ dialog }, filePath) => {
     dialog.showSaveDialog = async () => ({ canceled: false, filePath });
@@ -343,10 +301,7 @@ test('有未保存改动时新建：开新标签，原标签与它的改动原�
     await rm(root, { recursive: true, force: true });
   });
 
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFixture(app, page, fixture.dir);
   await page.getByTestId('sheet-items').click();

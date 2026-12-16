@@ -8,43 +8,11 @@
  * 5. 引擎原生冻结命令被接管：同样折成 `meta.set`，不绕过写路径。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { checkWorkbook, createFileSystemStorage } from '@sheetdown/workbook';
-import { _electron as electron } from 'playwright';
+import { closeApp, launchApp } from './app.mjs';
 import { createFreezeFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function closeApp(app) {
-  await app
-    .evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    })
-    .catch(() => undefined);
-  await app.close().catch(() => undefined);
-}
-
-async function launch(t) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  t.after(async () => {
-    await closeApp(app);
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 async function openFixture(app, page, dir, sheet = 'grid') {
   await app.evaluate(({ dialog }, target) => {
@@ -194,7 +162,7 @@ test('B3 冻结：视图菜单 → meta.toml 写 2 / 1，保存前磁盘不动�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const first = await launch(t);
+  const first = await launchApp(t);
   const { app, page, pageErrors } = first;
   await openFixture(app, page, fixture.dir);
 
@@ -228,7 +196,7 @@ test('B3 冻结：视图菜单 → meta.toml 写 2 / 1，保存前磁盘不动�
 
   // 真正关掉应用重开：冻结从磁盘 meta.toml 回来，并落到引擎上。
   await closeApp(app);
-  const second = await launch(t);
+  const second = await launchApp(t);
   await openFixture(second.app, second.page, fixture.dir);
   await waitFreeze(second.page, 2, 1);
   assert.deepEqual(second.pageErrors, []);
@@ -240,7 +208,7 @@ test('冻结 → 保存 → Ctrl+Z → 再保存：meta.toml 字节与冻结前�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
   const before = await fixture.gridMetaBytes();
 
@@ -276,7 +244,7 @@ test('冻结后在上方插入两行：freeze_rows 跟着重映射成 4，落盘
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   await selectCell(page, 'B3', 2, 1);
@@ -308,7 +276,7 @@ test('A1 时禁用；右键菜单可用；切换 sheet 各用各的 meta.toml，
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   // 刚打开时选区在 A1：上方没有行、左侧没有列 → 原生菜单与右键菜单都不可用。
@@ -372,7 +340,7 @@ test('引擎原生冻结命令被接管：同样折成 meta.set，取消冻结�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
   const before = await fixture.gridMetaBytes();
 

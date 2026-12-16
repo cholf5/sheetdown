@@ -11,33 +11,14 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { numberCell } from '@sheetdown/model';
 import { createFileSystemStorage, openWorkbook, writeWorkbook } from '@sheetdown/workbook';
 import { importXlsxFile } from '@sheetdown/xlsx';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createXlsxFixture } from './fixture.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch() {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 /** 选中一个格子并真的键入一段文字（走 Univer 的编辑流程，不直接改模型）。 */
 async function typeInto(page, a1, text) {
@@ -62,16 +43,7 @@ test('导入 → 新标签 → 改格 → 导出（先存后导 / 拒覆盖 / �
     await rm(outRoot, { recursive: true, force: true });
   });
 
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    // 关窗守卫会问"确定丢吗"；一律选"放弃改动"，否则 app.close() 会被拦下。
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   // 原生选文件框没法脚本化：按 properties 区分"选 xlsx"与"选父目录"
   await app.evaluate(

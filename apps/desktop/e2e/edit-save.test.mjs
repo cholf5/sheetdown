@@ -11,17 +11,10 @@
  * 外加一条粒度断言：粘贴一块 2×3 只交出一笔事务（`probe.transactions()` 只 +1）。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
 
 /** 物理行切分：`\n` 是行终符的分界，`\r` 留在行内（这样 CRLF / LF 的区别不会被吞掉）。 */
 function physicalLines(bytes) {
@@ -49,19 +42,6 @@ function assertOnlyLineChanged(before, after, changedIndex) {
     }
     assert.deepEqual(right[index], left[index], `第 ${index + 1} 行必须逐字节不变`);
   }
-}
-
-async function launch() {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
 }
 
 async function openFixture(app, page, dir) {
@@ -97,16 +77,9 @@ test('编辑 → 脏 → Ctrl+S → 磁盘上只有那一行变了（CRLF）', a
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    // 关窗守卫也会问“确定丢吗”；一律选“放弃改动”，否则 app.close() 会被拦下。
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
+  // 这条用例断言的是**产品行为**：脏着关必须确认。所以显式关掉测试模式（确认框被桩替代，不会卡）；
+  // 测试模式下"不确认直接关"由 e2e-mode.test.mjs 单独验。
+  const { app, page, pageErrors } = await launchApp(t, { env: { SHEETDOWN_E2E: '' } });
 
   await openFixture(app, page, fixture.dir);
 
@@ -215,16 +188,7 @@ test('编辑 → 保存：BOM 不被吞、其余行逐字节不变（BOM fixture
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    // 关窗守卫也会问“确定丢吗”；一律选“放弃改动”，否则 app.close() 会被拦下。
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFixture(app, page, fixture.dir);
   const opened = await fixture.data();

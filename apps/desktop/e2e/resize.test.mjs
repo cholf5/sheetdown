@@ -13,40 +13,16 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createResizeFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
 const repoRoot = path.resolve(here, '../../..');
 const cliBin = path.join(repoRoot, 'packages', 'cli', 'dist', 'bin.js');
-const require = createRequire(import.meta.url);
-
-async function launch(t) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  t.after(async () => {
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 async function openFixture(app, page, dir) {
   await app.evaluate(({ dialog }, target) => {
@@ -132,7 +108,7 @@ test('拖 B 列右边界：拖拽中 0 笔、松手 1 笔，磁盘只多一条 B
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   const before = {
@@ -179,7 +155,7 @@ test('拖拽中按 Esc：宽度回到起始、无脏标记、磁盘与事务计�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   const before = {
@@ -212,7 +188,7 @@ test('拖到 5px：钳到 12px 并提示一次，保存后 sd check 仍然 0 err
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   const before = { style: await fixture.style() };
@@ -242,7 +218,7 @@ test('拖第 2 行下边界：写 2:2 { height }，与改单元格值互不干�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   const before = { style: await fixture.style(), data: await fixture.data() };

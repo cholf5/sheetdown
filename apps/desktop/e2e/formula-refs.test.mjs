@@ -10,34 +10,14 @@
  * 跳转必须只是视图动作：不产生事务、不改 dirty、不进撤销栈、不改 revision。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import {
   createCleanFormulaRefsFixtureWorkbook,
   createCrossSheetCycleFixtureWorkbook,
   createFormulaRefCycleFixtureWorkbook,
   createMissingSheetRefFixtureWorkbook,
 } from './fixture.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch() {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 async function openWorkbook(app, page, dir, sheet) {
   await app.evaluate(({ dialog }, target) => {
@@ -75,24 +55,12 @@ async function viewState(page) {
   });
 }
 
-async function closeApp(app) {
-  await app
-    .evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    })
-    .catch(() => undefined);
-  await app.close();
-}
-
 test('引用不存在的 Sheet9!A1：诊断点名公式与坐标；点击不跳并说清楚', async (t) => {
   const fixture = await createMissingSheetRefFixtureWorkbook();
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir, 'calc');
   await waitSettled(page);
@@ -133,10 +101,7 @@ test('自引用与两格循环：两条诊断都在；点击跳到对应格且�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir, 'calc');
   await waitSettled(page);
@@ -181,10 +146,7 @@ test('跨表循环：点击诊断切到被引用的表并选中被引用的格',
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir, 'calc');
   await waitSettled(page);
@@ -222,10 +184,7 @@ test('一切正常的工作簿：一条引用类诊断都没有（防误报）',
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir, 'My Sheet');
   await waitSettled(page);

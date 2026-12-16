@@ -10,38 +10,10 @@
  * 6. 样式不一致的多选显示混合态，不谎报成已按下。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createStyleEditFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch(t) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  t.after(async () => {
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 async function openFixture(app, page, dir) {
   await app.evaluate(({ dialog }, target) => {
@@ -118,7 +90,7 @@ test('选中 B2 点加粗：style.css 只追加一条规则，保存字节对', 
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   const before = await fixture.style();
@@ -142,7 +114,7 @@ test('字体色色板：选一格 → 点预设色 → 保存后只多一条颜�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   const before = await fixture.style();
@@ -169,7 +141,7 @@ test('加粗按钮反射生效样式：按下 → 取消后回到未按下', asy
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   assert.equal(await pressedOf(page, 'style-bold'), 'false', '初始不是按下态');
@@ -194,7 +166,7 @@ test('多选一块点字号加：整块都变，保存后是一条矩形规则',
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   await dragCells(page, 'B2', 'C3');
@@ -233,7 +205,7 @@ test('点完按钮选区还在、焦点还在网格：接着敲字落进原格',
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   await page.getByTestId('grid').click({ position: { x: 40, y: 40 } });
@@ -268,7 +240,7 @@ test('样式不一致的多选显示混合态，不谎报成已按下', async (t
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   // 只把 B2 加粗，然后把 B2:C2 一起选上。

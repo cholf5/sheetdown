@@ -11,46 +11,13 @@
  */
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { closeApp, launchApp } from './app.mjs';
 import { createWorkspaceSearchBulkFixture, createWorkspaceSearchFixture } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 import { waitForSelection, waitForStatus, waitForWorkbookTitle } from './wait.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch(userDataDir) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-    env: {
-      ...process.env,
-      SHEETDOWN_USER_DATA_DIR: userDataDir,
-      SHEETDOWN_LOCALE: 'zh-CN',
-    },
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
-
-async function closeApp(app) {
-  await app
-    .evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    })
-    .catch(() => undefined);
-  await app.close();
-}
 
 async function newUserData() {
   return mkdtemp(path.join(tmpdir(), 'sheetdown-search-userdata-'));
@@ -99,7 +66,9 @@ async function waitForCountText(page, text, timeout = 20_000) {
 test('搜索命中两个 workbook，点击跳到正确的 sheet / 格子', async (t) => {
   const fixture = await createWorkspaceSearchFixture();
   const userData = await newUserData();
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
     await closeApp(app).catch(() => undefined);
     await fixture.cleanup();
@@ -148,7 +117,9 @@ test('搜索命中两个 workbook，点击跳到正确的 sheet / 格子', async
 test('区分大小写开关影响命中数；无命中给人话', async (t) => {
   const fixture = await createWorkspaceSearchFixture();
   const userData = await newUserData();
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
     await closeApp(app).catch(() => undefined);
     await fixture.cleanup();
@@ -182,7 +153,9 @@ test('区分大小写开关影响命中数；无命中给人话', async (t) => {
 test('超过 500 条：显示截断文案，面板不卡死、能关掉', async (t) => {
   const fixture = await createWorkspaceSearchBulkFixture();
   const userData = await newUserData();
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
     await closeApp(app).catch(() => undefined);
     await fixture.cleanup();
@@ -212,7 +185,9 @@ test('超过 500 条：显示截断文案，面板不卡死、能关掉', async 
 test('没有工作区 / 空工作区：都是人话提示，不弹空面板、不崩', async (t) => {
   const emptyRoot = await mkdtemp(path.join(tmpdir(), 'sheetdown-search-empty-workspace-'));
   const userData = await newUserData();
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
     await closeApp(app).catch(() => undefined);
     await rm(emptyRoot, { recursive: true, force: true });

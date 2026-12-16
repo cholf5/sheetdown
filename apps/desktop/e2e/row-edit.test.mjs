@@ -7,39 +7,11 @@
  * 4. 删除被公式引用的行 → 命令被取消、磁盘零变化、状态栏说清是哪个公式。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { checkWorkbook, createFileSystemStorage } from '@sheetdown/workbook';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createRowEditFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch(t) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  t.after(async () => {
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 async function openFixture(app, page, dir) {
   await app.evaluate(({ dialog }, target) => {
@@ -114,7 +86,7 @@ async function menuRowAction(page, command, rowIndex) {
 test('在第 2 行前插 2 行：data.tsv 行序、style.css 选择器、formula.tsv 坐标都对', async (t) => {
   const fixture = await createRowEditFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   // 选中第 2、3 两行（0 起算 1 起、2 行）→ 右键"在上方插入行": 在第 2 行前插 2 行
@@ -155,7 +127,7 @@ test('在第 2 行前插 2 行：data.tsv 行序、style.css 选择器、formula
 test('删中间一行：后面上移、样式收缩 / 丢弃、公式重指向正确', async (t) => {
   const fixture = await createRowEditFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   assert.equal(await probe(page, 'selectRows', 2, 1), true);
@@ -187,7 +159,7 @@ test('插入 → 保存 → Ctrl+Z → 保存：三个文件字节与操作前�
   // 带上一条跨过插入点的区间公式（=SUM(A1:A3)）：插入时会展开成 A1:A5，撤销仍必须把原文爻回去。
   const fixture = await createRowEditFixtureWorkbook({ rangeFormula: true });
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
   const before = await fixture.bytes();
 
@@ -216,7 +188,7 @@ test('插入 → 保存 → Ctrl+Z → 保存：三个文件字节与操作前�
 test('删除被公式引用的行：命令被取消、磁盘零变化、提示说清是哪个公式', async (t) => {
   const fixture = await createRowEditFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
   const before = await fixture.bytes();
 

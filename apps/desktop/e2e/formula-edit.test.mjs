@@ -10,39 +10,12 @@
  * 6. 敲 `=A2*`（写不对的公式）→ 不写源、不改值，只提示。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { checkWorkbook, createFileSystemStorage } from '@sheetdown/workbook';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createFormulaEditFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 import { waitFor, waitForSelection, waitForSnapshotCell, waitForSnapshotFormula } from './wait.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch() {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  try {
-    await page.getByTestId('welcome').waitFor({ timeout: 40_000 });
-  } catch (error) {
-    // 进程已经起来、界面却没就绪：先把 Electron 关掉再抛。否则它会一直挂在 event loop 上，
-    // 一个失败的用例会把整条 `node --test` 拖成永不退出（比红更难查）。
-    await app.close().catch(() => undefined);
-    throw error;
-  }
-  return { app, page, pageErrors };
-}
 
 /** 按下 Ctrl/Cmd+S，并等到主进程把改动真的写完（快照的 dirty 清空 = 落盘成功）。 */
 async function save(page) {
@@ -122,24 +95,12 @@ async function typeInto(page, a1, text) {
   await page.keyboard.press('Enter');
 }
 
-function closeGuard(app) {
-  return app
-    .evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    })
-    .catch(() => undefined);
-}
-
 test('敲公式 → 保存：data.tsv 是算出来的值，formula.tsv 多一行，check 0 error', async (t) => {
   const fixture = await createFormulaEditFixtureWorkbook();
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('C2')), null);
@@ -181,11 +142,7 @@ test('敲公式后 Ctrl+Z：值回原样，保存后仍是上一次的源（没�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('C2')), 200);
@@ -235,11 +192,7 @@ test('把公式格改成普通值：条目消失、值是 5，同表另一条公
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('C2')), 200);
@@ -272,11 +225,7 @@ test('按 Delete 删公式格：值空、条目消失；formula.tsv 变空就整
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('C2')), 200);
@@ -312,11 +261,7 @@ test('先敲公式、再改被引用的 A2：C3 自动重算，保存后两个�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   await typeInto(page, 'C3', '=A2*2');
@@ -354,11 +299,7 @@ test('写不对的公式（=A2*）：不写源、不改值，只提示', async (
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   await typeInto(page, 'C2', '=A2*');

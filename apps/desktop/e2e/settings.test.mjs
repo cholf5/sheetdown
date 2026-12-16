@@ -11,48 +11,19 @@
  */
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { closeApp, launchApp } from './app.mjs';
 import { createFixtureWorkbook } from './fixture.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
 const PRIMARY = process.platform === 'darwin' ? '⌘' : 'Ctrl';
 const desktopVersion = JSON.parse(
   await readFile(path.join(desktopDir, 'package.json'), 'utf8'),
 ).version;
-
-async function launch(userDataDir) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-    env: {
-      ...process.env,
-      SHEETDOWN_USER_DATA_DIR: userDataDir,
-      SHEETDOWN_LOCALE: 'zh-CN',
-    },
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
-
-async function closeApp(app) {
-  await app
-    .evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    })
-    .catch(() => undefined);
-  await app.close();
-}
 
 /** 点一个原生菜单项（与用户点菜单同一条点击路径）。 */
 async function clickMenu(app, id) {
@@ -130,7 +101,9 @@ test('设置页：切自动保存写 settings.json，重开应用仍保持', asy
     await rm(userData, { recursive: true, force: true });
   });
 
-  let launched = await launch(userData);
+  let launched = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   app = launched.app;
   const page = launched.page;
 
@@ -158,7 +131,9 @@ test('设置页：切自动保存写 settings.json，重开应用仍保持', asy
   // 重开应用：设置从 settings.json 读回来，设置页显示同一个值。
   await closeApp(app);
   app = null;
-  launched = await launch(userData);
+  launched = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   app = launched.app;
   const reopened = launched.page;
   await reopened.keyboard.press('Control+Comma');
@@ -174,7 +149,9 @@ test('设置页：切自动保存写 settings.json，重开应用仍保持', asy
 
 test('设置页切换语言：界面 / 菜单立即变，且只有一份状态', async (t) => {
   const userData = await mkdtemp(path.join(tmpdir(), 'sheetdown-settings-locale-e2e-'));
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
     await closeApp(app);
     await rm(userData, { recursive: true, force: true });
@@ -219,7 +196,9 @@ test('设置页切换语言：界面 / 菜单立即变，且只有一份状态',
 
 test('快捷键一览：从命令元数据生成，Ctrl+S / Ctrl+F / Ctrl+P 在正确分组', async (t) => {
   const userData = await mkdtemp(path.join(tmpdir(), 'sheetdown-shortcuts-e2e-'));
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
     await closeApp(app);
     await rm(userData, { recursive: true, force: true });
@@ -263,7 +242,9 @@ test('快捷键一览：从命令元数据生成，Ctrl+S / Ctrl+F / Ctrl+P 在�
 test('Esc 关掉设置 / 快捷键浮层后，焦点回网格可以继续打字', async (t) => {
   const fixture = await createFixtureWorkbook();
   const userData = await mkdtemp(path.join(tmpdir(), 'sheetdown-settings-focus-e2e-'));
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
     await closeApp(app);
     await fixture.cleanup();

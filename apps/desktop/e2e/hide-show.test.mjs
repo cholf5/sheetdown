@@ -11,41 +11,17 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createVisibilityFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 import { waitForDirtyUnit, waitForSnapshotCell, waitForTransactions } from './wait.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
 const repoRoot = path.resolve(here, '../../..');
 const cliBin = path.join(repoRoot, 'packages', 'cli', 'dist', 'bin.js');
-const require = createRequire(import.meta.url);
-
-async function launch(t) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  t.after(async () => {
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 async function openFixture(app, page, dir) {
   await app.evaluate(({ dialog }, target) => {
@@ -113,7 +89,7 @@ test('隐藏列：坐标不漂、连按两次幂等、磁盘只多一条 B:B 规
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   const before = {
@@ -217,7 +193,7 @@ test('隐藏 B 列后改 C2：保存后 data.tsv 只有那一行变，改的是 
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   const beforeData = await fixture.data();
@@ -292,7 +268,7 @@ test('隐藏行：3:3 写盘；隐藏之后仍然能重新选中它并取消隐�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   const before = await fixture.style();

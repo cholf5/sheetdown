@@ -13,31 +13,11 @@
  * 9. 跨表点选：点侧栏 Sheet2 / `My Sheet` → 点 A2 → 插入 `Sheet2!A2` / `'My Sheet'!A2`。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { checkWorkbook, createFileSystemStorage } from '@sheetdown/workbook';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createFormulaClickFixtureWorkbook, createFormulaEditFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch() {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 40_000 });
-  return { app, page, pageErrors };
-}
 
 /** 轮询一个**异步**判据（`waitForFunction` 不会等 Promise）。 */
 async function waitFor(page, predicate, arg = null, timeout = 40_000) {
@@ -191,24 +171,12 @@ async function waitForBar(page, value) {
   );
 }
 
-function closeGuard(app) {
-  return app
-    .evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    })
-    .catch(() => undefined);
-}
-
 test('栏里输入 hello → Enter → 保存：data.tsv 字节对，轮询不盖掉草稿', async (t) => {
   const fixture = await createFormulaEditFixtureWorkbook();
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   await selectCell(page, 'B2');
@@ -245,11 +213,7 @@ test('栏里输入 =A2*2 → 保存：formula.tsv 有条目、值算对', async 
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   await selectCell(page, 'C2');
@@ -279,11 +243,7 @@ test('编辑后 Esc：磁盘零变化、dirty 不变、没有事务', async (t) 
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   const dataBefore = await fixture.dataText();
@@ -329,11 +289,7 @@ test('编辑中点栏外（状态栏）：失焦仍放弃草稿，原格字节�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   const dataBefore = await fixture.dataText();
@@ -373,11 +329,7 @@ test('IME：组合中的 Enter 不提交，组合结束后再按才落盘', asyn
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   await selectCell(page, 'B2');
@@ -428,11 +380,7 @@ test("前导 '：栏里敲 '=A2*2 落成文本（FORCE_STRING 来自引擎的格
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   await selectCell(page, 'C2');
@@ -472,11 +420,7 @@ test('同表点选：= 之后点 A2 插入引用，草稿与光标都在；提�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   await selectCell(page, 'C2');
@@ -523,11 +467,7 @@ test('拖选区间：=SUM( 之后拖 A2:B3 插入区间；提交后值算对、�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   await selectCell(page, 'C2');
@@ -562,11 +502,7 @@ test("跨表点选：点侧栏后点格插入 Sheet2!A2 / 'My Sheet'!A2，草稿
   });
   const sheet2Before = await fixture.sheetBytes('Sheet2');
   const mySheetBefore = await fixture.sheetBytes('My Sheet');
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   await selectCell(page, 'C2');

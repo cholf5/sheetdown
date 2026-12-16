@@ -8,39 +8,11 @@
  * 5. 插在表尾（at >= 最大列数）→ 拒绝并提示用「末尾加列」。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { checkWorkbook, createFileSystemStorage } from '@sheetdown/workbook';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createColumnEditFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch(t) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  t.after(async () => {
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 async function openFixture(app, page, dir) {
   await app.evaluate(({ dialog }, target) => {
@@ -124,7 +96,7 @@ async function menuColumnAction(page, command, colIndex) {
 test('中间插 2 列：data.tsv 每行对齐、style.css 列选择器、formula.tsv 列坐标都对', async (t) => {
   const fixture = await createColumnEditFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   // 选中 B、C 两列 → 右键"在左侧插入列"：在 B 前插 2 列
@@ -171,7 +143,7 @@ test('中间插 2 列：data.tsv 每行对齐、style.css 列选择器、formula
 test('删中间一列：后面左移、样式收缩 / 丢弃、公式列坐标与引用重指向', async (t) => {
   const fixture = await createColumnEditFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   assert.equal(await probe(page, 'selectColumns', 1, 1), true);
@@ -209,7 +181,7 @@ test('插列 → 保存 → Ctrl+Z → 保存：三个文件字节与操作前�
   // 带上一条跨过插入点的整列区间公式（=COUNTA(A1:B1)）：插列时展开，撤销要把原文爻回去。
   const fixture = await createColumnEditFixtureWorkbook({ rangeFormula: true });
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
   const before = await fixture.bytes();
 
@@ -238,7 +210,7 @@ test('插列 → 保存 → Ctrl+Z → 保存：三个文件字节与操作前�
 test('删除被公式引用的列：命令取消、磁盘零变化、提示点名公式', async (t) => {
   const fixture = await createColumnEditFixtureWorkbook({ referencingColB: true });
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
   const before = await fixture.bytes();
 
@@ -269,7 +241,7 @@ test('删除被公式引用的列：命令取消、磁盘零变化、提示点�
 test('插在表尾被拒：命令取消、磁盘零变化、提示用「末尾加列」', async (t) => {
   const fixture = await createColumnEditFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
   const before = await fixture.bytes();
 

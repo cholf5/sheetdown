@@ -10,30 +10,10 @@
  * 所有断言都直读磁盘核对"确实还没写"。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createLiveDiagnosticsFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch() {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 async function openWorkbook(app, page, dir, sheet) {
   await app.evaluate(({ dialog }, target) => {
@@ -48,15 +28,6 @@ async function openWorkbook(app, page, dir, sheet) {
   await page.waitForFunction(() => window.sheetdownProbe?.recalc()?.pending === false, null, {
     timeout: 30_000,
   });
-}
-
-async function closeApp(app) {
-  await app
-    .evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    })
-    .catch(() => undefined);
-  await app.close();
 }
 
 async function typeInto(page, a1, text) {
@@ -115,8 +86,7 @@ const schemaMismatch = (page) =>
 test('改一格违反 schema：不保存就在面板看到，点击能定位', async (t) => {
   const fixture = await createLiveDiagnosticsFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch();
-  t.after(() => closeApp(app));
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir, 'items');
   const diskBefore = await fixture.itemsData();
@@ -147,8 +117,7 @@ test('改一格违反 schema：不保存就在面板看到，点击能定位', a
 test('Ctrl+Z 撤销回合规值：诊断即时消失，回到磁盘诊断', async (t) => {
   const fixture = await createLiveDiagnosticsFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch();
-  t.after(() => closeApp(app));
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir, 'items');
   const diskBefore = await fixture.itemsData();
@@ -181,8 +150,7 @@ test('Ctrl+Z 撤销回合规值：诊断即时消失，回到磁盘诊断', asyn
 test('公式改到不存在的表：不保存就看到 ref-sheet-missing，磁盘不变', async (t) => {
   const fixture = await createLiveDiagnosticsFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch();
-  t.after(() => closeApp(app));
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir, 'calc');
   const diskFormula = await fixture.calcFormula();
@@ -205,8 +173,7 @@ test('公式改到不存在的表：不保存就看到 ref-sheet-missing，磁�
 test('保存后诊断与保存前一致，且没有重复项', async (t) => {
   const fixture = await createLiveDiagnosticsFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch();
-  t.after(() => closeApp(app));
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir, 'items');
   await typeInto(page, 'A2', 'oops');

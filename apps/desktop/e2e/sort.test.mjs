@@ -11,38 +11,10 @@
  * 7. 排序后选区落到排序列的第一个数据行（不悬空）。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createSortFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch(t) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  t.after(async () => {
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 async function openFixture(app, page, dir) {
   await app.evaluate(({ dialog }, target) => {
@@ -128,7 +100,7 @@ async function sortViaToolbar(page, direction) {
 test('按数字列升序：data.tsv 行序对、表头未动；行高 / 隐藏 / 跨行规则拆开后跟着行走', async (t) => {
   const fixture = await createSortFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   await sortViaToolbar(page, 'asc');
@@ -163,7 +135,7 @@ test('按数字列升序：data.tsv 行序对、表头未动；行高 / 隐藏 /
 test('降序 + 空白排最后', async (t) => {
   const fixture = await createSortFixtureWorkbook({ blanks: true });
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   await sortViaToolbar(page, 'desc');
@@ -182,7 +154,7 @@ test('降序 + 空白排最后', async (t) => {
 test('带公式的行排序：formula.tsv 坐标跟着行走，重开之后值按公式重算正确', async (t) => {
   const fixture = await createSortFixtureWorkbook({ withFormulas: true });
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   await sortViaToolbar(page, 'asc');
@@ -218,7 +190,7 @@ test('带公式的行排序：formula.tsv 坐标跟着行走，重开之后值�
 test('排序 → 保存 → Ctrl+Z → 保存：三个文件字节完全回到排序前', async (t) => {
   const fixture = await createSortFixtureWorkbook({ withFormulas: true });
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
   const before = await fixture.bytes();
 
@@ -243,7 +215,7 @@ test('排序 → 保存 → Ctrl+Z → 保存：三个文件字节完全回到�
 test('有筛选时拒绝排序：先清除筛选，磁盘零变化', async (t) => {
   const fixture = await createSortFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
   const before = await fixture.bytes();
 
@@ -278,7 +250,7 @@ test('有筛选时拒绝排序：先清除筛选，磁盘零变化', async (t) =
 test('范围外公式引用了被排序的行：确认框列出数量与例子；取消则磁盘零变化', async (t) => {
   const fixture = await createSortFixtureWorkbook({ outsideReference: true });
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
   const before = await fixture.bytes();
 
@@ -303,7 +275,7 @@ test('范围外公式引用了被排序的行：确认框列出数量与例子�
 test('排序之后选区落到排序列的第一个数据行（不悬空）', async (t) => {
   const fixture = await createSortFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   await sortViaToolbar(page, 'asc');

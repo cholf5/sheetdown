@@ -7,39 +7,11 @@
  * 4. 拖到末行下方超出 extent → 整笔拒绝、磁盘零变化、提示先加行。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { checkWorkbook, createFileSystemStorage } from '@sheetdown/workbook';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createFillFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch(t) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  t.after(async () => {
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 40_000 });
-  return { app, page, pageErrors };
-}
 
 async function openFixture(app, page, dir) {
   await app.evaluate(({ dialog }, target) => {
@@ -138,7 +110,7 @@ async function dragFill(page, sourceA1, targetA1) {
 test('一列公式 =A2*2 往下拖 3 行：formula.tsv 四行逐行正确、值重算对', async (t) => {
   const fixture = await createFillFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   const beforeTx = await probe(page, 'transactions');
@@ -205,7 +177,7 @@ test('一列公式 =A2*2 往下拖 3 行：formula.tsv 四行逐行正确、值�
 test('拖拽带绝对引用 =$B$1*A2：绝对部分不动、相对部分跟着走', async (t) => {
   const fixture = await createFillFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   assert.equal(await probe(page, 'select', 'D2'), true);
@@ -241,7 +213,7 @@ test('填充后 Ctrl+Z 一步撤回，保存后三件套字节与拖拽前完全
     style: await fixture.styleBytes(),
     formula: await fixture.formulaBytes(),
   };
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   assert.equal(await probe(page, 'select', 'C2'), true);
@@ -288,7 +260,7 @@ test('拖到末行下方超出 extent：整笔拒绝、磁盘零变化、提示�
     style: await fixture.styleBytes(),
     formula: await fixture.formulaBytes(),
   };
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   assert.equal(await probe(page, 'select', 'C5'), true);

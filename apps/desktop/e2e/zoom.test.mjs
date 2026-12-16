@@ -13,38 +13,10 @@
  *    50% / 200% 到边界按钮置灰。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createZoomFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch(t) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  t.after(async () => {
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 40_000 });
-  return { app, page, pageErrors };
-}
 
 async function openFixture(app, page, dir, sheet = 'grid') {
   await app.evaluate(({ dialog }, target) => {
@@ -130,7 +102,7 @@ async function dragFill(page, sourceA1, targetA1) {
 test('状态栏放大到 150%：引擎比例与网格几何都变了，磁盘零变化、dirty 不变', async (t) => {
   const fixture = await createZoomFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   const before = await fixture.bytes();
@@ -190,7 +162,7 @@ test('状态栏放大到 150%：引擎比例与网格几何都变了，磁盘零
 test('150% 下点 C4：选区落在点的那一格（命中偏移 = 0）', async (t) => {
   const fixture = await createZoomFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   await zoomTo(page, 150);
@@ -220,7 +192,7 @@ test('150% 下点 C4：选区落在点的那一格（命中偏移 = 0）', async
 test('150% 下拖填充柄 C2 → C5：公式逐行正确、只产生一笔事务', async (t) => {
   const fixture = await createZoomFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   await zoomTo(page, 150);
@@ -260,7 +232,7 @@ test('切 sheet 与切标签：缩放分别保持、互不串（每个标签一�
     await first.cleanup();
     await second.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, first.dir);
   await zoomTo(page, 150);
   await waitFor(page, () => window.sheetdownProbe.zoom() === 1.5);
@@ -313,7 +285,7 @@ test('切 sheet 与切标签：缩放分别保持、互不串（每个标签一�
 test('150% 下冻结的行照样点得准；列宽拖拽按场景像素增长', async (t) => {
   const fixture = await createZoomFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   await zoomTo(page, 150);
@@ -383,7 +355,7 @@ test('150% 下冻结的行照样点得准；列宽拖拽按场景像素增长', 
 test('快捷键：Ctrl+= 放大、Ctrl+- 缩小、Ctrl+Alt+0 重置；Ctrl+0 仍是隐藏列；50% / 200% 到边界置灰', async (t) => {
   const fixture = await createZoomFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   // 焦点给网格：快捷键走应用的捕获阶段，但别让指针停在某个按钮上。

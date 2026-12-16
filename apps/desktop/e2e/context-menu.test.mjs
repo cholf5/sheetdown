@@ -19,38 +19,10 @@
  * 上，因此两条入口共用同一个判据。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { closeApp, launchApp } from './app.mjs';
 import { createContextMenuFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch(t) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  t.after(async () => {
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 async function openFixture(app, page, dir) {
   await app.evaluate(({ dialog }, target) => {
@@ -193,7 +165,7 @@ async function pasteAt(page, a1) {
   await clickMenuItem(page, 'edit.paste');
 }
 
-const statusText = (page) =>
+const _statusText = (page) =>
   page.evaluate(() => document.querySelector('[data-testid="status"]')?.textContent ?? '');
 
 const cellText = (page, a1) => page.evaluate((cell) => window.sheetdownProbe.cell(cell), a1);
@@ -201,7 +173,7 @@ const cellText = (page, a1) => page.evaluate((cell) => window.sheetdownProbe.cel
 test('单元格右键：菜单项齐全、禁用态对；菜单不抢焦点，Esc 关闭并把焦点还给网格', async (t) => {
   const fixture = await createContextMenuFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   assert.equal(await probe(page, 'select', 'A2'), true);
@@ -302,7 +274,7 @@ test('单元格右键：菜单项齐全、禁用态对；菜单不抢焦点，Es
 test('多选之后右键：点在选区内选区不动，点在外面选区移到那一格', async (t) => {
   const fixture = await createContextMenuFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   assert.equal(await probe(page, 'selectRange', 'A2:B3'), true);
@@ -329,7 +301,7 @@ test('多选之后右键：点在选区内选区不动，点在外面选区移�
 test('右键「清除内容」：一笔事务；保存后 data.tsv 字节对', async (t) => {
   const fixture = await createContextMenuFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   const before = await probe(page, 'transactions');
@@ -352,7 +324,7 @@ test('右键「清除内容」：一笔事务；保存后 data.tsv 字节对', a
 test('右键插行 / 删行：保存后字节对；删掉插入的空行后逐字节回到原样', async (t) => {
   const fixture = await createContextMenuFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
   const original = await fixture.data();
 
@@ -394,7 +366,7 @@ test('右键升序：确认框与工具栏同一套；最终字节与工具栏�
   const viaToolbar = await createContextMenuFixtureWorkbook();
   t.after(async () => viaToolbar.cleanup());
   {
-    const { app, page, pageErrors } = await launch(t);
+    const { app, page, pageErrors } = await launchApp(t);
     await openFixture(app, page, viaToolbar.dir);
     await probe(page, 'select', 'A2');
     await page.getByTestId('sort-ascending').click();
@@ -409,13 +381,13 @@ test('右键升序：确认框与工具栏同一套；最终字节与工具栏�
     await settle(page);
     await save(page);
     assert.deepEqual(pageErrors, []);
-    await app.close();
+    await closeApp(app);
   }
 
   // 再跑一遍右键菜单：确认框要说同样的数量，最终字节逐字节一致。
   const viaMenu = await createContextMenuFixtureWorkbook();
   t.after(async () => viaMenu.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, viaMenu.dir);
   assert.equal(await probe(page, 'select', 'A2'), true);
   await page.waitForTimeout(200);
@@ -447,7 +419,7 @@ test('右键升序：确认框与工具栏同一套；最终字节与工具栏�
 test('粘贴非法公式：零事务、磁盘不变、状态栏有提示', async (t) => {
   const fixture = await createContextMenuFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
   await installMemoryClipboard(page);
 
@@ -487,7 +459,7 @@ test('粘贴非法公式：零事务、磁盘不变、状态栏有提示', async
 test('粘贴合语法公式：正常落地，保存后 formula.tsv 与值都对', async (t) => {
   const fixture = await createContextMenuFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
   await installMemoryClipboard(page);
 
@@ -514,7 +486,7 @@ test('粘贴合语法公式：正常落地，保存后 formula.tsv 与值都对'
 test('粘贴普通文本块：一笔事务，保存后字节对', async (t) => {
   const fixture = await createContextMenuFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
   await installMemoryClipboard(page);
 

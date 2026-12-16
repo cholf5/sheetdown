@@ -12,45 +12,12 @@
  */
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { closeApp, launchApp } from './app.mjs';
 import { createWorkspaceFixture } from './fixture.mjs';
 import { waitForWorkbookTitle } from './wait.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch(userDataDir) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-    env: {
-      ...process.env,
-      SHEETDOWN_USER_DATA_DIR: userDataDir,
-      SHEETDOWN_LOCALE: 'zh-CN',
-    },
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
-
-async function closeApp(app) {
-  await app
-    .evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    })
-    .catch(() => undefined);
-  await app.close();
-}
 
 /** 把原生选目录框换成固定返回值。 */
 async function stubOpenDialog(app, target) {
@@ -84,7 +51,9 @@ async function cleanupApp(t, app, userData, fixture) {
 test('打开工作区：树只显示预期节点，跳过项确实不在；右键可复制路径', async (t) => {
   const fixture = await createWorkspaceFixture();
   const userData = await newUserData();
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   await cleanupApp(t, app, userData, fixture);
 
   await openWorkspaceThroughMenu(app, page, fixture.workspace);
@@ -145,7 +114,9 @@ test('打开工作区：树只显示预期节点，跳过项确实不在；右�
 test('展开 → 点 workbook 开标签；同一个再点不重复开', async (t) => {
   const fixture = await createWorkspaceFixture();
   const userData = await newUserData();
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   await cleanupApp(t, app, userData, fixture);
 
   await openWorkspaceThroughMenu(app, page, fixture.workspace);
@@ -185,7 +156,9 @@ test('展开 → 点 workbook 开标签；同一个再点不重复开', async (t
 test('磁盘上新建 workbook 目录 → 刷新后出现在树里', async (t) => {
   const fixture = await createWorkspaceFixture();
   const userData = await newUserData();
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   await cleanupApp(t, app, userData, fixture);
 
   await openWorkspaceThroughMenu(app, page, fixture.workspace);
@@ -207,7 +180,9 @@ test('磁盘上新建 workbook 目录 → 刷新后出现在树里', async (t) =
 test('普通文件 / 不存在的路径：明确报错，不崩', async (t) => {
   const fixture = await createWorkspaceFixture();
   const userData = await newUserData();
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   await cleanupApp(t, app, userData, fixture);
 
   const file = path.join(fixture.workspace, 'alpha', 'index.sd');
@@ -239,7 +214,9 @@ test('普通文件 / 不存在的路径：明确报错，不崩', async (t) => {
 test('重启后自动恢复上次工作区，但不自动打开 workbook', async (t) => {
   const fixture = await createWorkspaceFixture();
   const userData = await newUserData();
-  let current = await launch(userData);
+  let current = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
     await closeApp(current.app).catch(() => undefined);
     await fixture.cleanup();
@@ -250,7 +227,9 @@ test('重启后自动恢复上次工作区，但不自动打开 workbook', async
   await current.page.getByTestId('workspace-node-alpha').waitFor({ timeout: 15_000 });
   await closeApp(current.app);
 
-  current = await launch(userData);
+  current = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   await current.page.getByTestId('workspace-node-alpha').waitFor({ timeout: 30_000 });
   assert.equal(await current.page.getByTestId('workspace-path').count(), 1);
   assert.equal(await current.page.locator('[data-tab-dir]').count(), 0);

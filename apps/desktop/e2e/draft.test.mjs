@@ -8,57 +8,18 @@
  */
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { closeApp, launchApp } from './app.mjs';
 import { createFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
 
 async function newUserData() {
   return mkdtemp(path.join(tmpdir(), 'sheetdown-draft-e2e-'));
 }
 
-async function launch(userData) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-    env: { ...process.env, SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
-
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function closeQuietly(app) {
-  // 脏标签的关窗守卫会弹确认框；一律选“放弃改动”，否则 close 会被拦下。
-  // 每一步都有上限：用例断言失败时 app 可能已经半死，teardown 不能把整个 runner 挂住。
-  await Promise.race([
-    app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined),
-    sleep(1500),
-  ]);
-  await Promise.race([app.close().catch(() => undefined), sleep(3000)]);
-  try {
-    app.process().kill('SIGKILL');
-  } catch {
-    // 已经退出就算了。
-  }
-}
 
 /** 模拟崩溃：`app.exit(0)` 立即退出，不跑关窗守卫（也就不会走"放弃改动删草稿"）。 */
 async function crash(app) {
@@ -66,7 +27,8 @@ async function crash(app) {
     app.evaluate(({ app: electronApp }) => electronApp.exit(0)).catch(() => undefined),
     sleep(5000),
   ]);
-  await Promise.race([app.close().catch(() => undefined), sleep(2000)]);
+  // 进程已经自己退了；closeApp 只负责把 Playwright 句柄与可能残留的子进程收干净。
+  await closeApp(app);
 }
 
 async function openFixture(app, page, dir) {
@@ -131,9 +93,11 @@ async function dataText(fixture) {
 }
 
 /** 造一份草稿 + 崩溃的公共前奏。返回 userData。 */
-async function makeCrashedDraft(fixture, value) {
+async function makeCrashedDraft(t, fixture, value) {
   const userData = await newUserData();
-  const { app, page } = await launch(userData);
+  const { app, page } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   await openFixture(app, page, fixture.dir);
   await typeInto(page, 'A2', value);
   await page.getByTestId('dirty-badge').waitFor({ timeout: 15_000 });
@@ -146,9 +110,11 @@ async function makeCrashedDraft(fixture, value) {
 test('改一格等 1.5s：草稿落进 userData/drafts，磁盘不动', async (t) => {
   const fixture = await createFixtureWorkbook();
   const userData = await newUserData();
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
-    await closeQuietly(app);
+    await closeApp(app);
     await fixture.cleanup();
     await rm(userData, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -174,11 +140,13 @@ test('改一格等 1.5s：草稿落进 userData/drafts，磁盘不动', async (t
 
 test('崩溃重开：横幅 → 恢复 → dirty → 保存：磁盘对、草稿删除', async (t) => {
   const fixture = await createFixtureWorkbook();
-  const userData = await makeCrashedDraft(fixture, 'draft-hero');
+  const userData = await makeCrashedDraft(t, fixture, 'draft-hero');
 
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
-    await closeQuietly(app);
+    await closeApp(app);
     await fixture.cleanup();
     await rm(userData, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -217,11 +185,13 @@ test('崩溃重开：横幅 → 恢复 → dirty → 保存：磁盘对、草稿
 
 test('横幅点丢弃：值回到磁盘版、草稿删除', async (t) => {
   const fixture = await createFixtureWorkbook();
-  const userData = await makeCrashedDraft(fixture, 'drop-me');
+  const userData = await makeCrashedDraft(t, fixture, 'drop-me');
 
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
-    await closeQuietly(app);
+    await closeApp(app);
     await fixture.cleanup();
     await rm(userData, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -239,7 +209,7 @@ test('横幅点丢弃：值回到磁盘版、草稿删除', async (t) => {
 
 test('草稿过期（mtime 8 天前）：不再提示，文件被清理', async (t) => {
   const fixture = await createFixtureWorkbook();
-  const userData = await makeCrashedDraft(fixture, 'stale');
+  const userData = await makeCrashedDraft(t, fixture, 'stale');
 
   const [name] = await draftFiles(userData);
   const file = path.join(userData, 'drafts', name);
@@ -248,9 +218,11 @@ test('草稿过期（mtime 8 天前）：不再提示，文件被清理', async 
   await utimes(file, old, old);
   assert.ok((await stat(file)).mtimeMs < info.mtimeMs, 'mtime 应该被改到过去');
 
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
-    await closeQuietly(app);
+    await closeApp(app);
     await fixture.cleanup();
     await rm(userData, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -273,9 +245,11 @@ test('自动保存开启：改一格等 3s，磁盘自己变了', async (t) => {
     `${JSON.stringify({ version: 1, autoSave: true }, null, 2)}\n`,
     'utf8',
   );
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
-    await closeQuietly(app);
+    await closeApp(app);
     await fixture.cleanup();
     await rm(userData, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -296,9 +270,11 @@ test('自动保存开启：改一格等 3s，磁盘自己变了', async (t) => {
 test('自动保存关闭（默认）：等 3s 磁盘不动，草稿还在', async (t) => {
   const fixture = await createFixtureWorkbook();
   const userData = await newUserData();
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
-    await closeQuietly(app);
+    await closeApp(app);
     await fixture.cleanup();
     await rm(userData, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });

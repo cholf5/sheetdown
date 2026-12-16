@@ -12,16 +12,9 @@
  * 外加一条“什么都没发生”的断言：刚打开时没有未保存标记（编辑与保存的链路在 `edit-save.test.mjs`）。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createFixtureWorkbook } from './fixture.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
 
 test('打开 workbook：侧栏 / 单元格 / 诊断 / 冻结', async (t) => {
   const fixture = await createFixtureWorkbook();
@@ -30,18 +23,7 @@ test('打开 workbook：侧栏 / 单元格 / 诊断 / 冻结', async (t) => {
   });
 
   const launched = Date.now();
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  t.after(async () => {
-    await app.close();
-  });
-
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
+  const { app, page, pageErrors } = await launchApp(t);
 
   // 首屏：空状态先出来（还没打开任何 workbook）
   await page.getByTestId('welcome').waitFor({ timeout: 30_000 });

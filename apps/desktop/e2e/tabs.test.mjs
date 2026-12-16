@@ -14,47 +14,12 @@
  */
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 import { waitForApp, waitForWindowTitle, waitForWorkbookTitle } from './wait.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch() {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  try {
-    await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  } catch (error) {
-    // 界面没就绪时先关掉 Electron 再抛：留下的进程会挂住 node --test 的 event loop，
-    // 一条失败的用例就会把整轮 e2e 变成“永不退出”。
-    await app.close().catch(() => undefined);
-    throw error;
-  }
-  return { app, page, pageErrors };
-}
-
-async function closeApp(app) {
-  await app
-    .evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    })
-    .catch(() => undefined);
-  await app.close();
-}
 
 /** 空窗口里打开一本（走空状态按钮，和用户点「打开」同一条路径）。 */
 async function openFirst(app, page, dir) {
@@ -133,10 +98,7 @@ test('开 A 再开 B：两个标签，窗口标题跟活动标签；切标签不
     await b.cleanup();
   });
 
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFirst(app, page, a.dir);
   assert.equal(await page.getByTestId('workbook-title').innerText(), 'book-a');
@@ -173,10 +135,7 @@ test('A 改一格，切到 B 再切回：A 的脏标记 / 值 / 选区还在，B
     await b.cleanup();
   });
 
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFirst(app, page, a.dir);
   await openItems(page);
@@ -221,10 +180,7 @@ test('两个标签各自改一格并分别保存：各自磁盘只改那一行',
     await b.cleanup();
   });
 
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFirst(app, page, a.dir);
   await openItems(page);
@@ -273,10 +229,7 @@ test('A 改一格后撤消：只撤 A 的，B 的改动原样留着', async (t) 
     await b.cleanup();
   });
 
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFirst(app, page, a.dir);
   await openItems(page);
@@ -315,10 +268,9 @@ test('A 脏时关 A 的标签：先确认；取消则什么都不变', async (t)
     await a.cleanup();
   });
 
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  // 这条用例断言的是**产品行为**：脏着关必须确认。所以显式关掉测试模式（确认框被桩替代，不会卡）；
+  // 测试模式下"不确认直接关"由 e2e-mode.test.mjs 单独验。
+  const { app, page, pageErrors } = await launchApp(t, { env: { SHEETDOWN_E2E: '' } });
 
   await openFirst(app, page, a.dir);
   await openItems(page);
@@ -367,10 +319,9 @@ test('A、B 都脏时关窗口：提示里两个工作簿都列出来', async (t
     await b.cleanup();
   });
 
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  // 这条用例断言的是**产品行为**：脏着关必须确认。所以显式关掉测试模式（确认框被桩替代，不会卡）；
+  // 测试模式下"不确认直接关"由 e2e-mode.test.mjs 单独验。
+  const { app, page, pageErrors } = await launchApp(t, { env: { SHEETDOWN_E2E: '' } });
 
   await openFirst(app, page, a.dir);
   await openItems(page);
@@ -429,10 +380,7 @@ test('重复"打开"同一个 workbook：只有一个标签，并且被激活', 
     await b.cleanup();
   });
 
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFirst(app, page, a.dir);
   await openAnother(app, page, b.dir);
@@ -456,10 +404,7 @@ test('筛选条件是每标签自己的：切走再切回来还在，别的标�
     await b.cleanup();
   });
 
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFirst(app, page, a.dir);
   await openItems(page);

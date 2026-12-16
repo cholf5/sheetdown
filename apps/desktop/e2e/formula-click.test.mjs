@@ -14,30 +14,10 @@
  * `sheet.command.set-range-values` 闸门；e2e 是升级引擎时的退化护栏。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createFormulaClickFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch() {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 40_000 });
-  return { app, page, pageErrors };
-}
 
 async function waitFor(page, predicate, arg = null, timeout = 40_000) {
   const started = Date.now();
@@ -163,22 +143,10 @@ async function waitForBar(page, ref, value) {
   );
 }
 
-function closeGuard(app) {
-  return app
-    .evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    })
-    .catch(() => undefined);
-}
-
 test('同表点选：点完直接打字继续写，公式栏 / formula.tsv / data.tsv 字节对', async (t) => {
   const fixture = await createFormulaClickFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFixture(app, page, fixture.dir);
   await focusCell(page, 'C2');
@@ -214,11 +182,7 @@ test("跨表点选：切表不丢草稿、不脏，插入 Sheet2!A2 与带引号
   t.after(async () => fixture.cleanup());
   const sheet2Before = await fixture.sheetBytes('Sheet2');
   const mySheetBefore = await fixture.sheetBytes('My Sheet');
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFixture(app, page, fixture.dir);
   await focusCell(page, 'C2');
@@ -299,11 +263,7 @@ test("跨表点选：切表不丢草稿、不脏，插入 Sheet2!A2 与带引号
 test('拖选区间：=SUM( 之后拖 A2:B3 插入区间引用，保存后字节对', async (t) => {
   const fixture = await createFormulaClickFixtureWorkbook();
   t.after(async () => fixture.cleanup());
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFixture(app, page, fixture.dir);
   await focusCell(page, 'D2');
@@ -340,11 +300,7 @@ test('Esc 取消（同表与跨表点选之后）：不产生事务、不脏、�
   const fixture = await createFormulaClickFixtureWorkbook();
   t.after(async () => fixture.cleanup());
   const initialData = await fixture.calcDataBytes();
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFixture(app, page, fixture.dir);
   assert.equal(await fixture.calcFormulaBytes(), null);

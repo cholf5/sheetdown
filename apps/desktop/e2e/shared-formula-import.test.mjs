@@ -8,17 +8,11 @@
  */
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createSharedFormulaXlsxFixture } from './fixture.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
 
 test('导入共享公式 xlsx：报告条数正确，从属格公式栏显示展开后的公式', async (t) => {
   const fixture = await createSharedFormulaXlsxFixture();
@@ -28,24 +22,7 @@ test('导入共享公式 xlsx：报告条数正确，从属格公式栏显示展
     await rm(parentDir, { recursive: true, force: true });
   });
 
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  t.after(async () => {
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
-
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await app.evaluate(
     ({ dialog }, { file, parent }) => {

@@ -13,35 +13,15 @@
  * （外部改动）。两边的改动落在同一行上，`save()` 就会在写任何字节之前拦下来。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createConflictFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
 
 /** 外部改过的磁盘内容：第 2 行名字改成 `goblin-EXT`，其余不变。 */
 const EXTERNAL_EDIT_ROW = 'id\tname\thp\n1\t史莱姆\t30\n2\tgoblin-EXT\t50\n3\t哥布林王\t70\n';
 /** 外部改一行 + 删掉最后一行。 */
 const EXTERNAL_EDIT_AND_DELETE = 'id\tname\thp\n1\t史莱姆\t30\n2\tgoblin-EXT\t50\n';
-
-async function launch() {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 async function openFixture(app, page, dir) {
   await app.evaluate(({ dialog }, target) => {
@@ -92,24 +72,13 @@ function itemLocator(page, key) {
 }
 
 /** 收尾：关窗守卫也会问"确定丢吗"，一律选"放弃改动"，否则 close 会被拦下。 */
-async function closeApp(app) {
-  await app
-    .evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    })
-    .catch(() => undefined);
-  await app.close();
-}
 
 test('冲突：外部删一行 + 改一行 → 选删除与选中我的修改 → 被删那行真的不存在', async (t) => {
   const fixture = await createConflictFixtureWorkbook();
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFixture(app, page, fixture.dir);
   // 本地改两格：第 3 行（会被对方改）与第 4 行（会被对方删）。
@@ -172,10 +141,7 @@ test('冲突：改选"取我的" → 被对方删掉的行还在，且是我的�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFixture(app, page, fixture.dir);
   await typeInto(page, 'B3', 'goblin-LOCAL');
@@ -202,10 +168,7 @@ test('冲突：未选完时确认按钮不可用，点了也磁盘零变化', as
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFixture(app, page, fixture.dir);
   await typeInto(page, 'B3', 'goblin-LOCAL');
@@ -245,10 +208,7 @@ test('冲突："重新加载（丢弃本地）"→ 二次确认 → 本地改动
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFixture(app, page, fixture.dir);
   await typeInto(page, 'B3', 'goblin-LOCAL');
@@ -281,10 +241,7 @@ test('冲突："保留本地（覆盖磁盘）"→ 二次确认 → 磁盘被覆
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFixture(app, page, fixture.dir);
   await typeInto(page, 'B3', 'goblin-LOCAL');
@@ -313,10 +270,7 @@ test('回归：没有外部改动时保存路径完全不变（不弹面板，�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openFixture(app, page, fixture.dir);
   await typeInto(page, 'B3', 'goblin-ONLY');

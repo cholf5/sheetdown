@@ -8,16 +8,9 @@
  * 4. 行高 40 落到 Univer 的 `getRowHeight`；非法规则 `B0` 被跳过，表格其余部分照常渲染。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createStyleFixtureWorkbook } from './fixture.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
 
 test('样式渲染：层叠 / 取消值 / 隐藏列 / 行高都落到 Univer 上', async (t) => {
   const fixture = await createStyleFixtureWorkbook();
@@ -25,18 +18,7 @@ test('样式渲染：层叠 / 取消值 / 隐藏列 / 行高都落到 Univer 上
     await fixture.cleanup();
   });
 
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  t.after(async () => {
-    await app.close();
-  });
-
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
+  const { app, page, pageErrors } = await launchApp(t);
 
   await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
   await app.evaluate(({ dialog }, dir) => {

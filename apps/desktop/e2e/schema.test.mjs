@@ -8,11 +8,10 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createSchemaFixFixtureWorkbook, createSchemaFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 
@@ -20,20 +19,6 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, '..');
 const repoRoot = path.resolve(desktopDir, '../..');
 const cliBin = path.join(repoRoot, 'packages', 'cli', 'dist', 'bin.js');
-const require = createRequire(import.meta.url);
-
-async function launch() {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 async function openWorkbook(app, page, dir, sheet) {
   await app.evaluate(({ dialog }, target) => {
@@ -55,15 +40,6 @@ async function waitSettled(page) {
     null,
     { timeout: 30_000 },
   );
-}
-
-async function closeApp(app) {
-  await app
-    .evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    })
-    .catch(() => undefined);
-  await app.close();
 }
 
 async function typeInto(page, a1, text) {
@@ -94,10 +70,7 @@ test('schema 违规与表头三码：诊断面板列全、warn、点一下跳到
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir, 'broken');
   await waitSettled(page);
@@ -167,10 +140,7 @@ test('修好违规格 → 诊断消失；保存从不因 schema 被拦', async (
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir, 'items');
   await waitSettled(page);
@@ -219,10 +189,7 @@ test('删掉 schema.toml → 零 schema 诊断（表头诊断不依赖 schema，
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeApp(app);
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir, 'broken');
   await waitSettled(page);

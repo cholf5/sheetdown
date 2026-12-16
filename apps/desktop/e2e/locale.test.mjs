@@ -15,44 +15,11 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { closeApp, launchApp } from './app.mjs';
 import { createFixtureWorkbook } from './fixture.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch(userDataDir) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-    env: {
-      ...process.env,
-      SHEETDOWN_USER_DATA_DIR: userDataDir,
-      SHEETDOWN_LOCALE: 'en',
-    },
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
-
-async function closeApp(app) {
-  await app
-    .evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    })
-    .catch(() => undefined);
-  await app.close();
-}
 
 async function menuLabels(app) {
   return app.evaluate(({ Menu }) => {
@@ -120,7 +87,9 @@ async function typeInto(page, a1, text) {
 test('en 启动 → 英文 chrome → 菜单切中文当场生效且 dirty 不变', async (t) => {
   const fixture = await createFixtureWorkbook();
   const userData = await mkdtemp(path.join(tmpdir(), 'sheetdown-locale-e2e-'));
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'en' },
+  });
   t.after(async () => {
     // 先关 Electron 再删目录：Windows 上还开着的 userData 文件会锁住。
     await closeApp(app);

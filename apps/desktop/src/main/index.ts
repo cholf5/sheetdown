@@ -88,6 +88,7 @@ import {
 import { AUTO_SAVE_DELAY_MS, AutoSave } from './autosave.js';
 import { createDialogs, type Dialogs } from './dialogs.js';
 import { createDraftService, DRAFT_DIR_NAME, type DraftFailure } from './drafts.js';
+import { isE2E } from './e2e-mode.js';
 import { checkBlockedMessage, exportBytesFromSnapshot, suggestedXlsxPath } from './export-xlsx.js';
 import { confirmImportUpdate, previewImportUpdate, targetHasIndex } from './import-update.js';
 import { defaultDirectoryName, directoryNameProblem, importXlsxToWorkbook } from './import-xlsx.js';
@@ -514,6 +515,8 @@ function createWindow(): BrowserWindow {
   win.on('focus', refreshMenuState);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.on('close', (event) => {
+    // e2e：不确认、直接退（脏不脏都一样）。原因见 `e2e-mode.ts`；产品模式不受影响。
+    if (isE2E) return;
     // 关窗口 = 关掉这个窗口里的**所有**标签：脏标签一次列全，一次确认才放行。
     const order = windowTabs.get(win.id);
     if (order === undefined) return;

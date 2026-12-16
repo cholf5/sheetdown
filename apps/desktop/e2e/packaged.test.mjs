@@ -20,7 +20,7 @@ import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 
@@ -51,18 +51,9 @@ function physicalLines(bytes) {
   return lines;
 }
 
-async function launch() {
-  const app = await electron.launch({
-    executablePath,
-    // 故意把 cwd 放在一个跟仓库毫无关系的地方：打包后 `process.cwd()` 本来就可能是任何值。
-    cwd: tmpdir(),
-    ...(process.platform === 'linux' ? { args: ['--no-sandbox'] } : {}),
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 60_000 });
-  return { app, page, pageErrors };
+async function launch(t) {
+  // 故意把 cwd 放在一个跟仓库毫无关系的地方：打包后 `process.cwd()` 本来就可能是任何值。
+  return launchApp(t, { executablePath, cwd: tmpdir(), welcomeTimeout: 60_000 });
 }
 
 async function openFixture(app, page, dir) {
@@ -103,16 +94,7 @@ test('打包产物：打开 → 改一格 → 保存 → 磁盘只变一行', { 
     await fixture.cleanup();
   });
 
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    // 关窗守卫会问"确定丢吗"；一律选放弃，否则 close() 会被拦下。
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launch(t);
 
   // 1. 打包态：代码在 asar 里，而不是仓库目录
   const facts = await app.evaluate(({ app: electronApp }) => ({

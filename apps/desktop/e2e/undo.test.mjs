@@ -9,38 +9,11 @@
  */
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createSheetManageFixtureWorkbook, createStyleEditFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch(t) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  t.after(async () => {
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 async function openFixture(app, page, dir, sheet) {
   await app.evaluate(({ dialog }, target) => {
@@ -109,7 +82,7 @@ async function typeInto(page, a1, text) {
 test('删一行 → 保存 → Ctrl+Z → 保存：data.tsv 字节回到操作前', async (t) => {
   const fixture = await createStyleEditFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir, 'styled');
   const dataPath = path.join(fixture.dir, 'styled', 'data.tsv');
   const before = await (await import('node:fs/promises')).readFile(dataPath);
@@ -141,7 +114,7 @@ test('删一行 → 保存 → Ctrl+Z → 保存：data.tsv 字节回到操作�
 test('改样式 → 保存 → Ctrl+Z → 保存：style.css 字节回到操作前', async (t) => {
   const fixture = await createStyleEditFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir, 'styled');
   const before = await fixture.style();
 
@@ -173,7 +146,7 @@ test('改样式 → 保存 → Ctrl+Z → 保存：style.css 字节回到操作�
 test('删表 → 保存（进 .trash）→ Ctrl+Z → 表回来、内容完整', async (t) => {
   const fixture = await createSheetManageFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir, 'items');
   const before = await fixture.data();
 
@@ -205,7 +178,7 @@ test('删表 → 保存（进 .trash）→ Ctrl+Z → 表回来、内容完整',
 test('连续三个动作（改格 / 删行 / 改样式）→ 连按三次 Ctrl+Z：逐步回退', async (t) => {
   const fixture = await createStyleEditFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir, 'styled');
   const fs = await import('node:fs/promises');
   const dataPath = path.join(fixture.dir, 'styled', 'data.tsv');
@@ -270,7 +243,7 @@ test('连续三个动作（改格 / 删行 / 改样式）→ 连按三次 Ctrl+Z
 test('保存后再 Ctrl+Z：改动回来且 dirty > 0；重做（Ctrl+Shift+Z / Ctrl+Y）回保存态', async (t) => {
   const fixture = await createStyleEditFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir, 'styled');
 
   await typeInto(page, 'A2', 'saved-X');

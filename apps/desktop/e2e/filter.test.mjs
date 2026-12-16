@@ -13,40 +13,16 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createFilterFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
 const repoRoot = path.resolve(here, '../../..');
 const cliBin = path.join(repoRoot, 'packages', 'cli', 'dist', 'bin.js');
-const require = createRequire(import.meta.url);
-
-async function launch(t) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  t.after(async () => {
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 async function openFixture(app, page, dir) {
   await app.evaluate(({ dialog }, target) => {
@@ -116,7 +92,7 @@ test('筛选：磁盘零变化、dirty 不变、零事务；Ctrl+S 不写文件'
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   const before = { data: await fixture.gridData(), style: await fixture.gridStyle() };
@@ -173,7 +149,7 @@ test('筛选状态下改一格并保存：只写那一行，筛选仍生效', as
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   const beforeData = await fixture.gridDataText();
@@ -229,7 +205,7 @@ test('先手动隐藏一行，再筛选、再清除：手动隐藏那行仍然�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   const beforeStyle = await fixture.gridStyle();
@@ -284,7 +260,7 @@ test('切换 sheet 再切回：每张表自己的筛选；加行重建后也还�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   const otherBefore = await fixture.otherData();
@@ -353,7 +329,7 @@ test('选中行被筛掉：选区落到第一个可见数据行（表头不参�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   // 选中第 3 行（哥布林，A3）——这一行马上会被筛掉。
@@ -384,7 +360,7 @@ test('表头永远可见；多列 AND；插列后筛选列号跟着走、空表�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir);
 
   // 第一列：kind = 史莱姆；第二列：hp = 70。两列 AND → 只剩第 4 行（0 起算 3）。

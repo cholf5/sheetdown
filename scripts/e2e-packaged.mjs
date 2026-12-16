@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { downloadArtifact } from '@electron/get';
+import { killProcessTree } from './proc-tree.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DESKTOP = path.join(ROOT, 'apps', 'desktop');
@@ -50,6 +51,13 @@ function log(message) {
   console.log(`\n▸ ${message}`);
 }
 
+/**
+ * 启动一个子进程并等它结束。
+ *
+ * `finally` 语义写在这里：不管正常退出、非零退出、超时还是 spawn 异常，都按**进程树**强杀，
+ * 免得 electron-builder / Electron 的子孙进程留在后台（真实事故：e2e 残留把宿主拖到 OOM）。
+ * 已经退干净时 `killProcessTree` 只是空操作。
+ */
 function run(command, args, options = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
@@ -60,10 +68,28 @@ function run(command, args, options = {}) {
       shell: options.shell === true,
       env: { ...process.env, ...options.env },
     });
-    child.on('error', reject);
+    let settled = false;
+    const timer =
+      options.timeoutMs === undefined
+        ? null
+        : setTimeout(() => {
+            console.error(`\n${command} 超过 ${options.timeoutMs}ms 未结束：强杀整棵进程树`);
+            finish(new Error(`${command} ${args.join(' ')} 超时`));
+          }, options.timeoutMs);
+
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      killProcessTree(child.pid);
+      if (error === null) resolve();
+      else reject(error);
+    };
+
+    child.on('error', (error) => finish(error));
     child.on('exit', (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`${command} ${args.join(' ')} 退出码 ${code}`));
+      if (code === 0) finish(null);
+      else finish(new Error(`${command} ${args.join(' ')} 退出码 ${code}`));
     });
   });
 }
@@ -325,7 +351,11 @@ try {
           SHEETDOWN_USER_DATA_DIR: userData,
           // 打包冒烟里的中文断言依赖 zh-CN；语言由环境变量显式钉住，不随机器系统语言漂。
           SHEETDOWN_LOCALE: 'zh-CN',
+          // 与开发态 e2e 同一条隔离：产物也走"不弹关窗 / 退出确认"的测试模式。
+          SHEETDOWN_E2E: '1',
         },
+        // 卡住的冒烟同样要收尾：超时后 `run()` 会杀整棵进程树（打包产物 → 它的 renderer / GPU）。
+        timeoutMs: Number(process.env.SHEETDOWN_E2E_TIMEOUT_MS ?? 30 * 60_000),
       },
     );
   } finally {

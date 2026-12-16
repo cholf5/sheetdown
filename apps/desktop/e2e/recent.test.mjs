@@ -10,32 +10,12 @@
  */
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { closeApp, launchApp } from './app.mjs';
 import { createFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch(userDataDir) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-    env: { ...process.env, SHEETDOWN_USER_DATA_DIR: userDataDir },
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 /** 把原生选目录框换掉，再点空状态的「打开」。 */
 async function openThroughDialog(app, page, dir) {
@@ -63,15 +43,6 @@ async function openSecond(app, page, dir) {
   );
   await page.getByTestId('sheet-items').waitFor({ timeout: 30_000 });
   return page;
-}
-
-async function closeApp(app) {
-  await app
-    .evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    })
-    .catch(() => undefined);
-  await app.close();
 }
 
 /** 直读磁盘上的最近列表；文件还没出现时返回空数组。 */
@@ -109,7 +80,9 @@ test('打开 A 再打开 B：磁盘上 B 在前、A 在后，菜单同步重建'
     await bookB.cleanup();
   });
 
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData },
+  });
   // 先关应用再删 userData：Electron 还开着时目录里有被锁住的 db 文件。
   t.after(async () => {
     await closeApp(app);
@@ -165,7 +138,7 @@ test('关掉应用重开：列表还在，点一下就能打开', async (t) => {
     await book.cleanup();
   });
 
-  const first = await launch(userData);
+  const first = await launchApp(t, { env: { SHEETDOWN_USER_DATA_DIR: userData } });
   await openThroughDialog(first.app, first.page, book.dir);
   await closeApp(first.app);
 
@@ -174,7 +147,7 @@ test('关掉应用重开：列表还在，点一下就能打开', async (t) => {
   assert.equal(saved[0].name, 'persist-book');
 
   // 第二次启动：同一份 userData，列表从磁盘读回来。
-  const second = await launch(userData);
+  const second = await launchApp(t, { env: { SHEETDOWN_USER_DATA_DIR: userData } });
   t.after(async () => {
     await closeApp(second.app);
     await rm(userData, { recursive: true, force: true });
@@ -201,7 +174,7 @@ test('目录被删：标「找不到」，点击后提示并从列表移除，�
     await gone.cleanup();
   });
 
-  const first = await launch(userData);
+  const first = await launchApp(t, { env: { SHEETDOWN_USER_DATA_DIR: userData } });
   await openThroughDialog(first.app, first.page, keep.dir);
   await openSecond(first.app, first.page, gone.dir);
   await closeApp(first.app);
@@ -209,7 +182,7 @@ test('目录被删：标「找不到」，点击后提示并从列表移除，�
   // gone-book 是最后打开的，排第一；把它从磁盘上删掉，模拟用户挪走了目录。
   await rm(gone.dir, { recursive: true, force: true });
 
-  const second = await launch(userData);
+  const second = await launchApp(t, { env: { SHEETDOWN_USER_DATA_DIR: userData } });
   t.after(async () => {
     await closeApp(second.app);
     await rm(userData, { recursive: true, force: true });

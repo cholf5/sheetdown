@@ -10,31 +10,11 @@
  * 外加两条护栏：非公式格不被引擎改动；算不出值时保留磁盘原值。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createBrokenFormulaFixtureWorkbook, createFormulaFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 import { waitForSnapshot } from './wait.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch() {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 /** 打开一个目录，并等到这张表真的挂到网格上。 */
 async function openWorkbook(app, page, dir, sheet = 'calc') {
@@ -69,15 +49,7 @@ test('打开就重算：C2 5 → 200、一笔事务、磁盘不动；保存后 d
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   const before = await fixture.data();
   await openWorkbook(app, page, fixture.dir);
@@ -154,15 +126,7 @@ test('非公式格不被引擎改动：先改 B2，再打开另一个含脏公�
     await first.cleanup();
     await second.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   // 第一本：改一个非公式格（B2），让它变脏
   await openWorkbook(app, page, first.dir);
@@ -232,15 +196,7 @@ test('算不出值：保留磁盘原值、不产生脏、状态栏报一句人�
   t.after(async () => {
     await fixture.cleanup();
   });
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   const before = await fixture.dataText();
   await openWorkbook(app, page, fixture.dir);

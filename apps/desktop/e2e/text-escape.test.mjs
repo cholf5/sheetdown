@@ -9,31 +9,11 @@
  * 带引号后是文本、不被公式闸门拒绝。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { checkWorkbook, createFileSystemStorage } from '@sheetdown/workbook';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createFormulaEditFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch() {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 40_000 });
-  return { app, page, pageErrors };
-}
 
 async function waitFor(page, predicate, arg = null, timeout = 40_000) {
   const started = Date.now();
@@ -101,22 +81,10 @@ async function typeInto(page, a1, text) {
   await page.keyboard.press('Enter');
 }
 
-function closeGuard(app) {
-  return app
-    .evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    })
-    .catch(() => undefined);
-}
-
 test("敲 '=A2*2 → data.tsv 就是 =A2*2、无公式条目、屏幕上是文本", async (t) => {
   const fixture = await createFormulaEditFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   await typeInto(page, 'C2', "'=A2*2");
@@ -141,11 +109,7 @@ test("敲 '=A2*2 → data.tsv 就是 =A2*2、无公式条目、屏幕上是文�
 test("敲 ''abc → data.tsv 里是 'abc", async (t) => {
   const fixture = await createFormulaEditFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   await typeInto(page, 'C2', "''abc");
@@ -164,11 +128,7 @@ test("敲 ''abc → data.tsv 里是 'abc", async (t) => {
 test('敲 =A2*2（不带引号）→ 仍然是公式：有条目、值算出来了', async (t) => {
   const fixture = await createFormulaEditFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   await typeInto(page, 'C2', '=A2*2');
@@ -192,11 +152,7 @@ test('敲 =A2*2（不带引号）→ 仍然是公式：有条目、值算出来�
 test('文本转义后 Ctrl+Z → 保存后磁盘字节回到输入前，且只交出一笔事务', async (t) => {
   const fixture = await createFormulaEditFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   const beforeData = await fixture.dataText();
@@ -234,11 +190,7 @@ test('文本转义后 Ctrl+Z → 保存后磁盘字节回到输入前，且只�
 test("数字写法与写不对的公式写法加了 ' → 都是文本（'123 / '+1 / '=A2*）", async (t) => {
   const fixture = await createFormulaEditFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   await typeInto(page, 'C2', "'123");
@@ -285,11 +237,7 @@ test('转义文本覆盖公式格 → 同一笔里值变文本、formula.tsv 条
     ],
   });
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   await typeInto(page, 'C2', "'=A2*2");
@@ -316,11 +264,7 @@ test('转义文本覆盖公式格 → 同一笔里值变文本、formula.tsv 条
 test("粘贴 'abc 不做引号转义：存成字面值 'abc", async (t) => {
   const fixture = await createFormulaEditFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch();
-  t.after(async () => {
-    await closeGuard(app);
-    await app.close();
-  });
+  const { app, page, pageErrors } = await launchApp(t);
 
   await openWorkbook(app, page, fixture.dir);
   await page.evaluate(() => window.sheetdownProbe.select('C2'));

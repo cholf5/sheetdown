@@ -13,41 +13,13 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { numberCell, textCell } from '@sheetdown/model';
 import { createFileSystemStorage, writeWorkbook } from '@sheetdown/workbook';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createXlsxFixture } from './fixture.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch(t) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  t.after(async () => {
-    // 关窗守卫会问"确定丢吗"；一律选"放弃改动"，否则 app.close() 会被拦下。
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 function meta(raw) {
   return {
@@ -161,7 +133,7 @@ test('导入更新：预览列对 → 确认 → 数据更新、meta 未知键�
   });
   const target = await createTargetBook(root);
 
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await stubDialogs(app, { file: xlsx.file, parent: root });
 
   await previewImport(page);
@@ -225,7 +197,7 @@ test('导入更新：xlsx 里没有的 sheet 进 .trash/，原位置不在', asy
   const target = await createTargetBook(root);
   assert.equal(existsSync(path.join(target, 'legacy', 'data.tsv')), true);
 
-  const { app, page } = await launch(t);
+  const { app, page } = await launchApp(t);
   await stubDialogs(app, { file: xlsx.file, parent: root });
   await previewImport(page);
   assert.match(
@@ -256,7 +228,7 @@ test('导入更新：备份目录真的存在，内容是更新前的数据', as
   });
   const target = await createTargetBook(root);
 
-  const { app, page } = await launch(t);
+  const { app, page } = await launchApp(t);
   await stubDialogs(app, { file: xlsx.file, parent: root });
   await previewImport(page);
   await confirmImport(page);
@@ -286,7 +258,7 @@ test('导入更新：预览后换掉 xlsx → 确认拒绝并说明，磁盘零�
   });
   const target = await createTargetBook(root);
 
-  const { app, page } = await launch(t);
+  const { app, page } = await launchApp(t);
   await stubDialogs(app, { file: xlsx.file, parent: root });
   await previewImport(page);
 
@@ -315,7 +287,7 @@ test('导入更新：目标标签脏着 → 三选一；取消时磁盘零变化
   });
   const target = await createTargetBook(root);
 
-  const { app, page } = await launch(t);
+  const { app, page } = await launchApp(t);
   await stubDialogs(app, { file: xlsx.file, parent: root, workbookDir: target });
 
   // 先打开目标 workbook，改一格不保存。

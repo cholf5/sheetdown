@@ -11,46 +11,13 @@
  */
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { closeApp, launchApp } from './app.mjs';
 import { createWorkspaceFixture } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 import { waitForStatus, waitForWorkbookTitle } from './wait.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch(userDataDir) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-    env: {
-      ...process.env,
-      SHEETDOWN_USER_DATA_DIR: userDataDir,
-      SHEETDOWN_LOCALE: 'zh-CN',
-    },
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
-
-async function closeApp(app) {
-  await app
-    .evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    })
-    .catch(() => undefined);
-  await app.close();
-}
 
 async function newUserData() {
   return mkdtemp(path.join(tmpdir(), 'sheetdown-quick-open-userdata-'));
@@ -95,7 +62,9 @@ async function typeInto(page, a1, text) {
 test('Ctrl+P → 输片段 → Enter 打开目标 workbook，标签内容正确', async (t) => {
   const fixture = await createWorkspaceFixture();
   const userData = await newUserData();
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
     await closeApp(app).catch(() => undefined);
     await fixture.cleanup();
@@ -126,7 +95,9 @@ test('Ctrl+P → 输片段 → Enter 打开目标 workbook，标签内容正确'
 test('已经打开的 workbook 再从浮层打开：不重复开标签，激活原来那个', async (t) => {
   const fixture = await createWorkspaceFixture();
   const userData = await newUserData();
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
     await closeApp(app).catch(() => undefined);
     await fixture.cleanup();
@@ -160,7 +131,9 @@ test('已经打开的 workbook 再从浮层打开：不重复开标签，激活�
 test('Esc 关面板：不改 dirty，焦点回到网格还能继续打字', async (t) => {
   const fixture = await createWorkspaceFixture();
   const userData = await newUserData();
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
     await closeApp(app).catch(() => undefined);
     await fixture.cleanup();
@@ -207,7 +180,9 @@ test('Esc 关面板：不改 dirty，焦点回到网格还能继续打字', asyn
 
 test('没有工作区：Ctrl+P 只给一句提示，不弹空面板、不崩', async (t) => {
   const userData = await newUserData();
-  const { app, page, pageErrors } = await launch(userData);
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
   t.after(async () => {
     await closeApp(app).catch(() => undefined);
     await rm(userData, { recursive: true, force: true });

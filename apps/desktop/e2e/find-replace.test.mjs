@@ -9,38 +9,10 @@
  * 5. Esc 关闭浮条：不改 dirty、磁盘零变化、焦点还给网格。
  */
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { launchApp } from './app.mjs';
 import { createFindReplaceFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, '..');
-const require = createRequire(import.meta.url);
-
-async function launch(t) {
-  const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktopDir, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])],
-    cwd: desktopDir,
-  });
-  t.after(async () => {
-    await app
-      .evaluate(({ dialog }) => {
-        dialog.showMessageBoxSync = () => 1;
-      })
-      .catch(() => undefined);
-    await app.close();
-  });
-  const page = await app.firstWindow();
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
-  return { app, page, pageErrors };
-}
 
 async function openFixture(app, page, dir, sheet) {
   await app.evaluate(({ dialog }, target) => {
@@ -119,7 +91,7 @@ async function focusGrid(page) {
 test('搜词 → 计数 → 回车逐个跳（含公式格）并两端绕回，坐标对', async (t) => {
   const fixture = await createFindReplaceFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir, 'find');
   await focusGrid(page);
 
@@ -163,7 +135,7 @@ test('搜词 → 计数 → 回车逐个跳（含公式格）并两端绕回，�
 test('单次替换当前格 → 保存 → data.tsv 字节只改那一格，formula.tsv 不动', async (t) => {
   const fixture = await createFindReplaceFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir, 'find');
   const beforeBytes = await fixture.dataBytes();
   const beforeText = beforeBytes.toString('utf8');
@@ -197,7 +169,7 @@ test('单次替换当前格 → 保存 → data.tsv 字节只改那一格，form
 test('全部替换 → 跳过公式格 → 保存 → 一次 Ctrl+Z → 保存 → 字节复原', async (t) => {
   const fixture = await createFindReplaceFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir, 'find');
   const beforeBytes = await fixture.dataBytes();
   const formulaBefore = await fixture.formulaBytes();
@@ -255,7 +227,7 @@ test('全部替换 → 跳过公式格 → 保存 → 一次 Ctrl+Z → 保存 �
 test('区分大小写开关真的改变命中数（6 ↔ 3）', async (t) => {
   const fixture = await createFindReplaceFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir, 'find');
   await focusGrid(page);
 
@@ -284,7 +256,7 @@ test('区分大小写开关真的改变命中数（6 ↔ 3）', async (t) => {
 test('Esc 关闭浮条：不改 dirty、磁盘零变化、焦点还给网格', async (t) => {
   const fixture = await createFindReplaceFixtureWorkbook();
   t.after(() => fixture.cleanup());
-  const { app, page, pageErrors } = await launch(t);
+  const { app, page, pageErrors } = await launchApp(t);
   await openFixture(app, page, fixture.dir, 'find');
   const dataBefore = await fixture.dataBytes();
   const formulaBefore = await fixture.formulaBytes();

@@ -15,6 +15,7 @@ import {
   type SaveDialogOptions,
 } from 'electron';
 import { t } from '../shared/i18n/index.js';
+import { isE2E } from './e2e-mode.js';
 
 export interface Dialogs {
   /** 用户取消返回 `null`（不是空串，也不是异常）。 */
@@ -165,6 +166,9 @@ export function createDialogs(): Dialogs {
     },
 
     confirmDiscard(parent: BrowserWindow | null, message: string): boolean {
+      // e2e：关窗 / 关标签 / 重新加载的守卫一律当作"用户已放弃改动"。模态框会把测试进程
+      // 永远拦在退出前（见 `e2e-mode.ts`）；产品模式（没有 `SHEETDOWN_E2E`）行为不变。
+      if (isE2E) return true;
       return (
         ask(parent, {
           type: 'warning',
