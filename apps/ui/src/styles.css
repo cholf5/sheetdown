@@ -1185,6 +1185,128 @@ body {
   white-space: nowrap;
 }
 
+/* 状态栏本身是打开消息历史的入口：外观仍是一行文字，不抢状态栏高度。 */
+.statusbar-trigger {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.statusbar-trigger:hover {
+  text-decoration: underline;
+}
+
+/* tone → 样式：四档颜色只在这里定义，消息形状里只存 tone 名字。 */
+.status-tone-info {
+  color: #374151;
+}
+
+.status-tone-success {
+  color: #15803d;
+}
+
+.status-tone-warning {
+  color: #b45309;
+}
+
+.status-tone-error {
+  color: #b91c1c;
+}
+
+/* 消息历史：固定在状态栏上方，最多 50 条由状态模型保证；窄屏不超出窗口。 */
+.status-history {
+  position: fixed;
+  left: 12px;
+  bottom: 38px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  width: min(560px, calc(100vw - 24px));
+  max-height: min(50vh, 380px);
+  border: 1px solid #d0d5dc;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #374151;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+  font-size: 12px;
+}
+
+.status-history-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid #e4e7eb;
+}
+
+.status-history-title {
+  font-weight: 600;
+}
+
+.status-history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.status-history-list {
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.status-history-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid #eef1f4;
+}
+
+.status-history-item:first-child {
+  border-top: 0;
+}
+
+.status-history-time {
+  flex: 0 0 auto;
+  color: #6b7280;
+  font-variant-numeric: tabular-nums;
+}
+
+.status-history-line {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.status-history-item .status-history-text {
+  color: inherit;
+}
+
+.status-history-count {
+  margin-left: 6px;
+  color: #6b7280;
+  font-weight: 600;
+}
+
+.status-history-copy {
+  flex: 0 0 auto;
+}
+
+.status-history-empty {
+  margin: 0;
+  padding: 12px 10px;
+  color: #6b7280;
+}
+
 /* 视图缩放：只缩网格。控件本身尺寸固定，不跟着百分比变大变小。 */
 .zoom-control {
   flex: 0 0 auto;

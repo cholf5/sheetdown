@@ -91,6 +91,7 @@ const api: SheetdownApi = {
     ipcRenderer.invoke(IPC.workspaceOpenWorkbook, dir) as Promise<WorkspaceOpenBookOutcome>,
   copyWorkspacePath: (target: string) =>
     ipcRenderer.invoke(IPC.workspaceCopyPath, target) as Promise<boolean>,
+  copyText: (text: string) => ipcRenderer.invoke(IPC.copyText, text) as Promise<boolean>,
   createWorkspaceFolder: (parentDir: string, name: string) =>
     ipcRenderer.invoke(
       IPC.workspaceCreateFolder,

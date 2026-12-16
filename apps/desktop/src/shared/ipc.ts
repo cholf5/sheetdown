@@ -24,6 +24,7 @@ import type {
 } from '@sheetdown/model';
 import type { CommandId } from './commands.js';
 import type { Locale } from './i18n/index.js';
+import type { StatusMessage } from './status-message.js';
 import type { TabCloseScope } from './tab-close.js';
 import type { UpdateState } from './updater.js';
 
@@ -156,8 +157,10 @@ export const IPC = {
   snapshotChanged: 'sheetdown:snapshot-changed',
   /** 主进程推送标签栏变化（打开 / 关闭 / 切换 / 脏标记或标题变化） */
   tabsChanged: 'sheetdown:tabs-changed',
-  /** 主进程推送一句人话（菜单触发的保存结果、被拦下的操作） */
+  /** 主进程推送一条结构化状态消息（菜单触发的保存结果、被拦下的操作） */
   notice: 'sheetdown:notice',
+  /** 渲染层请求把一段文本写进系统剪贴板（消息历史复制单条 / 全部） */
+  copyText: 'sheetdown:copy-text',
   /** 主进程推来一份待确认的导入计划（菜单发起时要让渲染层有机会改目录名） */
   importPlan: 'sheetdown:import-plan',
   /** 主进程推来一份保存冲突（菜单发起的保存没有调用方接返回值，面板得由推送打开） */
@@ -206,11 +209,11 @@ export interface ViewState {
   readonly freezeCols: number | null;
 }
 
-/** 主进程推给渲染层的一句话。`level` 只决定用哪种颜色，不改内容。 */
-export interface Notice {
-  readonly level: 'info' | 'error';
-  readonly message: string;
-}
+/**
+ * 主进程推给渲染层的状态消息。与渲染层状态栏 / 消息历史共用统一形状
+ * `{ kind, tone, text, at }`（见 `status-message.ts`）；`tone` 只决定样式，不改内容。
+ */
+export type Notice = StatusMessage;
 
 /**
  * 一次打开的结果。
@@ -777,6 +780,8 @@ export interface SheetdownApi {
   openWorkspaceWorkbook(dir: string): Promise<WorkspaceOpenBookOutcome>;
   /** 把路径写进系统剪贴板；只读，不碰工作区里的文件 */
   copyWorkspacePath(target: string): Promise<boolean>;
+  /** 把一段文本写进系统剪贴板（消息历史复制单条 / 全部） */
+  copyText(text: string): Promise<boolean>;
   /** 在工作区的某个目录下新建空文件夹（只允许工作区根以内） */
   createWorkspaceFolder(parentDir: string, name: string): Promise<WorkspaceCreateOutcome>;
   /** 在工作区的某个目录下新建空白 workbook（复用 writeWorkbook 的模板） */
@@ -859,7 +864,7 @@ export interface SheetdownApi {
   onTabsChanged(listener: (tabs: TabList) => void): () => void;
   /** 最近列表变了（打开 / 新建 / 导入 / 移除 / 清除之后）；返回取消订阅的函数 */
   onRecentChanged(listener: (items: readonly RecentItem[]) => void): () => void;
-  /** 主进程推来的一句话（菜单触发的保存、被拦下的操作）；返回取消订阅的函数 */
+  /** 主进程推来的结构化状态消息（菜单触发的保存、被拦下的操作）；返回取消订阅的函数 */
   onNotice(listener: (notice: Notice) => void): () => void;
   /** 菜单发起的导入：主进程挑好文件和父目录，让渲染层改目录名 */
   onImportPlan(listener: (request: ImportRequest) => void): () => void;

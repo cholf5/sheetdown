@@ -66,7 +66,6 @@ import {
   type KeptDirtyTab,
   type MergeOutcome,
   type NewWorkbookOutcome,
-  type Notice,
   type OpenOutcome,
   type RecentItem,
   type RecentOpenOutcome,
@@ -92,6 +91,15 @@ import {
   type WorkspaceSearchResult,
   type WorkspaceState,
 } from '../shared/ipc.js';
+import {
+  createStatusMessage,
+  historyStatusDescriptor,
+  STATUS_KINDS,
+  type StatusKind,
+  type StatusMessage,
+  type StatusTone,
+  saveStatusDescriptor,
+} from '../shared/status-message.js';
 import { isTabCloseScope, planTabClose, type TabCloseScope } from '../shared/tab-close.js';
 import { AUTO_SAVE_DELAY_MS, AutoSave } from './autosave.js';
 import { createDialogs, type Dialogs } from './dialogs.js';
@@ -431,7 +439,12 @@ async function autoReloadTab(
     } catch (error) {
       if (sessions.get(tabId) === session && !win.isDestroyed()) {
         setExternalMark(tabId, session, true);
-        notice(win, 'error', t('external.reloadFailed', { detail: messageOf(error) }));
+        notice(
+          win,
+          STATUS_KINDS.externalReloadFailed,
+          'error',
+          t('external.reloadFailed', { detail: messageOf(error) }),
+        );
       }
       return;
     }
@@ -439,7 +452,7 @@ async function autoReloadTab(
     await drafts.attach(loaded);
     if (sessions.get(tabId) !== session || win.isDestroyed()) return;
     replaceSession(tabId, session, loaded);
-    notice(win, 'info', t('external.reloaded'));
+    notice(win, STATUS_KINDS.externalReloaded, 'success', t('external.reloaded'));
   } finally {
     // 成功与失败都把当前磁盘记为基线：失败时标记已经打上，不能让它反复触发自动重载。
     await externalWatch.resume(tabId);
@@ -484,7 +497,7 @@ async function checkExternalChange(tabId: TabId): Promise<void> {
   const changed = setExternalMark(tabId, session, true);
   // 已经标着"磁盘变了"就不再重复刷状态栏（例如保存冲突后的补检），只在第一次发现时提示。
   if (branch === 'mark-dirty' && changed) {
-    notice(win, 'info', t('external.dirtyNotice'));
+    notice(win, STATUS_KINDS.externalDirty, 'warning', t('external.dirtyNotice'));
   }
 }
 
@@ -717,7 +730,7 @@ async function clearRecentList(): Promise<void> {
   await recent.clear();
   await refreshRecentSurfaces();
   const win = BrowserWindow.getFocusedWindow();
-  if (win !== null) notice(win, 'info', t('notice.recentCleared'));
+  if (win !== null) notice(win, STATUS_KINDS.recentCleared, 'info', t('notice.recentCleared'));
 }
 
 function contextOf(tabId: TabId | null): CommandContext {
@@ -740,9 +753,20 @@ function contextOf(tabId: TabId | null): CommandContext {
   };
 }
 
-function notice(win: BrowserWindow, level: Notice['level'], message: string): void {
+function notice(win: BrowserWindow, kind: StatusKind, tone: StatusTone, text: string): void;
+function notice(win: BrowserWindow, message: StatusMessage): void;
+function notice(
+  win: BrowserWindow,
+  kindOrMessage: StatusKind | StatusMessage,
+  tone?: StatusTone,
+  text?: string,
+): void {
   if (win.isDestroyed()) return;
-  win.webContents.send(IPC.notice, { level, message });
+  const message =
+    typeof kindOrMessage === 'string'
+      ? createStatusMessage(kindOrMessage, tone ?? 'info', text ?? '')
+      : kindOrMessage;
+  win.webContents.send(IPC.notice, message);
 }
 
 function createWindow(): BrowserWindow {
@@ -929,7 +953,7 @@ async function openDroppedPathsIn(
     if (inspection.chosen === null) {
       const rejected = droppedRejection(inspection);
       const outcome: DroppedOpenOutcome = { status: 'rejected', ...rejected };
-      notice(win, 'error', outcome.message);
+      notice(win, STATUS_KINDS.dropRejected, 'error', outcome.message);
       return outcome;
     }
     const opened = await openDir(win, inspection.chosen.dir);
@@ -940,15 +964,15 @@ async function openDroppedPathsIn(
         inspection.limit,
       );
       const outcome: DroppedOpenOutcome = { status: 'rejected', reason: 'open-failed', message };
-      notice(win, 'error', message);
+      notice(win, STATUS_KINDS.dropOpenFailed, 'error', message);
       return outcome;
     }
     const message = droppedOpenedMessage(inspection.chosen.dir, inspection.total, inspection.limit);
-    notice(win, 'info', message);
+    notice(win, STATUS_KINDS.dropOpened, 'info', message);
     return { status: 'ok', tabId: opened.outcome.tabId, message };
   } catch (error) {
     const message = withDroppedNote(messageOf(error), paths.length, DROPPED_PATHS_LIMIT);
-    notice(win, 'error', message);
+    notice(win, STATUS_KINDS.dropOpenFailed, 'error', message);
     return { status: 'rejected', reason: 'open-failed', message };
   }
 }
@@ -975,7 +999,7 @@ async function openWorkspaceViaDialog(
   }
   const opened = await workspace.open(dir);
   if (!opened.ok) {
-    if (options.notify) notice(win, 'error', opened.message);
+    if (options.notify) notice(win, STATUS_KINDS.workspaceOpenFailed, 'error', opened.message);
     return { status: 'error', message: opened.message };
   }
   return { status: 'ok', state: opened.state };
@@ -1412,7 +1436,14 @@ async function runAutoSave(tabId: TabId): Promise<boolean> {
   const outcome = await runSave(tabId);
   if (outcome.status === 'ok') return true;
   const win = windowOfTab(tabId);
-  if (win !== null) notice(win, 'error', t('autosave.failed', { message: outcome.message }));
+  if (win !== null) {
+    notice(
+      win,
+      STATUS_KINDS.autosaveFailed,
+      'error',
+      t('autosave.failed', { message: outcome.message }),
+    );
+  }
   return false;
 }
 
@@ -1486,21 +1517,24 @@ async function runDiscardDraft(tabId: TabId): Promise<DraftOutcome> {
   return { status: 'ok', snapshot: session.payload };
 }
 
-/** 菜单没有调用方接返回值时用：把一次撤销 / 重做翻成一句话。 */
-function historyNotice(outcome: HistoryOutcome): Notice {
+/** 菜单没有调用方接返回值时用：把一次撤销 / 重做翻成一条结构化状态消息。 */
+function historyNotice(outcome: HistoryOutcome): StatusMessage {
+  const { kind, tone } = historyStatusDescriptor(outcome.status, outcome.direction);
   if (outcome.status === 'ok') {
-    return {
-      level: 'info',
-      message: outcome.direction === 'undo' ? t('history.undone') : t('history.redone'),
-    };
+    return createStatusMessage(
+      kind,
+      tone,
+      outcome.direction === 'undo' ? t('history.undone') : t('history.redone'),
+    );
   }
   if (outcome.status === 'empty') {
-    return {
-      level: 'info',
-      message: outcome.direction === 'undo' ? t('history.nothingUndo') : t('history.nothingRedo'),
-    };
+    return createStatusMessage(
+      kind,
+      tone,
+      outcome.direction === 'undo' ? t('history.nothingUndo') : t('history.nothingRedo'),
+    );
   }
-  return { level: 'error', message: outcome.message };
+  return createStatusMessage(kind, tone, outcome.message);
 }
 
 /** “保留本地（覆盖磁盘）”：同一条保存路径，只跳过冲突闸门。 */
@@ -1626,21 +1660,22 @@ async function runResolveReload(tabId: TabId): Promise<ResolveReloadOutcome> {
   return { status: 'ok', snapshot: session.payload };
 }
 
-function noticeOf(outcome: SaveOutcome): Notice {
+function noticeOf(outcome: SaveOutcome): StatusMessage {
+  const { kind, tone } = saveStatusDescriptor(outcome.status);
   if (outcome.status === 'ok') {
     const parts = [t('save.noticeSaved', { count: outcome.summary.written.length })];
     if (outcome.summary.absorbed.length > 0) {
       parts.push(t('save.noticeAbsorbed', { count: outcome.summary.absorbed.length }));
     }
-    return { level: 'info', message: parts.join(t('common.sentenceSep')) };
+    return createStatusMessage(kind, tone, parts.join(t('common.sentenceSep')));
   }
-  return {
-    level: 'error',
-    message:
-      outcome.code === null
-        ? outcome.message
-        : t('common.codeMessage', { code: outcome.code, message: outcome.message }),
-  };
+  return createStatusMessage(
+    kind,
+    tone,
+    outcome.code === null
+      ? outcome.message
+      : t('common.codeMessage', { code: outcome.code, message: outcome.message }),
+  );
 }
 
 /* ------------------------------------------------------------------ 导入 */
@@ -1710,7 +1745,7 @@ async function runImport(
     };
   }
 
-  notice(win, 'info', t('import.done', { dir: written.summary.dir }));
+  // 结论由渲染层拿到返回值后落状态栏 / 消息历史，这里不再重复推一条同文消息。
   return { status: 'ok', tabId: opened.tabId, summary: written.summary };
 }
 
@@ -1814,11 +1849,7 @@ async function runImportUpdate(
       tabId = opened.tabId;
     }
 
-    notice(
-      win,
-      'info',
-      t('importUpdate.done', { dir: request.targetDir, backup: written.backupDir }),
-    );
+    // 结论由渲染层拿到返回值后落状态栏 / 消息历史，这里不再重复推一条同文消息。
     return {
       status: 'ok',
       tabId,
@@ -1844,27 +1875,30 @@ function isImportRequest(value: unknown): value is ImportRequest {
 
 /* ------------------------------------------------------------------ 导出 */
 
-function exportNotice(outcome: ExportOutcome): Notice {
+function exportNotice(outcome: ExportOutcome): StatusMessage {
   if (outcome.status === 'ok') {
-    return {
-      level: 'info',
-      message: t('export.noticeDone', { count: outcome.sheets.length, path: outcome.path }),
-    };
+    return createStatusMessage(
+      STATUS_KINDS.exportDone,
+      'success',
+      t('export.noticeDone', { count: outcome.sheets.length, path: outcome.path }),
+    );
   }
   if (outcome.status === 'canceled') {
-    if (outcome.reason === 'dirty') return { level: 'info', message: t('export.canceledDirty') };
-    if (outcome.reason === 'target-exists') {
-      return { level: 'info', message: t('export.canceledExists') };
-    }
-    return { level: 'info', message: t('export.canceled') };
+    const text =
+      outcome.reason === 'dirty'
+        ? t('export.canceledDirty')
+        : outcome.reason === 'target-exists'
+          ? t('export.canceledExists')
+          : t('export.canceled');
+    return createStatusMessage(STATUS_KINDS.exportCanceled, 'info', text);
   }
-  return {
-    level: 'error',
-    message:
-      outcome.code === null
-        ? outcome.message
-        : t('common.codeMessage', { code: outcome.code, message: outcome.message }),
-  };
+  return createStatusMessage(
+    STATUS_KINDS.exportFailed,
+    'error',
+    outcome.code === null
+      ? outcome.message
+      : t('common.codeMessage', { code: outcome.code, message: outcome.message }),
+  );
 }
 
 /**
@@ -1956,7 +1990,11 @@ function recentSubmenu(): MenuItemConstructorOptions {
               if (outcome.status === 'ok') return;
               const win = focused !== null && !focused.isDestroyed() ? focused : null;
               if (win !== null) {
-                notice(win, outcome.status === 'missing' ? 'info' : 'error', outcome.message);
+                if (outcome.status === 'missing') {
+                  notice(win, STATUS_KINDS.recentMissing, 'warning', outcome.message);
+                } else {
+                  notice(win, STATUS_KINDS.recentOpenFailed, 'error', outcome.message);
+                }
               }
             });
           },
@@ -2007,9 +2045,7 @@ function menuTemplate(): MenuItemConstructorOptions[] {
       const win = BrowserWindow.getFocusedWindow();
       const tabId = activeTabId(win);
       if (win === null || tabId === null) return;
-      void runSave(tabId, { pushConflict: true }).then((outcome) =>
-        notice(win, ...noticePair(outcome)),
-      );
+      void runSave(tabId, { pushConflict: true }).then((outcome) => notice(win, noticeOf(outcome)));
     },
   };
 
@@ -2026,6 +2062,7 @@ function menuTemplate(): MenuItemConstructorOptions[] {
           if (outcome.status === 'error') {
             notice(
               win,
+              STATUS_KINDS.workbookNewFailed,
               'error',
               outcome.code === null
                 ? outcome.message
@@ -2033,7 +2070,12 @@ function menuTemplate(): MenuItemConstructorOptions[] {
             );
           }
           if (outcome.status === 'ok') {
-            notice(win, 'info', t('menu.newDone', { title: outcome.snapshot.title }));
+            notice(
+              win,
+              STATUS_KINDS.workbookNewDone,
+              'success',
+              t('menu.newDone', { title: outcome.snapshot.title }),
+            );
           }
         });
       },
@@ -2064,6 +2106,7 @@ function menuTemplate(): MenuItemConstructorOptions[] {
           if (outcome.status === 'error') {
             notice(
               win,
+              STATUS_KINDS.importFailed,
               'error',
               outcome.code === null
                 ? outcome.message
@@ -2085,7 +2128,7 @@ function menuTemplate(): MenuItemConstructorOptions[] {
         const tabId = activeTabId(win);
         if (win === null || tabId === null) return;
         void runExport(tabId).then((outcome) => {
-          notice(win, ...exportNoticePair(outcome));
+          notice(win, exportNotice(outcome));
         });
       },
     },
@@ -2104,9 +2147,11 @@ function menuTemplate(): MenuItemConstructorOptions[] {
         // 菜单（含快捷键）发起时没有调用方接返回值，结论得推回渲染层；
         // 被“有未保存改动”拦下是正常路径，不是错误，只是要让用户看见。
         void reloadTab(tabId).then((outcome) => {
-          if (outcome.status === 'error') notice(win, 'error', outcome.message);
+          if (outcome.status === 'error') {
+            notice(win, STATUS_KINDS.reloadFailed, 'error', outcome.message);
+          }
           if (outcome.status === 'canceled' && outcome.reason === 'dirty') {
-            notice(win, 'info', t('menu.reloadCanceledDirty'));
+            notice(win, STATUS_KINDS.reloadCanceled, 'info', t('menu.reloadCanceledDirty'));
           }
         });
       },
@@ -2163,7 +2208,7 @@ function menuTemplate(): MenuItemConstructorOptions[] {
         const tabId = activeTabId(win);
         if (win === null || tabId === null) return;
         const outcome = runHistory(tabId, 'undo');
-        notice(win, ...([historyNotice(outcome).level, historyNotice(outcome).message] as const));
+        notice(win, historyNotice(outcome));
       },
     },
     {
@@ -2175,7 +2220,7 @@ function menuTemplate(): MenuItemConstructorOptions[] {
         const tabId = activeTabId(win);
         if (win === null || tabId === null) return;
         const outcome = runHistory(tabId, 'redo');
-        notice(win, ...([historyNotice(outcome).level, historyNotice(outcome).message] as const));
+        notice(win, historyNotice(outcome));
       },
     },
     { type: 'separator' },
@@ -2207,17 +2252,6 @@ function menuTemplate(): MenuItemConstructorOptions[] {
   return template;
 }
 
-/** `notice(win, level, message)` 的三个参数摊成一对自己——用起来比嵌套数组清楚。 */
-function noticePair(outcome: SaveOutcome): [Notice['level'], string] {
-  const { level, message } = noticeOf(outcome);
-  return [level, message];
-}
-
-function exportNoticePair(outcome: ExportOutcome): [Notice['level'], string] {
-  const { level, message } = exportNotice(outcome);
-  return [level, message];
-}
-
 /**
  * 自动保存开关的**唯一**入口：菜单勾选项与设置页都走这里。
  *
@@ -2242,7 +2276,12 @@ function applyAutoSaveSetting(next: boolean): void {
   }
   const win = BrowserWindow.getFocusedWindow();
   if (win !== null && !win.isDestroyed()) {
-    notice(win, 'info', t(next ? 'menu.autoSaveOn' : 'menu.autoSaveOff'));
+    notice(
+      win,
+      STATUS_KINDS.settingsAutoSave,
+      'info',
+      t(next ? 'menu.autoSaveOn' : 'menu.autoSaveOff'),
+    );
   }
 }
 
@@ -2488,6 +2527,16 @@ ipcMain.handle(IPC.workspaceCopyPath, (_event, target: unknown): boolean => {
   if (typeof target !== 'string' || target === '') return false;
   try {
     clipboard.writeText(target);
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle(IPC.copyText, (_event, text: unknown): boolean => {
+  if (typeof text !== 'string' || text === '') return false;
+  try {
+    clipboard.writeText(text);
     return true;
   } catch {
     return false;

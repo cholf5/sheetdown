@@ -41,6 +41,22 @@ import type {
   WorkbookSnapshot,
   WorkspaceSearchHit,
 } from '../../desktop/src/shared/ipc';
+import {
+  appendStatusMessage,
+  createStatusMessage,
+  historyStatusDescriptor,
+  latestStatus,
+  STATUS_KINDS,
+  type StatusHistoryEntry,
+  type StatusKind,
+  type StatusMessage,
+  type StatusTone,
+  saveStatusDescriptor,
+  statusClock,
+  statusCopyText,
+  statusHistoryCopyText,
+  statusToneClass,
+} from '../../desktop/src/shared/status-message';
 import type { TabCloseScope } from '../../desktop/src/shared/tab-close';
 import { type ConflictConfirmation, ConflictDialog } from './ConflictDialog';
 import { CommandRegistry, matchesAccelerator } from './commands';
@@ -362,7 +378,11 @@ export function App(): JSX.Element {
   const [snapshot, setSnapshot] = useState<WorkbookSnapshot | null>(null);
   const [activeSheet, setActiveSheet] = useState<string | null>(null);
   const [message, setMessage] = useState<UiText | null>(null);
-  const [status, setStatus] = useState<UiText | null>(null);
+  /** 结构化消息历史（新 → 旧，最多 50 条；连续相同 kind + 文案已归并）。 */
+  const [statusHistory, setStatusHistory] = useState<readonly StatusHistoryEntry[]>([]);
+  /** 状态栏是否显示最新一条消息；false 时回落到未保存 / 已保存默认文案（历史仍保留）。 */
+  const [statusCurrent, setStatusCurrent] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   /** 标签栏（主进程是唯一事实源；这里只画） */
   const [tabs, setTabs] = useState<readonly TabInfo[]>([]);
   const [activeTabId, setActiveTabId] = useState<TabId | null>(null);
@@ -551,6 +571,43 @@ export function App(): JSX.Element {
           error: conflictError,
         };
 
+  /** 把渲染层自己产生的一条提示记入状态栏 / 消息历史（kind 为稳定机器码，text 现取词表）。 */
+  const pushStatus = useCallback((kind: StatusKind, tone: StatusTone, value: UiText): void => {
+    const next = createStatusMessage(kind, tone, textOf(value));
+    setStatusHistory((current) => appendStatusMessage(current, next));
+    setStatusCurrent(true);
+  }, []);
+
+  /** 清掉状态栏上当前那条提示（回落到未保存 / 已保存默认文案）；历史保留。 */
+  const clearCurrentStatus = useCallback((): void => {
+    setStatusCurrent(false);
+  }, []);
+
+  /** 主进程推来的结构化消息：原样进历史（已是统一形状，不再二次翻译）。 */
+  const receiveStatus = useCallback((incoming: StatusMessage): void => {
+    setStatusHistory((current) => appendStatusMessage(current, incoming));
+    setStatusCurrent(true);
+  }, []);
+
+  const clearStatusHistory = useCallback((): void => {
+    setStatusHistory([]);
+    setStatusCurrent(false);
+  }, []);
+
+  const copyStatusText = useCallback((text: string): void => {
+    void (async () => {
+      try {
+        if (navigator.clipboard?.writeText !== undefined) {
+          await navigator.clipboard.writeText(text);
+          return;
+        }
+      } catch {
+        // 渲染层的 Clipboard API 在部分环境（如 file://）不可用：回落到主进程剪贴板。
+      }
+      await window.sheetdown.copyText(text);
+    })();
+  }, []);
+
   useEffect(() => {
     const unsubscribe = window.sheetdown.onLocaleChanged((next) => {
       setLocale(next);
@@ -681,11 +738,11 @@ export function App(): JSX.Element {
   const openQuickOpen = useCallback(async (): Promise<void> => {
     const state = await window.sheetdown.getWorkspace();
     if (state.path === null) {
-      setStatus(keyText('quickOpen.noWorkspace'));
+      pushStatus(STATUS_KINDS.quickOpenNoWorkspace, 'warning', keyText('quickOpen.noWorkspace'));
       return;
     }
     setQuickOpen(true);
-  }, []);
+  }, [pushStatus]);
 
   /** 关浮层并把焦点还给网格。等到下一轮再聚焦：打开另一个 workbook 时网格还在重建。 */
   const closeQuickOpen = useCallback((): void => {
@@ -743,11 +800,15 @@ export function App(): JSX.Element {
   const openWorkspaceSearch = useCallback(async (): Promise<void> => {
     const state = await window.sheetdown.getWorkspace();
     if (state.path === null) {
-      setStatus(keyText('workspaceSearch.noWorkspaceStatus'));
+      pushStatus(
+        STATUS_KINDS.searchNoWorkspace,
+        'warning',
+        keyText('workspaceSearch.noWorkspaceStatus'),
+      );
       return;
     }
     setSearchOpen(true);
-  }, []);
+  }, [pushStatus]);
 
   /** 关面板并把焦点还给网格；搜索由面板自己按 requestId 取消。 */
   const closeWorkspaceSearch = useCallback((): void => {
@@ -805,7 +866,11 @@ export function App(): JSX.Element {
       if (snapshot === null || snapshot.dir !== jump.dir) return false;
       pendingSearchJumpRef.current = null;
       if (!snapshot.sheets.some((sheet) => sheet.dir === jump.sheet)) {
-        setStatus(keyText('workspaceSearch.sheetMissing', { sheet: jump.sheet }));
+        pushStatus(
+          STATUS_KINDS.searchSheetMissing,
+          'warning',
+          keyText('workspaceSearch.sheetMissing', { sheet: jump.sheet }),
+        );
         return true;
       }
       setActiveSheet(jump.sheet);
@@ -813,7 +878,7 @@ export function App(): JSX.Element {
       window.setTimeout(() => adapterRef.current?.focusGrid(), 0);
       return true;
     },
-    [],
+    [pushStatus],
   );
 
   /** 点一条搜索结果：打开 / 激活 workbook（与目录树同一条去重路径），然后跳格。 */
@@ -993,9 +1058,11 @@ export function App(): JSX.Element {
       if (tabId === activeTabIdRef.current) return;
       const outcome = await window.sheetdown.switchTab(tabId);
       if (outcome.status === 'ok') applyTabSnapshot(outcome.tabId, outcome.snapshot);
-      else if (outcome.status === 'error') setStatus(rawText(outcome.message));
+      else if (outcome.status === 'error') {
+        pushStatus(STATUS_KINDS.tabSwitchFailed, 'error', rawText(outcome.message));
+      }
     },
-    [applyTabSnapshot],
+    [applyTabSnapshot, pushStatus],
   );
 
   /**
@@ -1006,10 +1073,13 @@ export function App(): JSX.Element {
     async (tabId: TabId): Promise<void> => {
       const outcome = await window.sheetdown.closeTab(tabId);
       if (outcome.status === 'ok' || outcome.status === 'canceled') applyTabs(outcome.tabs);
-      if (outcome.status === 'canceled') setStatus(keyText('tab.closeCanceled'));
-      else if (outcome.status === 'error') setStatus(rawText(outcome.message));
+      if (outcome.status === 'canceled') {
+        pushStatus(STATUS_KINDS.tabCloseCanceled, 'info', keyText('tab.closeCanceled'));
+      } else if (outcome.status === 'error') {
+        pushStatus(STATUS_KINDS.tabCloseFailed, 'error', rawText(outcome.message));
+      }
     },
-    [applyTabs],
+    [applyTabs, pushStatus],
   );
 
   /**
@@ -1022,17 +1092,19 @@ export function App(): JSX.Element {
       const outcome = await window.sheetdown.closeTabs({ tabId, scope });
       if (outcome.status === 'ok' || outcome.status === 'canceled') applyTabs(outcome.tabs);
       if (outcome.status === 'canceled') {
-        setStatus(keyText('tab.closeCanceled'));
+        pushStatus(STATUS_KINDS.tabCloseCanceled, 'info', keyText('tab.closeCanceled'));
         return;
       }
       if (outcome.status === 'error') {
-        setStatus(rawText(outcome.message));
+        pushStatus(STATUS_KINDS.tabCloseFailed, 'error', rawText(outcome.message));
         return;
       }
       const kept = outcome.keptDirty;
       if (kept.length > 0) {
         const titles = kept.map((tab) => tab.title).join(t('common.listSep'));
-        setStatus(
+        pushStatus(
+          STATUS_KINDS.tabBatchKeptDirty,
+          'warning',
           outcome.closed > 0
             ? keyText('tab.batchClosedKeptDirty', {
                 closed: outcome.closed,
@@ -1043,38 +1115,47 @@ export function App(): JSX.Element {
         );
         return;
       }
-      setStatus(
+      pushStatus(
+        outcome.closed > 0 ? STATUS_KINDS.tabBatchClosed : STATUS_KINDS.tabBatchNothing,
+        'info',
         outcome.closed > 0
           ? keyText('tab.batchClosed', { count: outcome.closed })
           : keyText('tab.batchNothing'),
       );
     },
-    [applyTabs],
+    [applyTabs, pushStatus],
   );
 
   /**
    * 从诊断条目跳到目标格：只切表 / 选区（视图动作），不产生事务、不改 dirty、不进撤销栈。
    * 目标表不存在时明确说清楚、不跳。
    */
-  const jumpToDiagnostic = useCallback((issue: CheckIssue): void => {
-    const target = diagnosticCellTarget(issue);
-    if (target === null) return;
-    const sheets = stateRef.current.snapshot?.sheets ?? [];
-    const sheetDir = resolveSheetDir(sheets, target.sheet);
-    if (sheetDir === null) {
-      setStatus(keyText('diagnostics.jumpMissingSheet', { sheet: target.sheet }));
-      return;
-    }
-    const row = target.row - 1;
-    const col = target.col - 1;
-    if (stateRef.current.activeSheet === sheetDir) {
-      adapterRef.current?.selectCell(row, col);
-    } else {
-      // 换表会让网格整份重建；选区等重建完再落，不能落在旧表上。
-      setActiveSheet(sheetDir);
-      adapterRef.current?.selectCellAfterRebuild(row, col);
-    }
-  }, []);
+  const jumpToDiagnostic = useCallback(
+    (issue: CheckIssue): void => {
+      const target = diagnosticCellTarget(issue);
+      if (target === null) return;
+      const sheets = stateRef.current.snapshot?.sheets ?? [];
+      const sheetDir = resolveSheetDir(sheets, target.sheet);
+      if (sheetDir === null) {
+        pushStatus(
+          STATUS_KINDS.diagnosticsJumpMissing,
+          'warning',
+          keyText('diagnostics.jumpMissingSheet', { sheet: target.sheet }),
+        );
+        return;
+      }
+      const row = target.row - 1;
+      const col = target.col - 1;
+      if (stateRef.current.activeSheet === sheetDir) {
+        adapterRef.current?.selectCell(row, col);
+      } else {
+        // 换表会让网格整份重建；选区等重建完再落，不能落在旧表上。
+        setActiveSheet(sheetDir);
+        adapterRef.current?.selectCellAfterRebuild(row, col);
+      }
+    },
+    [pushStatus],
+  );
 
   /* ------------------------------------------------------------ 查找 / 替换 */
 
@@ -1254,16 +1335,18 @@ export function App(): JSX.Element {
       if (outcome.status === 'ok') {
         applyTabSnapshot(outcome.tabId, outcome.snapshot);
         setMessage(null);
-        setStatus(null);
+        clearCurrentStatus();
         return;
       }
       if (outcome.status === 'canceled') {
-        if (outcome.reason === 'dirty') setStatus(keyText('reload.canceledDirty'));
+        if (outcome.reason === 'dirty') {
+          pushStatus(STATUS_KINDS.reloadCanceled, 'info', keyText('reload.canceledDirty'));
+        }
         return;
       }
       setMessage(rawText(outcome.message));
     },
-    [applyTabSnapshot],
+    [applyTabSnapshot, clearCurrentStatus, pushStatus],
   );
 
   /**
@@ -1272,66 +1355,86 @@ export function App(): JSX.Element {
    * 返回值这样分是因为 `sheet.rename` 会带 warnings（旧目录名仍被公式引用）：调用方要能把它
    * 拼进自己那句结论里，而不是被覆盖掉。`null` 同时就是"没成功"。
    */
-  const reportApply = useCallback((outcome: ApplyOutcome): readonly string[] | null => {
-    if (outcome.status === 'ok') {
-      // 快照不从这里落：主进程已经把**活动标签**的新快照推过来了（带 tabId），
-      // 这里只处理"这一笔的结论"。免得用户中途切走时把旧标签的结果画到新标签上。
-      if (outcome.warnings.length > 0) {
-        setStatus(rawText(outcome.warnings.join(t('common.sentenceSep'))));
-      } else setStatus(null);
-      return outcome.warnings;
-    }
-    if (outcome.status === 'rejected') {
-      const first = outcome.problems[0];
-      setStatus(
-        keyText('apply.rejected', {
-          reason: first?.message ?? t('common.unknownReason'),
-        }),
-      );
+  const reportApply = useCallback(
+    (outcome: ApplyOutcome): readonly string[] | null => {
+      if (outcome.status === 'ok') {
+        // 快照不从这里落：主进程已经把**活动标签**的新快照推过来了（带 tabId），
+        // 这里只处理"这一笔的结论"。免得用户中途切走时把旧标签的结果画到新标签上。
+        if (outcome.warnings.length > 0) {
+          pushStatus(
+            STATUS_KINDS.applyWarnings,
+            'warning',
+            rawText(outcome.warnings.join(t('common.sentenceSep'))),
+          );
+        } else clearCurrentStatus();
+        return outcome.warnings;
+      }
+      if (outcome.status === 'rejected') {
+        const first = outcome.problems[0];
+        pushStatus(
+          STATUS_KINDS.applyRejected,
+          'error',
+          keyText('apply.rejected', {
+            reason: first?.message ?? t('common.unknownReason'),
+          }),
+        );
+        return null;
+      }
+      pushStatus(STATUS_KINDS.applyFailed, 'error', rawText(outcome.message));
       return null;
-    }
-    setStatus(rawText(outcome.message));
-    return null;
-  }, []);
+    },
+    [pushStatus, clearCurrentStatus],
+  );
 
   /**
    * 撤销 / 重做一步：都交给主进程唯一的快照栈；引擎自带的 undo 栈始终为空。
    * 结果回来按新快照重投影（形状变了整份重建，同形状就地同步值与样式 / 公式）。
    */
-  const runHistory = useCallback(async (direction: 'undo' | 'redo'): Promise<void> => {
-    const tabId = activeTabIdRef.current;
-    if (tabId === null) return;
-    const outcome =
-      direction === 'undo'
-        ? await window.sheetdown.undo(tabId)
-        : await window.sheetdown.redo(tabId);
-    if (outcome.status === 'ok') {
-      setStatus(keyText(direction === 'undo' ? 'history.undone' : 'history.redone'));
-      return;
-    }
-    if (outcome.status === 'empty') {
-      setStatus(keyText(direction === 'undo' ? 'history.nothingUndo' : 'history.nothingRedo'));
-      return;
-    }
-    setStatus(rawText(outcome.message));
-  }, []);
+  const runHistory = useCallback(
+    async (direction: 'undo' | 'redo'): Promise<void> => {
+      const tabId = activeTabIdRef.current;
+      if (tabId === null) return;
+      const outcome =
+        direction === 'undo'
+          ? await window.sheetdown.undo(tabId)
+          : await window.sheetdown.redo(tabId);
+      const { kind, tone } = historyStatusDescriptor(outcome.status, direction);
+      if (outcome.status === 'ok') {
+        pushStatus(kind, tone, keyText(direction === 'undo' ? 'history.undone' : 'history.redone'));
+        return;
+      }
+      if (outcome.status === 'empty') {
+        pushStatus(
+          kind,
+          tone,
+          keyText(direction === 'undo' ? 'history.nothingUndo' : 'history.nothingRedo'),
+        );
+        return;
+      }
+      pushStatus(kind, tone, rawText(outcome.message));
+    },
+    [pushStatus],
+  );
 
   /** 开面板：条目从单元三元投影出来，选边状态一律清空（**没有默认边**）。 */
-  const openConflict = useCallback((conflict: SaveConflict, sheets: readonly SheetSnapshot[]) => {
-    const panel = conflictPanelOf({ units: conflict.units, sheets });
-    setConflictConfirm(null);
-    setConflictError(null);
-    setConflictBusy(false);
-    setConflictChoices({});
-    if (panel.items.length === 0) {
-      conflictSourceRef.current = null;
-      setConflictPanel(null);
-      setStatus(keyText('conflict.noUnitsStatus'));
-      return;
-    }
-    conflictSourceRef.current = { units: conflict.units, sheets };
-    setConflictPanel(panel);
-  }, []);
+  const openConflict = useCallback(
+    (conflict: SaveConflict, sheets: readonly SheetSnapshot[]) => {
+      const panel = conflictPanelOf({ units: conflict.units, sheets });
+      setConflictConfirm(null);
+      setConflictError(null);
+      setConflictBusy(false);
+      setConflictChoices({});
+      if (panel.items.length === 0) {
+        conflictSourceRef.current = null;
+        setConflictPanel(null);
+        pushStatus(STATUS_KINDS.conflictNoUnits, 'warning', keyText('conflict.noUnitsStatus'));
+        return;
+      }
+      conflictSourceRef.current = { units: conflict.units, sheets };
+      setConflictPanel(panel);
+    },
+    [pushStatus],
+  );
 
   const closeConflict = useCallback(() => {
     conflictSourceRef.current = null;
@@ -1373,7 +1476,9 @@ export function App(): JSX.Element {
       setConflictBusy(false);
       closeConflict();
       const written = outcome.summary.written.length;
-      setStatus(
+      pushStatus(
+        STATUS_KINDS.conflictMerged,
+        'success',
         keyText('merge.doneSummary', {
           conflicts: outcome.merged.conflicts,
           written:
@@ -1394,7 +1499,7 @@ export function App(): JSX.Element {
     }
     setConflictBusy(false);
     setConflictError(codeText(outcome.code, outcome.message));
-  }, [conflictPanel, conflictChoices, conflictBusy, closeConflict, openConflict]);
+  }, [conflictPanel, conflictChoices, conflictBusy, closeConflict, openConflict, pushStatus]);
 
   /** 冲突面板的“重新加载（丢弃本地）”：走 Document 的 `resolveReload()`（不是重新打开）。 */
   const submitConflictReload = useCallback(async (): Promise<void> => {
@@ -1407,11 +1512,11 @@ export function App(): JSX.Element {
     setConflictBusy(false);
     if (outcome.status === 'ok') {
       closeConflict();
-      setStatus(keyText('conflict.reloadDone'));
+      pushStatus(STATUS_KINDS.conflictReloaded, 'success', keyText('conflict.reloadDone'));
       return;
     }
     setConflictError(codeText(outcome.code, outcome.message));
-  }, [conflictBusy, closeConflict]);
+  }, [conflictBusy, closeConflict, pushStatus]);
 
   /** 冲突面板的“保留本地（覆盖磁盘）”：同一条保存路径，只跳过冲突闸门。 */
   const submitConflictKeepMine = useCallback(async (): Promise<void> => {
@@ -1425,7 +1530,9 @@ export function App(): JSX.Element {
       setConflictBusy(false);
       closeConflict();
       const files = outcome.summary.written.join(t('common.listSep'));
-      setStatus(
+      pushStatus(
+        STATUS_KINDS.conflictKeptMine,
+        'success',
         keyText('conflict.keepMineDone', {
           files: files === '' ? t('conflict.keepMineNoFiles') : files,
         }),
@@ -1439,7 +1546,7 @@ export function App(): JSX.Element {
     }
     setConflictBusy(false);
     setConflictError(codeText(outcome.code, outcome.message));
-  }, [conflictBusy, closeConflict, openConflict]);
+  }, [conflictBusy, closeConflict, openConflict, pushStatus]);
 
   const beginImport = useCallback(async (): Promise<void> => {
     const outcome = await window.sheetdown.importXlsx();
@@ -1449,8 +1556,10 @@ export function App(): JSX.Element {
       setImportError(null);
       return;
     }
-    if (outcome.status === 'error') setStatus(codeText(outcome.code, outcome.message));
-  }, []);
+    if (outcome.status === 'error') {
+      pushStatus(STATUS_KINDS.importFailed, 'error', codeText(outcome.code, outcome.message));
+    }
+  }, [pushStatus]);
 
   const cancelImport = useCallback((): void => {
     setImportRequest(null);
@@ -1480,8 +1589,8 @@ export function App(): JSX.Element {
     setBar(FORMULA_BAR_DISPLAY);
     // 跨表点选可能把引擎的活动表切到了临时挂进来的那张：放弃草稿时一起切回来。
     adapterRef.current?.endSheetPick();
-    setStatus(keyText('formula.draftDiscarded'));
-  }, []);
+    pushStatus(STATUS_KINDS.formulaDraftDiscarded, 'info', keyText('formula.draftDiscarded'));
+  }, [pushStatus]);
 
   /**
    * 公式栏提交：把**原文**交给引擎自己的格内提交（`startEditing` → 写入 → `endEditingAsync`），
@@ -1538,12 +1647,16 @@ export function App(): JSX.Element {
       };
       barRef.current = restored;
       setBar(restored);
-      setStatus(keyText('formula.commitUnavailable'));
+      pushStatus(
+        STATUS_KINDS.formulaCommitUnavailable,
+        'warning',
+        keyText('formula.commitUnavailable'),
+      );
     };
     void adapter
       .commitFormulaBar(request.row, request.col, request.text)
       .then(finish, () => finish(false));
-  }, []);
+  }, [pushStatus]);
 
   const replaceOne = useCallback(async (): Promise<void> => {
     const ui = findUiRef.current;
@@ -1565,7 +1678,7 @@ export function App(): JSX.Element {
       caseSensitive: ui.caseSensitive,
     });
     if (target === undefined) {
-      setStatus(keyText('find.noMatches'));
+      pushStatus(STATUS_KINDS.findNoMatches, 'info', keyText('find.noMatches'));
       return;
     }
     const plan = planReplace(
@@ -1578,8 +1691,11 @@ export function App(): JSX.Element {
       target,
     );
     if (plan.transaction === null) {
-      setStatus(
-        plan.skippedFormulas > 0
+      const skipped = plan.skippedFormulas > 0;
+      pushStatus(
+        skipped ? STATUS_KINDS.findSkippedFormulas : STATUS_KINDS.findNothingReplaced,
+        skipped ? 'warning' : 'info',
+        skipped
           ? keyText('find.skippedFormulas', { count: plan.skippedFormulas })
           : keyText('find.nothingReplaced'),
       );
@@ -1592,9 +1708,13 @@ export function App(): JSX.Element {
       if (plan.skippedFormulas > 0) {
         parts.push(keyText('find.skippedFormulas', { count: plan.skippedFormulas }));
       }
-      setStatus(withWarnings({ kind: 'list', parts }, warnings));
+      pushStatus(
+        STATUS_KINDS.findReplaced,
+        warnings.length > 0 ? 'warning' : 'success',
+        withWarnings({ kind: 'list', parts }, warnings),
+      );
     }
-  }, [applyTransaction, publishFindView, reportApply]);
+  }, [applyTransaction, publishFindView, reportApply, pushStatus]);
 
   const replaceAll = useCallback(async (): Promise<void> => {
     const ui = findUiRef.current;
@@ -1604,8 +1724,11 @@ export function App(): JSX.Element {
       caseSensitive: ui.caseSensitive,
     });
     if (plan.transaction === null) {
-      setStatus(
-        plan.skippedFormulas > 0
+      const skipped = plan.skippedFormulas > 0;
+      pushStatus(
+        skipped ? STATUS_KINDS.findSkippedFormulas : STATUS_KINDS.findNothingReplaced,
+        skipped ? 'warning' : 'info',
+        skipped
           ? keyText('find.skippedFormulas', { count: plan.skippedFormulas })
           : keyText('find.nothingReplaced'),
       );
@@ -1622,9 +1745,13 @@ export function App(): JSX.Element {
       if (plan.skippedFormulas > 0) {
         parts.push(keyText('find.skippedFormulas', { count: plan.skippedFormulas }));
       }
-      setStatus(withWarnings({ kind: 'list', parts }, warnings));
+      pushStatus(
+        STATUS_KINDS.findReplaced,
+        warnings.length > 0 ? 'warning' : 'success',
+        withWarnings({ kind: 'list', parts }, warnings),
+      );
     }
-  }, [applyTransaction, reportApply]);
+  }, [applyTransaction, reportApply, pushStatus]);
 
   /** 目录名由用户确认后才写盘；目标是新标签，所以这里只报结果、不动别的标签。 */
   const submitImport = useCallback(async (): Promise<void> => {
@@ -1633,7 +1760,11 @@ export function App(): JSX.Element {
     if (outcome.status === 'ok') {
       setImportRequest(null);
       setImportError(null);
-      setStatus(keyText('import.done', { dir: outcome.summary.dir }));
+      pushStatus(
+        STATUS_KINDS.importDone,
+        'success',
+        keyText('import.done', { dir: outcome.summary.dir }),
+      );
       return;
     }
     // 目标已经是 workbook：不写盘，切到差异预览。预览取消后回到原提示框即可。
@@ -1646,7 +1777,7 @@ export function App(): JSX.Element {
     }
     // 目标非空 / 名字不合法：留在提示框里让用户改名字，不静默覆盖、不关窗。
     setImportError(codeText(outcome.code, outcome.message));
-  }, [importRequest, importName]);
+  }, [importRequest, importName, pushStatus]);
 
   /** 预览确认：主进程重算指纹、处理脏标签、备份并用副本换入；失败时留在预览里。 */
   const submitImportUpdate = useCallback(async (): Promise<void> => {
@@ -1659,32 +1790,44 @@ export function App(): JSX.Element {
     if (outcome.status === 'ok') {
       setImportUpdate(null);
       setImportUpdateError(null);
-      setStatus(keyText('importUpdate.done', { dir: outcome.dir, backup: outcome.backupDir }));
+      pushStatus(
+        STATUS_KINDS.importUpdateDone,
+        'success',
+        keyText('importUpdate.done', { dir: outcome.dir, backup: outcome.backupDir }),
+      );
       return;
     }
     if (outcome.status === 'canceled') {
-      setStatus(keyText('importUpdate.canceledDirty'));
+      pushStatus(STATUS_KINDS.importUpdateCanceled, 'info', keyText('importUpdate.canceledDirty'));
       return;
     }
     setImportUpdateError(codeText(outcome.code, outcome.message));
-  }, [importUpdate]);
+  }, [importUpdate, pushStatus]);
 
   const runExport = useCallback(async (): Promise<void> => {
     const tabId = activeTabIdRef.current;
     if (tabId === null) return;
     const outcome = await window.sheetdown.exportXlsx(tabId);
     if (outcome.status === 'ok') {
-      setStatus(keyText('export.noticeDone', { count: outcome.sheets.length, path: outcome.path }));
+      pushStatus(
+        STATUS_KINDS.exportDone,
+        'success',
+        keyText('export.noticeDone', { count: outcome.sheets.length, path: outcome.path }),
+      );
       return;
     }
     if (outcome.status === 'canceled') {
-      if (outcome.reason === 'dirty') setStatus(keyText('export.canceledDirty'));
-      else if (outcome.reason === 'target-exists') setStatus(keyText('export.canceledExists'));
-      else setStatus(keyText('export.canceled'));
+      const text =
+        outcome.reason === 'dirty'
+          ? keyText('export.canceledDirty')
+          : outcome.reason === 'target-exists'
+            ? keyText('export.canceledExists')
+            : keyText('export.canceled');
+      pushStatus(STATUS_KINDS.exportCanceled, 'info', text);
       return;
     }
-    setStatus(codeText(outcome.code, outcome.message));
-  }, []);
+    pushStatus(STATUS_KINDS.exportFailed, 'error', codeText(outcome.code, outcome.message));
+  }, [pushStatus]);
 
   /**
    * 新建 workbook：主进程选位置、写 `index.sd`、在**这个窗口**开成新标签。
@@ -1697,15 +1840,19 @@ export function App(): JSX.Element {
     if (outcome.status === 'ok') {
       applyTabSnapshot(outcome.tabId, outcome.snapshot);
       setMessage(null);
-      setStatus(keyText('newWorkbook.doneUi', { title: outcome.snapshot.title }));
+      pushStatus(
+        STATUS_KINDS.workbookNewDone,
+        'success',
+        keyText('newWorkbook.doneUi', { title: outcome.snapshot.title }),
+      );
       return;
     }
     if (outcome.status === 'canceled') {
-      setStatus(keyText('newWorkbook.canceled'));
+      pushStatus(STATUS_KINDS.workbookNewCanceled, 'info', keyText('newWorkbook.canceled'));
       return;
     }
     setMessage(codeText(outcome.code, outcome.message));
-  }, [applyTabSnapshot]);
+  }, [applyTabSnapshot, pushStatus]);
 
   /**
    * 点一个最近项：主进程走**与「打开」完全相同**的 `openDir`（失败 / 目录不在时它自己会说人话）。
@@ -1717,16 +1864,16 @@ export function App(): JSX.Element {
       if (outcome.status === 'ok') {
         applyTabSnapshot(outcome.tabId, outcome.snapshot);
         setMessage(null);
-        setStatus(null);
+        clearCurrentStatus();
         return;
       }
       if (outcome.status === 'missing') {
-        setStatus(rawText(outcome.message));
+        pushStatus(STATUS_KINDS.recentMissing, 'warning', rawText(outcome.message));
         return;
       }
       setMessage(rawText(outcome.message));
     },
-    [applyTabSnapshot],
+    [applyTabSnapshot, pushStatus, clearCurrentStatus],
   );
 
   /** 从最近列表移除一项：只删记录，磁盘上的目录一个字节都不动。 */
@@ -1754,16 +1901,20 @@ export function App(): JSX.Element {
         ...(argument === undefined ? {} : { argument }),
       });
       if (!result.ok) {
-        setStatus(rawText(result.message));
+        pushStatus(STATUS_KINDS.styleInvalid, 'error', rawText(result.message));
         return;
       }
       const outcome = await applyTransaction(result.transaction);
       const warnings = reportApply(outcome);
       if (warnings !== null) {
-        setStatus(withWarnings(keyText('style.updated', { selector: result.selector }), warnings));
+        pushStatus(
+          STATUS_KINDS.styleUpdated,
+          warnings.length > 0 ? 'warning' : 'success',
+          withWarnings(keyText('style.updated', { selector: result.selector }), warnings),
+        );
       }
     },
-    [applyTransaction, reportApply],
+    [applyTransaction, reportApply, pushStatus],
   );
 
   /**
@@ -1785,14 +1936,24 @@ export function App(): JSX.Element {
         hiddenColumns: grid.hiddenColumns,
       });
       if (!result.ok || !result.changed) {
-        setStatus(rawText(result.message));
+        pushStatus(
+          result.ok ? STATUS_KINDS.visibilityUnchanged : STATUS_KINDS.visibilityInvalid,
+          result.ok ? 'info' : 'warning',
+          rawText(result.message),
+        );
         return;
       }
       const outcome = await applyTransaction(result.transaction);
       const warnings = reportApply(outcome);
-      if (warnings !== null) setStatus(withWarnings(rawText(result.message), warnings));
+      if (warnings !== null) {
+        pushStatus(
+          STATUS_KINDS.visibilityUpdated,
+          warnings.length > 0 ? 'warning' : 'success',
+          withWarnings(rawText(result.message), warnings),
+        );
+      }
     },
-    [applyTransaction, reportApply],
+    [applyTransaction, reportApply, pushStatus],
   );
 
   /* ------------------------------------------------------------ 筛选（视图层） */
@@ -1811,24 +1972,29 @@ export function App(): JSX.Element {
    * 这里没有 `applyTransaction`、没有 `style.set`：筛选永远只是 `Grid.filterHiddenRows`，
    * `hiddenRows`（手动隐藏）原样保留，所以清除筛选只放回被筛掉的行。
    */
-  const applyFilters = useCallback((filters: readonly ColumnFilter[]): void => {
-    const sheet = stateRef.current.activeSheet;
-    const grid = gridRef.current;
-    if (sheet === null || grid === null) return;
-    const normalized = normalizeFilters(grid, filters);
-    setSheetFilters((current) => {
-      const next = { ...current };
-      if (normalized.length === 0) delete next[sheet];
-      else next[sheet] = normalized;
-      return next;
-    });
-    setFilterOpen(false);
-    setStatus(
-      normalized.length === 0
-        ? keyText('filter.cleared')
-        : keyText('filter.applied', { columns: normalized.length }),
-    );
-  }, []);
+  const applyFilters = useCallback(
+    (filters: readonly ColumnFilter[]): void => {
+      const sheet = stateRef.current.activeSheet;
+      const grid = gridRef.current;
+      if (sheet === null || grid === null) return;
+      const normalized = normalizeFilters(grid, filters);
+      setSheetFilters((current) => {
+        const next = { ...current };
+        if (normalized.length === 0) delete next[sheet];
+        else next[sheet] = normalized;
+        return next;
+      });
+      setFilterOpen(false);
+      pushStatus(
+        normalized.length === 0 ? STATUS_KINDS.filterCleared : STATUS_KINDS.filterApplied,
+        'info',
+        normalized.length === 0
+          ? keyText('filter.cleared')
+          : keyText('filter.applied', { columns: normalized.length }),
+      );
+    },
+    [pushStatus],
+  );
 
   /** 清除筛选：只清这张表的条件；手动隐藏的行（`style.css`）不受影响。 */
   const clearFilters = useCallback((): void => {
@@ -1841,8 +2007,8 @@ export function App(): JSX.Element {
       return next;
     });
     setFilterOpen(false);
-    setStatus(keyText('filter.cleared'));
-  }, []);
+    pushStatus(STATUS_KINDS.filterCleared, 'info', keyText('filter.cleared'));
+  }, [pushStatus]);
 
   const closeFilter = useCallback((): void => setFilterOpen(false), []);
 
@@ -1860,7 +2026,9 @@ export function App(): JSX.Element {
       const warnings = reportApply(outcome);
       if (warnings === null) return;
       adapterRef.current?.selectCellAfterRebuild(1, target.col);
-      setStatus(
+      pushStatus(
+        STATUS_KINDS.sortDone,
+        warnings.length > 0 ? 'warning' : 'success',
         withWarnings(
           keyText('sort.done', {
             letter: colName(target.col + 1),
@@ -1871,7 +2039,7 @@ export function App(): JSX.Element {
         ),
       );
     },
-    [applyTransaction, reportApply],
+    [applyTransaction, reportApply, pushStatus],
   );
 
   /**
@@ -1891,7 +2059,7 @@ export function App(): JSX.Element {
       if (sheetDir === null || adapter === null) return;
       const selection = adapter.selection();
       if (selection === null || selection.kind === 'rows' || selection.kind === 'all') {
-        setStatus(keyText('sort.noColumn'));
+        pushStatus(STATUS_KINDS.sortNoColumn, 'warning', keyText('sort.noColumn'));
         return;
       }
       const sheet = current.snapshot?.sheets.find((candidate) => candidate.dir === sheetDir);
@@ -1900,14 +2068,17 @@ export function App(): JSX.Element {
       const grid = gridRef.current;
       const filters = sheetFiltersRef.current[sheetDir] ?? NO_FILTERS;
       if (grid !== null && normalizeFilters(grid, filters).length > 0) {
-        setStatus(keyText('sort.filterActive'));
+        pushStatus(STATUS_KINDS.sortFilterActive, 'warning', keyText('sort.filterActive'));
         return;
       }
 
       const result = sortTargetFor(sheet, selection, direction);
       if (!result.ok) {
-        setStatus(
-          keyText(result.reason === 'no-selection' ? 'sort.noColumn' : 'sort.notEnoughRows'),
+        const noSelection = result.reason === 'no-selection';
+        pushStatus(
+          noSelection ? STATUS_KINDS.sortNoColumn : STATUS_KINDS.sortNotEnoughRows,
+          'warning',
+          keyText(noSelection ? 'sort.noColumn' : 'sort.notEnoughRows'),
         );
         return;
       }
@@ -1919,13 +2090,13 @@ export function App(): JSX.Element {
       }
       await performSort(result.target);
     },
-    [performSort],
+    [performSort, pushStatus],
   );
 
   const cancelSort = useCallback((): void => {
     setPendingSort(null);
-    setStatus(keyText('sort.canceled'));
-  }, []);
+    pushStatus(STATUS_KINDS.sortCanceled, 'info', keyText('sort.canceled'));
+  }, [pushStatus]);
 
   const confirmSort = useCallback(async (): Promise<void> => {
     const pending = pendingSort;
@@ -1938,19 +2109,25 @@ export function App(): JSX.Element {
   const applyFreezeOutcome = useCallback(
     async (result: FreezeOutcome): Promise<boolean> => {
       if (!result.ok) {
-        setStatus(rawText(result.message));
+        pushStatus(STATUS_KINDS.freezeInvalid, 'error', rawText(result.message));
         return false;
       }
       if (!result.changed) {
-        setStatus(rawText(result.message));
+        pushStatus(STATUS_KINDS.freezeUnchanged, 'info', rawText(result.message));
         return true;
       }
       const outcome = await applyTransaction(result.transaction);
       const warnings = reportApply(outcome);
-      if (warnings !== null) setStatus(withWarnings(rawText(result.message), warnings));
+      if (warnings !== null) {
+        pushStatus(
+          STATUS_KINDS.freezeDone,
+          warnings.length > 0 ? 'warning' : 'success',
+          withWarnings(rawText(result.message), warnings),
+        );
+      }
       return outcome.status === 'ok';
     },
-    [applyTransaction, reportApply],
+    [applyTransaction, reportApply, pushStatus],
   );
 
   /**
@@ -2007,14 +2184,20 @@ export function App(): JSX.Element {
       if (sheet === null) return;
       const result = resizeTransactionForCommand({ sheet, request });
       if (!result.ok || !result.changed) {
-        setStatus(rawText(result.message));
+        pushStatus(STATUS_KINDS.resizeInvalid, 'warning', rawText(result.message));
         return;
       }
       const outcome = await applyTransaction(result.transaction);
       const warnings = reportApply(outcome);
-      if (warnings !== null) setStatus(withWarnings(rawText(result.message), warnings));
+      if (warnings !== null) {
+        pushStatus(
+          STATUS_KINDS.resizeDone,
+          warnings.length > 0 ? 'warning' : 'success',
+          withWarnings(rawText(result.message), warnings),
+        );
+      }
     },
-    [applyTransaction, reportApply],
+    [applyTransaction, reportApply, pushStatus],
   );
 
   /**
@@ -2031,12 +2214,16 @@ export function App(): JSX.Element {
           ? adapter.selectColumns(span.from, span.count)
           : adapter.selectRows(span.from, span.count);
       if (!selected) {
-        setStatus(keyText('visibility.revealFailed'));
+        pushStatus(
+          STATUS_KINDS.visibilityRevealFailed,
+          'error',
+          keyText('visibility.revealFailed'),
+        );
         return;
       }
       await runVisibility(span.axis === 'columns' ? 'show-columns' : 'show-rows');
     },
-    [runVisibility],
+    [runVisibility, pushStatus],
   );
 
   /**
@@ -2050,7 +2237,7 @@ export function App(): JSX.Element {
       if (sheet === null) return;
       const count = appendCount(argument);
       if (count === null) {
-        setStatus(keyText('append.rowsInvalid'));
+        pushStatus(STATUS_KINDS.rowsAppendInvalid, 'warning', keyText('append.rowsInvalid'));
         return;
       }
       const firstNewRow =
@@ -2061,10 +2248,14 @@ export function App(): JSX.Element {
         // 加行之后把光标送到第一行新增行上：接下来直接敲字就是录新数据，
         // 不用用户自己再在网格里找回那一行（形状变了会整份重建，选区会回 A1）。
         adapterRef.current?.selectCell(firstNewRow, 0);
-        setStatus(withWarnings(keyText('append.rowsDone', { count }), warnings));
+        pushStatus(
+          STATUS_KINDS.rowsAppended,
+          warnings.length > 0 ? 'warning' : 'success',
+          withWarnings(keyText('append.rowsDone', { count }), warnings),
+        );
       }
     },
-    [applyTransaction, reportApply],
+    [applyTransaction, reportApply, pushStatus],
   );
 
   /**
@@ -2135,10 +2326,22 @@ export function App(): JSX.Element {
           : request.kind === 'insert'
             ? 'cols.inserted'
             : 'cols.deleted';
-      setStatus(withWarnings(keyText(statusKey, { count: request.count }), warnings));
+      const statusKind =
+        request.axis === 'row'
+          ? request.kind === 'insert'
+            ? STATUS_KINDS.rowsInserted
+            : STATUS_KINDS.rowsDeleted
+          : request.kind === 'insert'
+            ? STATUS_KINDS.colsInserted
+            : STATUS_KINDS.colsDeleted;
+      pushStatus(
+        statusKind,
+        warnings.length > 0 ? 'warning' : 'success',
+        withWarnings(keyText(statusKey, { count: request.count }), warnings),
+      );
       return true;
     },
-    [applyTransaction, reportApply],
+    [applyTransaction, reportApply, pushStatus],
   );
 
   /** 右键菜单 / 命令：按当前选区发一次引擎行命令（经 beforeCommandExecuted 接管）。 */
@@ -2148,7 +2351,7 @@ export function App(): JSX.Element {
       if (adapter === null) return;
       const override = rowCountArgument(argument);
       if (override === null) {
-        setStatus(keyText('rows.invalidCount'));
+        pushStatus(STATUS_KINDS.rowsInvalid, 'warning', keyText('rows.invalidCount'));
         return;
       }
       const target = rowTargetFromSelection(
@@ -2157,13 +2360,13 @@ export function App(): JSX.Element {
         override === undefined ? undefined : override,
       );
       if (target === null) {
-        setStatus(keyText('rows.invalidSelection'));
+        pushStatus(STATUS_KINDS.rowsInvalid, 'warning', keyText('rows.invalidSelection'));
         return;
       }
       if (target.kind === 'insert') adapter.requestInsertRows(target.at, target.count);
       else adapter.requestDeleteRows(target.at, target.count);
     },
-    [],
+    [pushStatus],
   );
 
   /** 右键菜单 / 命令：按当前选区发一次引擎列命令（经 beforeCommandExecuted 接管）。 */
@@ -2173,7 +2376,7 @@ export function App(): JSX.Element {
       if (adapter === null) return;
       const override = columnCountArgument(argument);
       if (override === null) {
-        setStatus(keyText('cols.invalidCount'));
+        pushStatus(STATUS_KINDS.colsInvalid, 'warning', keyText('cols.invalidCount'));
         return;
       }
       const target = columnTargetFromSelection(
@@ -2182,13 +2385,13 @@ export function App(): JSX.Element {
         override === undefined ? undefined : override,
       );
       if (target === null) {
-        setStatus(keyText('cols.invalidSelection'));
+        pushStatus(STATUS_KINDS.colsInvalid, 'warning', keyText('cols.invalidSelection'));
         return;
       }
       if (target.kind === 'insert') adapter.requestInsertColumns(target.at, target.count);
       else adapter.requestDeleteColumns(target.at, target.count);
     },
-    [],
+    [pushStatus],
   );
 
   /**
@@ -2196,20 +2399,23 @@ export function App(): JSX.Element {
    *
    * 说人话很重要：这一下**不产生未保存改动**。说成"已加两列"而不解释，用户会以为存盘之后还在。
    */
-  const runAppendColumns = useCallback((argument?: string): void => {
-    const sheet = stateRef.current.activeSheet;
-    if (sheet === null) return;
-    const count = appendCount(argument);
-    if (count === null) {
-      setStatus(keyText('append.columnsInvalid'));
-      return;
-    }
-    setDraftColumns((current) => ({
-      ...current,
-      [sheet]: appendedColumns(current[sheet] ?? 0, count),
-    }));
-    setStatus(keyText('append.columnsDone', { count }));
-  }, []);
+  const runAppendColumns = useCallback(
+    (argument?: string): void => {
+      const sheet = stateRef.current.activeSheet;
+      if (sheet === null) return;
+      const count = appendCount(argument);
+      if (count === null) {
+        pushStatus(STATUS_KINDS.colsAppendInvalid, 'warning', keyText('append.columnsInvalid'));
+        return;
+      }
+      setDraftColumns((current) => ({
+        ...current,
+        [sheet]: appendedColumns(current[sheet] ?? 0, count),
+      }));
+      pushStatus(STATUS_KINDS.colsAppended, 'info', keyText('append.columnsDone', { count }));
+    },
+    [pushStatus],
+  );
 
   /**
    * 新建表：默认名 `Sheet1` / `Sheet2` …，跳过快照里与磁盘上还占着的名字。
@@ -2227,8 +2433,12 @@ export function App(): JSX.Element {
     const warnings = reportApply(outcome);
     if (warnings === null) return;
     setActiveSheet(name);
-    setStatus(withWarnings(keyText('sheet.created', { name }), warnings));
-  }, [applyTransaction, reportApply, sheetBusy]);
+    pushStatus(
+      STATUS_KINDS.sheetCreated,
+      warnings.length > 0 ? 'warning' : 'success',
+      withWarnings(keyText('sheet.created', { name }), warnings),
+    );
+  }, [applyTransaction, reportApply, sheetBusy, pushStatus]);
 
   const beginRename = useCallback((dir: string): void => {
     const sheet = stateRef.current.snapshot?.sheets.find((candidate) => candidate.dir === dir);
@@ -2277,7 +2487,11 @@ export function App(): JSX.Element {
         delete next[current.dir];
         return next;
       });
-      setStatus(withWarnings(keyText('sheet.renamed', { name: current.value }), outcome.warnings));
+      pushStatus(
+        STATUS_KINDS.sheetRenamed,
+        outcome.warnings.length > 0 ? 'warning' : 'success',
+        withWarnings(keyText('sheet.renamed', { name: current.value }), outcome.warnings),
+      );
       return;
     }
     const problem =
@@ -2287,7 +2501,7 @@ export function App(): JSX.Element {
       busy: false,
       error: rawText(problem ?? t('sheet.renameFailed')),
     });
-  }, [renaming, applyTransaction]);
+  }, [renaming, applyTransaction, pushStatus]);
 
   const beginDelete = useCallback((dir: string): void => {
     setSheetMenu(null);
@@ -2316,8 +2530,12 @@ export function App(): JSX.Element {
         return next;
       });
     }
-    setStatus(withWarnings(keyText('sheet.deleted', { title }), warnings));
-  }, [deleting, applyTransaction, reportApply, sheetBusy]);
+    pushStatus(
+      STATUS_KINDS.sheetDeleted,
+      warnings.length > 0 ? 'warning' : 'success',
+      withWarnings(keyText('sheet.deleted', { title }), warnings),
+    );
+  }, [deleting, applyTransaction, reportApply, sheetBusy, pushStatus]);
 
   /** 侧栏 sheet 的右键菜单：拦截默认菜单，失败时由调用方收起来。 */
   const openSheetMenu = useCallback(
@@ -2371,11 +2589,15 @@ export function App(): JSX.Element {
     if (tabId !== activeTabIdRef.current) return;
     // 冲突面板不在这里开：主进程统一推送（命令与菜单两条路径共用一处）。
     if (outcome.status === 'conflict') {
-      setStatus(codeText(outcome.code, outcome.message));
+      const { kind, tone } = saveStatusDescriptor(outcome.status);
+      pushStatus(kind, tone, codeText(outcome.code, outcome.message));
       return;
     }
+    const { kind, tone } = saveStatusDescriptor(outcome.status);
     const verdict = saveStatus(outcome);
-    setStatus(
+    pushStatus(
+      kind,
+      tone,
       recalculated === 0
         ? verdict
         : {
@@ -2383,7 +2605,7 @@ export function App(): JSX.Element {
             parts: [keyText('save.recalculatedPrefix', { count: recalculated }), verdict],
           },
     );
-  }, [saveStatus]);
+  }, [saveStatus, pushStatus]);
 
   /** 打开审阅面板：只向主进程要一份内存比较模型，不动快照 / dirty / 撤销栈，也不写盘。 */
   const openReview = useCallback(async (): Promise<void> => {
@@ -2392,13 +2614,13 @@ export function App(): JSX.Element {
     const outcome = await window.sheetdown.review(tabId);
     if (tabId !== activeTabIdRef.current) return;
     if (outcome.status !== 'ok') {
-      setStatus(rawText(outcome.message));
+      pushStatus(STATUS_KINDS.reviewFailed, 'error', rawText(outcome.message));
       return;
     }
     setReviewBusy(false);
     setReviewMode('review');
     setReviewModel(outcome.model);
-  }, []);
+  }, [pushStatus]);
 
   const closeReview = useCallback((): void => {
     setReviewModel(null);
@@ -2413,12 +2635,16 @@ export function App(): JSX.Element {
     const outcome = await window.sheetdown.restoreDraft(tabId);
     if (tabId !== activeTabIdRef.current) return;
     if (outcome.status !== 'ok') {
-      setStatus(rawText(outcome.message));
+      pushStatus(STATUS_KINDS.draftRestoreFailed, 'error', rawText(outcome.message));
       return;
     }
     applyTabSnapshot(tabId, outcome.snapshot);
-    setStatus(keyText('draft.restored', { count: outcome.snapshot.dirty.length }));
-  }, [applyTabSnapshot]);
+    pushStatus(
+      STATUS_KINDS.draftRestored,
+      'success',
+      keyText('draft.restored', { count: outcome.snapshot.dirty.length }),
+    );
+  }, [applyTabSnapshot, pushStatus]);
 
   /** 横幅「查看差异」：只取模型；主进程临时注入草稿后立刻换回，关掉面板什么都不会变。 */
   const openDraftDiff = useCallback(async (): Promise<void> => {
@@ -2427,13 +2653,13 @@ export function App(): JSX.Element {
     const outcome = await window.sheetdown.reviewDraft(tabId);
     if (tabId !== activeTabIdRef.current) return;
     if (outcome.status !== 'ok') {
-      setStatus(rawText(outcome.message));
+      pushStatus(STATUS_KINDS.draftReviewFailed, 'error', rawText(outcome.message));
       return;
     }
     setReviewBusy(false);
     setReviewMode('draft');
     setReviewModel(outcome.model);
-  }, []);
+  }, [pushStatus]);
 
   /**
    * 外部改动横幅 / 标签提示里的「查看差异」：只向主进程要一份行级 diff 模型
@@ -2445,11 +2671,11 @@ export function App(): JSX.Element {
     const outcome = await window.sheetdown.externalDiff(tabId);
     if (tabId !== activeTabIdRef.current) return;
     if (outcome.status !== 'ok') {
-      setStatus(rawText(outcome.message));
+      pushStatus(STATUS_KINDS.externalDiffFailed, 'error', rawText(outcome.message));
       return;
     }
     setExternalDiffModel(outcome.model);
-  }, []);
+  }, [pushStatus]);
 
   const closeExternalDiff = useCallback((): void => {
     setExternalDiffModel(null);
@@ -2462,12 +2688,12 @@ export function App(): JSX.Element {
     const outcome = await window.sheetdown.discardDraft(tabId);
     if (tabId !== activeTabIdRef.current) return;
     if (outcome.status !== 'ok') {
-      setStatus(rawText(outcome.message));
+      pushStatus(STATUS_KINDS.draftDiscardFailed, 'error', rawText(outcome.message));
       return;
     }
     applyTabSnapshot(tabId, outcome.snapshot);
-    setStatus(keyText('draft.discarded'));
-  }, [applyTabSnapshot]);
+    pushStatus(STATUS_KINDS.draftDiscarded, 'success', keyText('draft.discarded'));
+  }, [applyTabSnapshot, pushStatus]);
 
   /** 审阅面板里的「保存」：走与 `Ctrl/Cmd+S` 完全相同的保存路径，完成后收起面板。 */
   const saveFromReview = useCallback(async (): Promise<void> => {
@@ -2656,7 +2882,7 @@ export function App(): JSX.Element {
     });
     // 菜单触发的保存没有调用方接返回值，主进程把结论推过来。
     const unsubscribeNotice = window.sheetdown.onNotice((notice) => {
-      if (alive) setStatus(rawText(notice.message));
+      if (alive) receiveStatus(notice);
     });
     // 菜单发起的导入：主进程已经把文件和父目录选好了，这里只负责弹改名字那一步。
     const unsubscribePlan = window.sheetdown.onImportPlan((request) => {
@@ -2711,7 +2937,7 @@ export function App(): JSX.Element {
       unsubscribeConflict();
       unsubscribeCommand();
     };
-  }, [applyTabs, applyTabSnapshot, openConflict, registry]);
+  }, [applyTabs, applyTabSnapshot, openConflict, registry, receiveStatus]);
 
   useEffect(() => {
     // **捕获阶段**拦下我们的快捷键：网格引擎自己也有一批同名的键位（Ctrl+R 是"向右填充"、
@@ -2973,7 +3199,7 @@ export function App(): JSX.Element {
     adapter.onLineCommand((request) => handleLineCommand(request));
     adapter.onFreezeCommand((request) => runFreezeValues(request));
     adapter.onHistory((direction) => void runHistory(direction));
-    adapter.onNotice((text) => setStatus(rawText(text)));
+    adapter.onNotice((text) => pushStatus(STATUS_KINDS.gridNotice, 'warning', rawText(text)));
     // 重算收尾：只说“变了几个公式格”。它不落在盘上——保存时才写（值以 data.tsv 为准）。
     adapter.onRecalc((report) => {
       const parts: UiText[] = [];
@@ -2982,7 +3208,9 @@ export function App(): JSX.Element {
       }
       if (report.timedOut) parts.push(keyText('recalc.timedOut'));
       parts.push(...report.warnings.map(rawText));
-      if (parts.length > 0) setStatus({ kind: 'list', parts });
+      if (parts.length > 0) {
+        pushStatus(STATUS_KINDS.recalcChanged, 'warning', { kind: 'list', parts });
+      }
     });
     // 公式栏：选区一变就重读（编辑中的草稿不受影响，见 `formula-bar.ts`）。
     adapter.onSelectionChange(setSelection);
@@ -2999,6 +3227,7 @@ export function App(): JSX.Element {
     handleLineCommand,
     runFreezeValues,
     runHistory,
+    pushStatus,
   ]);
 
   const draftOfActive = activeSheet === null ? 0 : (draftColumns[activeSheet] ?? 0);
@@ -3346,6 +3575,7 @@ export function App(): JSX.Element {
   /** 崩溃草稿横幅：只有"草稿比磁盘新"时主进程才会把它放进快照。 */
   const draft = snapshot?.draft ?? null;
   const draftTime = draft === null ? '' : new Date(draft.savedAt).toLocaleString();
+  const visibleStatus = statusCurrent ? latestStatus(statusHistory) : null;
 
   return (
     <div className="app">
@@ -3928,14 +4158,112 @@ export function App(): JSX.Element {
             </div>
           )}
         </div>
+        {historyOpen && (
+          <div
+            className="status-history"
+            data-testid="status-history"
+            role="dialog"
+            aria-label={t('statusHistory.title')}
+          >
+            <header className="status-history-head">
+              <span className="status-history-title">{t('statusHistory.title')}</span>
+              <div className="status-history-actions">
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  data-testid="status-history-copy-all"
+                  disabled={statusHistory.length === 0}
+                  onClick={() => copyStatusText(statusHistoryCopyText(statusHistory))}
+                >
+                  {t('statusHistory.copyAll')}
+                </button>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  data-testid="status-history-clear"
+                  disabled={statusHistory.length === 0}
+                  onClick={clearStatusHistory}
+                >
+                  {t('statusHistory.clear')}
+                </button>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  data-testid="status-history-close"
+                  onClick={() => setHistoryOpen(false)}
+                >
+                  {t('statusHistory.close')}
+                </button>
+              </div>
+            </header>
+            {statusHistory.length === 0 ? (
+              <p className="status-history-empty" data-testid="status-history-empty">
+                {t('statusHistory.empty')}
+              </p>
+            ) : (
+              <ul className="status-history-list">
+                {statusHistory.map((entry) => (
+                  <li
+                    key={`${entry.message.kind}|${entry.message.at}|${entry.message.text}`}
+                    className={`status-history-item ${statusToneClass(entry.message.tone)}`}
+                    data-testid="status-history-item"
+                    data-kind={entry.message.kind}
+                    data-tone={entry.message.tone}
+                    data-count={entry.count}
+                  >
+                    <time
+                      className="status-history-time"
+                      data-testid="status-history-time"
+                      dateTime={entry.message.at}
+                    >
+                      {statusClock(entry.message.at)}
+                    </time>
+                    <span className="status-history-line">
+                      <span className="status-history-text">{entry.message.text}</span>
+                      {entry.count > 1 && (
+                        <span className="status-history-count" data-testid="status-history-count">
+                          {t('statusHistory.repeat', { count: entry.count })}
+                        </span>
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      className="ghost-btn status-history-copy"
+                      data-testid="status-history-copy"
+                      title={t('statusHistory.copyTitle')}
+                      onClick={() => copyStatusText(statusCopyText(entry))}
+                    >
+                      {t('statusHistory.copy')}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
         <div className="statusbar" data-testid="statusbar" role="status">
-          <span className="statusbar-text" data-testid="status">
-            {status !== null
-              ? textOf(status)
+          <button
+            type="button"
+            className={`statusbar-text statusbar-trigger${
+              visibleStatus !== null ? ` ${statusToneClass(visibleStatus.message.tone)}` : ''
+            }`}
+            data-testid="status"
+            data-tone={visibleStatus?.message.tone}
+            title={t('statusHistory.openTitle')}
+            aria-haspopup="dialog"
+            aria-expanded={historyOpen}
+            onClick={() => setHistoryOpen((open) => !open)}
+          >
+            {visibleStatus !== null
+              ? `${visibleStatus.message.text}${
+                  visibleStatus.count > 1
+                    ? ` ${t('statusHistory.repeat', { count: visibleStatus.count })}`
+                    : ''
+                }`
               : dirtyCount > 0
                 ? t('status.dirtyBar', { count: dirtyCount })
                 : t('status.saved')}
-          </span>
+          </button>
           {grid !== null && (
             <div
               className="zoom-control"
