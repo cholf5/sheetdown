@@ -13,6 +13,7 @@ apps/desktop/
   src/main/dialogs.ts       # Dialogs 端口（选目录 / 新建 workbook 的位置 / 选 xlsx / 四个确认框）
   src/main/session.ts       # 磁盘 → 快照 + check + 列宽；事务 / 保存后的载荷刷新
   src/main/new-workbook.ts  # 新建 workbook 的目录语义（不 import electron、复用 writeWorkbook）
+  src/main/dropped-paths.ts # 拖放路径分类（workbook 目录 / index.sd / 普通文件 / 不存在）、多路径取第一个可打开项、上限 20
   src/main/import-xlsx.ts   # 导入的非 UI 部分：目录名校验、丢弃摘要聚合、写新目录（不 import electron）
   src/main/export-xlsx.ts   # 导出的非 UI 部分：目标路径建议、check 闸门、快照 → xlsx 字节
   src/main/updater.ts       # 更新状态机 + 平台门（不 import electron、不发网络；单测在这里）
@@ -50,6 +51,9 @@ preload 只暴露下面这些方法（`window.sheetdown`）与订阅，没有 `i
 | `getSnapshot(tabId)` | invoke | 拉这个标签的快照；标签不存在返回 `null` |
 | `newWorkbook()` | invoke | 新建 workbook：选位置 → 写 `index.sd` → 在当前窗口**开新标签**（不再需要 dirty 守卫） |
 | `open()` | invoke | 弹目录框并打开；已打开的目录只激活已有标签（按绝对路径去重） |
+| `pathForFile(file)` | preload | 把拖入的 `File` 解析成本地路径（`webUtils.getPathForFile`；合成 File 返回空串） |
+| `openDropped(paths)` | invoke | 拖放打开：分类后走与「打开」相同的 `openDir`（去重、记最近）；结论同时推 `notice` |
+| `openDroppedPaths(paths)` | invoke | **仅 e2e（`SHEETDOWN_E2E=1`）**：与 `openDropped` 共用主进程 `openDroppedPathsIn`；产品模式不暴露 |
 | `reload(tabId)` | invoke | 重读同一个目录，整份换掉这个标签的快照；有未保存改动先问一句 |
 | `apply(tabId, transaction)` | invoke | 一笔事务（一次用户动作）→ `ok`（带 warnings）/ `rejected` / `error` |
 | `undo(tabId)` / `redo(tabId)` | invoke | 每个标签自己的撤销 / 重做栈（快照栈，每步一个用户动作）；`ok` / `empty` / `error` |
@@ -78,7 +82,7 @@ preload 只暴露下面这些方法（`window.sheetdown`）与订阅，没有 `i
 | `onUpdateStateChanged(cb)` | 推送 | 检查中 / 有新版 / 下载进度 / 就绪 / 失败 / 无新版 |
 
 频道名见 `src/shared/ipc.ts`（`sheetdown:get-tabs` / `:switch-tab` / `:close-tab` / `:get-snapshot` /
-`:new-workbook` / `:open` / `:reload` / `:apply` / `:undo` / `:redo` / `:save` / `:review` /
+`:new-workbook` / `:open` / `:drop-open` / `:e2e-dropped-paths` / `:e2e-mode` / `:reload` / `:apply` / `:undo` / `:redo` / `:save` / `:review` /
 `:import-xlsx` / `:import-confirm` / `:import-report` / `:export-xlsx` / `:tabs-changed` /
 `:snapshot-changed` / `:notice` / `:import-plan` / `:save-conflict` / `:update-get-state` /
 `:update-check` / `:update-download` / `:update-install` / `:update-open-release-page` /
@@ -230,6 +234,10 @@ macOS 一次产 **arm64 + x64** 两份 dmg：`electronDist` 只指向当前机�
   存不下去就中止导出——绝不退回"导盘上那份旧内容"。
 - **导入不覆盖、不留半成品**：目标已存在且非空就拒（提示换名）；容量守卫 / 非法 sheet 名整份拒绝，
   失败时连临时目录一起清掉。
+- **拖放打开（ADR-026）**：从系统拖进窗口的 `index.sd` 目录或 `index.sd` 走同一条 `openDir`（去重、记最近）；
+  工作区里没有 `index.sd` 的目录只提示「这是一个目录，不是 workbook」，区外提示「这个目录里没有 workbook」；
+  普通文件点名拒绝；多路径只取第一个可打开项、最多检查 20 个；渲染层只显示 `pointer-events: none` 的「松开打开」覆盖层并收集 `File` 路径，分类在主进程。
+  e2e 专用 `openDroppedPaths` 只在 `SHEETDOWN_E2E=1` 时暴露（设计见 `docs/design/workspace.md` §13）。
 - **外部改动主动检测（ADR-024）**：对打开的 workbook 只读监听受管文件（300ms 防抖，窗口聚焦补检）；
   干净前台标签自动重新加载并提示，后台标签只打标记，脏标签永不自动加载、只提示「磁盘内容也变了」
   （保存仍走冲突三选）。横幅「查看差异」给左右并排的行级 diff（变更块上下各 3 行上下文，只读、不产生事务）。

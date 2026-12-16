@@ -5,6 +5,7 @@
 > 跨工作簿搜索内容见 [`workspace-search.md`](workspace-search.md)（ADR-022）。
 > 2026-12-17 追加工作区写操作（新建文件夹 / 新建空白 workbook / 重命名目录与 workbook）：
 > 见本文 §12 与 ADR-025；删除（`.trash` 语义）仍不做。
+> 2026-12-17 追加拖放打开（从外部拖 workbook 目录 / `index.sd` 进窗口）：见本文 §13 与 ADR-026。
 
 ## 1. 目标
 
@@ -208,3 +209,60 @@ workspaceChanged (推送)                 → WorkspaceState
 6. **失败回滚**：先完成全部校验再做原子 `rename`；改名之后若新会话加载或最近列表写盘失败，
    把目录 `rename` 回旧名，标签 / 树 / 索引保持原样。提交阶段只有同步状态更新。
 7. **删除不做**：`.trash` 语义与 workbook 内部的 sheet 删除不同，另开一单。
+
+## 13. 拖放打开（2026-12-17）
+
+从系统文件管理器把路径拖进窗口直接打开；只读启动，不写盘、不碰工作区以外的文件。
+
+### 13.1 分类口径
+
+| 拖进来的路径 | 分类 | 行为 |
+| --- | --- | --- |
+| 含 `index.sd`（是文件）的目录 | `workbook`（`dir`） | 按现有 `openDir` 打开标签（绝对路径去重、记最近列表） |
+| `index.sd` 文件 | `workbook`（`index`） | 打开它所在的目录，同上 |
+| 没有 `index.sd` 的目录，**在当前工作区里** | `workspace-dir` | 不打开；提示「这是一个目录，不是 workbook：{name}」 |
+| 没有 `index.sd` 的目录，**不在当前工作区里** | `no-workbook` | 不打开；提示「这个目录里没有 workbook：{name}」 |
+| 普通文件（非 `index.sd`） | `file` | 点名拒绝：「只能打开 workbook 目录或 index.sd，不能打开文件：{name}」 |
+| 路径不存在 / 读不了 | `missing` / `unreadable` | 明确提示，不崩溃 |
+
+- 分类只 `stat` 与检查 `index.sd` 是否文件（与工作区树同一判据 `isWorkbookDir`），不读受管文件内容、不写盘。
+- 空字符串不算 cwd（按不存在处理）；Windows / macOS 上 `Index.SD` 大小写不敏感地认作 `index.sd`。
+- 选中之后走的是与菜单 / 目录树完全相同的 `openDir`：已有标签只激活不重开，未打开则新建标签并记入最近列表。
+
+### 13.2 多路径与上限
+
+- 按拖入顺序逐个分类，**命中第一个可打开项就停**；后面的路径不再检查、不打开。
+- 最多检查 `DROPPED_PATHS_LIMIT = 20` 个路径；第 21 个及以后一律忽略。
+- 其余路径忽略时在提示里说清：「其余 N 个路径已忽略」；被上限截断时再补「只检查了前 20 个路径（共 M 个）」。
+- 一个都不可打开时，按**第一个**检查过的路径给出上面的具体提示，同样补上忽略 / 上限说明。
+
+### 13.3 界面与入口
+
+- 渲染层在 window 捕获阶段监听 `dragenter` / `dragover` / `dragleave` / `drop`，只处理 `dataTransfer` 带 `Files` 的外部拖入；树内 / 网格内的拖拽（不带 `Files`）一概不碰。
+- `dragover` / `drop` 一律 `preventDefault()`：既允许 drop，也挡掉 Electron 默认「把文件拖进窗口就导航到 file://」。
+- 拖到窗口上时显示覆盖层（`data-testid="drop-overlay"`，文案「松开打开」，`pointer-events: none` 不挡操作）；离开或放下后收起。
+- 路径由 preload 的 `pathForFile(file)` 用 `webUtils.getPathForFile` 解析，再交给主进程 `openDropped(paths)`；渲染层不碰 fs。
+
+### 13.4 IPC 与测试钩子
+
+```
+pathForFile(file)         preload 本地函数（无 IPC）：webUtils.getPathForFile；合成 File 返回空串
+openDropped(paths)        → DroppedOpenOutcome（产品通道 sheetdown:drop-open）
+openDroppedPaths?(paths)  → DroppedOpenOutcome（仅 e2e；sheetdown:e2e-dropped-paths）
+```
+
+- `openDropped` 与 `openDroppedPaths` 在**主进程共用同一个函数** `openDroppedPathsIn`（分类 → `openDir` → 推 `notice`），测试不走旁路。
+- `openDroppedPaths` 是**只给 e2e 的钩子**：Playwright 造不出带本地路径的 `File`，没法通过真实 drop 事件拿到本地路径。
+  主进程只在 `SHEETDOWN_E2E=1` 时注册 `sheetdown:e2e-dropped-paths` 并让 `sheetdown:e2e-mode` 同步返回 true；
+  preload 只在同一开关下把 `openDroppedPaths` 挂到 `window.sheetdown`。打包产物正常启动时这个属性不存在、对应 IPC 也没有处理器
+  （`e2e-mode.test.mjs` 断言产品模式为 `undefined`、e2e 模式为 `function`）。
+- 真实验收边界：自动化只验分类 / 去重 / 覆盖层 / 提示；**真实 OS 拖放的 `File` → 本地路径**依赖 Electron
+  `webUtils.getPathForFile`，e2e 无法合成，只能手工验证（拖一个真实目录 / `index.sd` / 普通文件进窗口）。
+
+### 13.5 测试
+
+- 单测 `apps/desktop/test/dropped-paths.test.ts`：路径分类（workbook 目录 / `index.sd` / 普通文件 / 不存在 / 工作区内外的普通目录 /
+  同名目录 / 大小写）、多路径取第一个可打开项且命中即停、上限 20（第 21 个不检查、第 20 个可打开）、忽略与上限提示文案。
+- e2e `apps/desktop/e2e/drop-open.test.mjs`：拖 workbook 目录开标签 + 重复 / 拖 `index.sd` 不重开 + 记最近列表；
+  普通文件点名拒绝 + 工作区内 / 外无 `index.sd` 目录分别提示；不存在路径不崩且之后仍能打开；多路径只开第一个并提示忽略数；
+  `dragover` 出现覆盖层（「松开打开」、`pointer-events: none`）、`dragleave` 与 `drop` 收起。

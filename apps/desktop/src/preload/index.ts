@@ -7,13 +7,14 @@
  */
 
 import type { MergeSide, Transaction } from '@sheetdown/model';
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { CommandId } from '../shared/commands.js';
 import type { Locale } from '../shared/i18n/index.js';
 import {
   type ApplyOutcome,
   type CloseTabOutcome,
   type DraftOutcome,
+  type DroppedOpenOutcome,
   type ExportOutcome,
   type ExternalDiffOutcome,
   type HistoryOutcome,
@@ -63,6 +64,16 @@ const api: SheetdownApi = {
     ipcRenderer.invoke(IPC.getSnapshot, tabId) as Promise<WorkbookSnapshot | null>,
   newWorkbook: () => ipcRenderer.invoke(IPC.newWorkbook) as Promise<NewWorkbookOutcome>,
   open: () => ipcRenderer.invoke(IPC.open) as Promise<OpenOutcome>,
+  pathForFile: (file: File): string => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      // 不是真实文件（或跨桥后的替身）：当没有路径处理，拖放会给出"没有可打开的路径"。
+      return '';
+    }
+  },
+  openDropped: (paths: readonly string[]) =>
+    ipcRenderer.invoke(IPC.dropOpen, paths) as Promise<DroppedOpenOutcome>,
   listRecent: () => ipcRenderer.invoke(IPC.recentList) as Promise<readonly RecentItem[]>,
   openRecent: (path: string) =>
     ipcRenderer.invoke(IPC.recentOpen, path) as Promise<RecentOpenOutcome>,
@@ -230,4 +241,19 @@ const api: SheetdownApi = {
   },
 };
 
-contextBridge.exposeInMainWorld('sheetdown', api);
+/**
+ * e2e 专用的拖放钩子：只有主进程确认 `SHEETDOWN_E2E=1` 时才挂到 `window.sheetdown` 上。
+ * 打包产物正常启动时这个属性不存在；主进程也只在同一开关下注册对应 IPC（见 main/index.ts）。
+ */
+const e2e = ipcRenderer.sendSync(IPC.e2eMode) === true;
+const exposed: SheetdownApi = {
+  ...api,
+  ...(e2e
+    ? {
+        openDroppedPaths: (paths: readonly string[]) =>
+          ipcRenderer.invoke(IPC.e2eDroppedPaths, paths) as Promise<DroppedOpenOutcome>,
+      }
+    : {}),
+};
+
+contextBridge.exposeInMainWorld('sheetdown', exposed);

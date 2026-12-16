@@ -88,6 +88,12 @@ test('产品模式（不带 SHEETDOWN_E2E）：脏窗口关窗仍然弹确认，
   t.after(() => fixture.cleanup());
   // 显式清空：e2e 收集器默认会给子进程带上 `SHEETDOWN_E2E=1`，这条用例测的就是"没有它"。
   const { app, page } = await launchApp(t, { env: { SHEETDOWN_E2E: '' } });
+  // 测试专用的拖放 IPC 不许在产品模式里露出来（见 docs/design/workspace.md §13）。
+  assert.equal(
+    await page.evaluate(() => typeof window.sheetdown.openDroppedPaths),
+    'undefined',
+    '产品模式不应暴露 openDroppedPaths 测试钩子',
+  );
   await openFixture(app, page, fixture.dir);
   await makeDirty(page);
 
@@ -106,6 +112,11 @@ test('e2e 模式（SHEETDOWN_E2E=1）：脏窗口直接退出，不弹确认', a
   const fixture = await createFixtureWorkbook();
   t.after(() => fixture.cleanup());
   const { app, page } = await launchApp(t);
+  assert.equal(
+    await page.evaluate(() => typeof window.sheetdown.openDroppedPaths),
+    'function',
+    'e2e 模式应暴露 openDroppedPaths 测试钩子',
+  );
   await openFixture(app, page, fixture.dir);
   await makeDirty(page);
 

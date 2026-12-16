@@ -667,3 +667,26 @@
   - 干净打开着的 workbook 改名会重建会话（撤销栈清空）且保留同一标签；保存目标自动跟随新路径。
   - 重命名失败可能留下回滚失败提示（磁盘已改名但状态未同步），此时树会重新广播磁盘现状。
   - 直接作用于磁盘目录，不产生 Document 事务，也不进撤销栈。
+
+### ADR-026：拖放打开复用 openDir；e2e 拖放钩子由 SHEETDOWN_E2E 门控
+
+- **状态**：已采纳（2026-12-17）。设计见 [`docs/design/workspace.md`](design/workspace.md) §13
+- **决策**：
+  1. 拖入路径分类（`apps/desktop/src/main/dropped-paths.ts`）只做 `stat` + `index.sd` 判据：带 `index.sd` 的目录 / `index.sd` 本身可打开；
+     工作区内无 `index.sd` 的目录提示「这是一个目录，不是 workbook」，区外提示「这个目录里没有 workbook」；普通文件点名拒绝；不存在的路径明确提示。
+  2. 多路径按顺序取第一个可打开项，最多检查 20 个；命中即停；其余忽略并写进同一条状态栏提示。
+  3. 选中的目录走现有 `openDir`（绝对路径去重、记最近列表、开标签），不新增打开路径、不写盘、不改格式。
+  4. 渲染层只处理带 `Files` 的外部拖入，显示 `pointer-events: none` 的「松开打开」覆盖层；`dragover` / `drop` `preventDefault` 防止 Electron 导航到 `file://`。
+  5. 测试钩子 `window.sheetdown.openDroppedPaths` 与主进程通道 `sheetdown:e2e-dropped-paths` 只在 `SHEETDOWN_E2E=1` 时暴露 / 注册，
+     与产品通道 `openDropped` 共用主进程 `openDroppedPathsIn`；打包产物正常启动不暴露。
+- **理由**：
+  - 拖放是高频的"打开"手势；复用 `openDir` 才能保证去重、最近列表、未保存改动保护与菜单打开完全一致。
+  - Playwright 无法构造带本地路径的 `File`，真实 drop 路径拿不到；单独的 e2e 钩子必须借用同一业务函数，否则测的是另一套逻辑。
+  - 测试钩子只开在 `SHEETDOWN_E2E=1` 下，产品里多暴露一个能接受任意路径的 IPC 没有收益。
+- **替代方案**：
+  - 渲染层读文件 / 自行判断 `index.sd`：破坏渲染层不碰 fs 的边界；拒绝。
+  - e2e 只模拟 DOM drop：合成 `File` 的 `webUtils.getPathForFile` 恒为空串，验不到分类与去重；拒绝。
+  - 测试钩子常驻暴露：产品包多一条无用 IPC 面；拒绝。
+- **后果**：
+  - 真实 OS 拖放的 `File → path`（`webUtils.getPathForFile`）无法自动化验证，列为手工验证项。
+  - 拖入多个路径只打开第一个可打开项，其余不处理（提示里计数）。

@@ -501,6 +501,9 @@ export function App(): JSX.Element {
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** 键盘快捷键一览（`F1`）：条目从命令元数据生成，不在这里手写表。 */
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  /** 外部文件拖到窗口上：显示"松开打开"覆盖层（离开 / 放下即收起；不挡操作） */
+  const [dropOverlay, setDropOverlay] = useState(false);
+  const dropDepthRef = useRef(0);
   /** 搜索命中之后要落的那一格：等目标标签与快照都就位再切表、选格。 */
   const pendingSearchJumpRef = useRef<{
     readonly tabId: TabId;
@@ -546,6 +549,75 @@ export function App(): JSX.Element {
       }
     });
     return unsubscribe;
+  }, []);
+
+  // 拖放打开：只接管"从外部拖文件进来"（dataTransfer 带 Files）。树内 / 网格内的拖拽
+  // 不带 Files，这里一概不碰。dragover 必须 preventDefault 才允许 drop，也顺手挡掉
+  // Electron 默认"把文件拖进来就导航到 file://"的行为。
+  useEffect(() => {
+    const carriesFiles = (event: DragEvent): boolean => {
+      const transfer = event.dataTransfer;
+      if (transfer === null) return false;
+      if (Array.from(transfer.types).includes('Files')) return true;
+      if (transfer.files.length > 0) return true;
+      return Array.from(transfer.items ?? []).some((item) => item.kind === 'file');
+    };
+    const onDragEnter = (event: DragEvent): void => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dropDepthRef.current += 1;
+      setDropOverlay(true);
+    };
+    const onDragOver = (event: DragEvent): void => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const transfer = event.dataTransfer;
+      if (transfer !== null) {
+        try {
+          transfer.dropEffect = 'copy';
+        } catch {
+          // 合成事件里 DataTransfer 可能是只读的；dropEffect 只是光标提示，不影响打开。
+        }
+      }
+      setDropOverlay(true);
+    };
+    const onDragLeave = (event: DragEvent): void => {
+      if (!carriesFiles(event)) return;
+      dropDepthRef.current = Math.max(0, dropDepthRef.current - 1);
+      if (dropDepthRef.current === 0) setDropOverlay(false);
+    };
+    const onDrop = (event: DragEvent): void => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dropDepthRef.current = 0;
+      setDropOverlay(false);
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      const paths: string[] = [];
+      for (const file of files) {
+        let resolved = '';
+        try {
+          resolved = window.sheetdown.pathForFile(file);
+        } catch {
+          resolved = '';
+        }
+        if (resolved !== '') paths.push(resolved);
+      }
+      // 主进程分类后走同一条 openDir；结论由主进程推 notice 到状态栏。
+      void window.sheetdown.openDropped(paths);
+    };
+    window.addEventListener('dragenter', onDragEnter, { capture: true });
+    window.addEventListener('dragover', onDragOver, { capture: true });
+    window.addEventListener('dragleave', onDragLeave, { capture: true });
+    window.addEventListener('drop', onDrop, { capture: true });
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter, { capture: true });
+      window.removeEventListener('dragover', onDragOver, { capture: true });
+      window.removeEventListener('dragleave', onDragLeave, { capture: true });
+      window.removeEventListener('drop', onDrop, { capture: true });
+    };
   }, []);
 
   // 命令的 `enabled` 与快捷键匹配要读"现在"的状态，所以状态同时留在 ref 里。
@@ -4245,6 +4317,11 @@ export function App(): JSX.Element {
         <SettingsDialog onClose={closeSettings} onOpenShortcuts={openShortcutsFromSettings} />
       )}
       {shortcutsOpen && <ShortcutsDialog onClose={closeShortcuts} />}
+      {dropOverlay && (
+        <div className="drop-overlay" data-testid="drop-overlay" aria-hidden="true">
+          <span className="drop-overlay-label">{t('drop.overlay')}</span>
+        </div>
+      )}
     </div>
   );
 }

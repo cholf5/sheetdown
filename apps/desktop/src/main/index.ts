@@ -50,6 +50,7 @@ import {
   type ApplyOutcome,
   type CloseTabOutcome,
   type DraftOutcome,
+  type DroppedOpenOutcome,
   type ExportOutcome,
   type ExternalDiffOutcome,
   type HistoryOutcome,
@@ -91,6 +92,13 @@ import {
 import { AUTO_SAVE_DELAY_MS, AutoSave } from './autosave.js';
 import { createDialogs, type Dialogs } from './dialogs.js';
 import { createDraftService, DRAFT_DIR_NAME, type DraftFailure } from './drafts.js';
+import {
+  DROPPED_PATHS_LIMIT,
+  droppedOpenedMessage,
+  droppedRejection,
+  inspectDroppedPaths,
+  withDroppedNote,
+} from './dropped-paths.js';
 import { isE2E } from './e2e-mode.js';
 import { checkBlockedMessage, exportBytesFromSnapshot, suggestedXlsxPath } from './export-xlsx.js';
 import { createExternalWatchManager, externalBranchFor } from './external-watch.js';
@@ -786,6 +794,59 @@ async function openViaDialog(win: BrowserWindow | null): Promise<OpenOutcome> {
   const dir = await dialogs.pickWorkbookDir(win);
   if (dir === null) return { status: 'canceled' };
   return (await openDir(win, dir)).outcome;
+}
+
+/* ------------------------------------------------------------------ 拖放打开 */
+
+/** 渲染层 / 测试钩子交上来的路径列表：只认字符串元素；形状不对当空列表。 */
+function droppedPathsOf(value: unknown): readonly string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is string => typeof entry === 'string');
+}
+
+/**
+ * 拖放打开的唯一主进程实现：渲染层的 drop 处理器（`IPC.dropOpen`，正常拖入）与 e2e 的
+ * 测试钩子（`IPC.e2eDroppedPaths`，仅 `SHEETDOWN_E2E=1`）共用这一个函数。
+ *
+ * 分类在 `dropped-paths.ts`；选中之后走与「打开」完全相同的 `openDir`（按绝对路径去重、
+ * 记最近列表、开标签），不写盘、不碰工作区以外的文件。结论同时推一条 `notice` 到状态栏。
+ */
+async function openDroppedPathsIn(
+  win: BrowserWindow | null,
+  paths: readonly string[],
+): Promise<DroppedOpenOutcome> {
+  if (win === null || win.isDestroyed()) {
+    return { status: 'rejected', reason: 'open-failed', message: t('error.noNewWindow') };
+  }
+  try {
+    const inspection = await inspectDroppedPaths(paths, {
+      workspaceRoot: workspace.currentPath(),
+    });
+    if (inspection.chosen === null) {
+      const rejected = droppedRejection(inspection);
+      const outcome: DroppedOpenOutcome = { status: 'rejected', ...rejected };
+      notice(win, 'error', outcome.message);
+      return outcome;
+    }
+    const opened = await openDir(win, inspection.chosen.dir);
+    if (opened.outcome.status !== 'ok') {
+      const message = withDroppedNote(
+        opened.outcome.status === 'canceled' ? t('notice.openCanceled') : opened.outcome.message,
+        inspection.total,
+        inspection.limit,
+      );
+      const outcome: DroppedOpenOutcome = { status: 'rejected', reason: 'open-failed', message };
+      notice(win, 'error', message);
+      return outcome;
+    }
+    const message = droppedOpenedMessage(inspection.chosen.dir, inspection.total, inspection.limit);
+    notice(win, 'info', message);
+    return { status: 'ok', tabId: opened.outcome.tabId, message };
+  } catch (error) {
+    const message = withDroppedNote(messageOf(error), paths.length, DROPPED_PATHS_LIMIT);
+    notice(win, 'error', message);
+    return { status: 'rejected', reason: 'open-failed', message };
+  }
 }
 
 /* ------------------------------------------------------------------ 工作区 */
@@ -2231,6 +2292,22 @@ ipcMain.handle(
 
 ipcMain.handle(IPC.open, (event) => openViaDialog(BrowserWindow.fromWebContents(event.sender)));
 
+ipcMain.handle(
+  IPC.dropOpen,
+  (event, paths: unknown): Promise<DroppedOpenOutcome> =>
+    openDroppedPathsIn(BrowserWindow.fromWebContents(event.sender), droppedPathsOf(paths)),
+);
+
+// 测试钩子（只给 e2e）：Playwright 造不出带本地路径的 File，没法走真实 drop；只在
+// SHEETDOWN_E2E=1 时注册，与上面的产品通道共用同一个 `openDroppedPathsIn`。
+if (isE2E) {
+  ipcMain.handle(
+    IPC.e2eDroppedPaths,
+    (event, paths: unknown): Promise<DroppedOpenOutcome> =>
+      openDroppedPathsIn(BrowserWindow.fromWebContents(event.sender), droppedPathsOf(paths)),
+  );
+}
+
 ipcMain.handle(IPC.recentList, (): Promise<readonly RecentItem[]> => recentItems());
 
 ipcMain.handle(IPC.recentOpen, (event, target: unknown): Promise<RecentOpenOutcome> => {
@@ -2629,6 +2706,10 @@ void app.whenReady().then(async () => {
   );
   ipcMain.on(IPC.localeGet, (event) => {
     event.returnValue = getLocale();
+  });
+  // preload 用它决定要不要挂 e2e 专用的拖放钩子；产品模式恒为 false。
+  ipcMain.on(IPC.e2eMode, (event) => {
+    event.returnValue = isE2E;
   });
   installApplicationMenu();
   // 更新是主进程独占的：渲染层只发命令、看状态，没有 require electron-updater 的入口。

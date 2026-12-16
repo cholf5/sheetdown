@@ -2533,3 +2533,27 @@ body {
   font-size: 11px;
   white-space: nowrap;
 }
+
+/* 拖放打开：外部文件悬停在窗口上时的覆盖层。pointer-events: none 保证不挡下面的操作。 */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  border: 3px dashed #2563eb;
+  background: rgba(37, 99, 235, 0.12);
+}
+
+.drop-overlay-label {
+  padding: 10px 22px;
+  border: 1px solid #2563eb;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+  color: #1d4ed8;
+  font-size: 16px;
+  font-weight: 600;
+}

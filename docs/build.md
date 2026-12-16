@@ -392,6 +392,9 @@ Playwright 等不到有人点按钮，`close()` 就永远不返回，Electron �
    用例里不要再自己写 `app.close()`。
 4. **防泄漏断言**：`e2e-dev.mjs` 跑完会列出"本仓库 `node_modules/electron` 启动的进程"，
    本次新出现的残留会打印 PID + 命令行、被强杀，并让这次 e2e **失败**。
+5. **拖放测试钩子**：`window.sheetdown.openDroppedPaths` 与主进程 `sheetdown:e2e-dropped-paths` 只在 `SHEETDOWN_E2E=1` 时暴露 / 注册
+   （preload 通过 `sheetdown:e2e-mode` 同步取开关），与产品拖放通道 `openDropped` 共用主进程 `openDroppedPathsIn`；
+   打包产物正常启动不暴露。设计口径见 [`docs/design/workspace.md`](design/workspace.md) §13。
 
 手工验证这条隔离时：不带 `SHEETDOWN_E2E` 打开应用、改一格、关窗 → 仍然弹确认；带上再重复 → 直接退出。
 

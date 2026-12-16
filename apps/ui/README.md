@@ -900,6 +900,15 @@ formula/ref-sheet-missing  formula/ref-self  formula/ref-cycle  formula/ref-unpa
    之后，引用旧目录名的公式只收到一条警告，不会自动改。重载 / 换 workbook / 冲突解决 / 外部改动
    吸收会清空历史（见 `docs/design/undo.md`）。
 
+## 拖放打开
+
+从系统文件管理器把 workbook 目录或 `index.sd` 拖进窗口即可打开。渲染层只做两件事：在 window 捕获阶段监听
+`dragenter` / `dragover` / `dragleave` / `drop`（只认 `dataTransfer` 带 `Files` 的外部拖入，树内 / 网格内拖拽不碰），
+显示 `pointer-events: none` 的「松开打开」覆盖层（`data-testid="drop-overlay"`），并用 preload 的
+`pathForFile(file)`（`webUtils.getPathForFile`）把 `File` 换成本地路径交给 `window.sheetdown.openDropped(paths)`。
+分类、去重、记最近、提示全在主进程（与「打开」同一条 `openDir`，口径见 [`docs/design/workspace.md`](../../docs/design/workspace.md) §13）。
+`dragover` / `drop` 一律 `preventDefault()`，同时挡掉 Electron 默认跳转到 `file://`。
+
 ## 界面语言（i18n）
 
 界面 chrome 中英双语，词表在 `apps/desktop/src/shared/i18n/`（`zh-CN.ts` / `en.ts` / `index.ts`），

@@ -65,6 +65,16 @@ export const IPC = {
   newWorkbook: 'sheetdown:new-workbook',
   /** 渲染层请求打开（弹目录选择框），返回 OpenOutcome */
   open: 'sheetdown:open',
+  /** 渲染层 drop 处理器交上来的本地路径（拖放打开），返回 DroppedOpenOutcome */
+  dropOpen: 'sheetdown:drop-open',
+  /**
+   * 只给 e2e 的拖放钩子（见 `docs/design/workspace.md` §13）：Playwright 造不出带本地路径的
+   * File，没法走真实 drop。只在 `SHEETDOWN_E2E=1` 时注册（preload 也只在同一开关下暴露
+   * `openDroppedPaths`），与 `dropOpen` 共用主进程同一个处理函数。
+   */
+  e2eDroppedPaths: 'sheetdown:e2e-dropped-paths',
+  /** preload 同步取一次是否处于 e2e 模式（决定要不要暴露测试钩子）；产品里恒为 false */
+  e2eMode: 'sheetdown:e2e-mode',
   /** 渲染层拉最近打开的列表（主进程当场探测每项还在不在） */
   recentList: 'sheetdown:recent-list',
   /** 渲染层点了一个最近项：与「打开」同一条载入路径，返回 RecentOpenOutcome */
@@ -220,6 +230,20 @@ export type RecentOpenOutcome =
   | { readonly status: 'ok'; readonly tabId: TabId; readonly snapshot: WorkbookSnapshot }
   | { readonly status: 'missing'; readonly message: string }
   | { readonly status: 'error'; readonly message: string };
+
+/** 拖放打开被拒的原因；`open-failed` = 认出了 workbook 但载入失败（例如 index.sd 损坏）。 */
+export type DroppedRejectReason =
+  'empty' | 'file' | 'workspace-dir' | 'no-workbook' | 'missing' | 'unreadable' | 'open-failed';
+
+/**
+ * 一次拖放打开的结果。
+ *
+ * 不管哪种结果，主进程都会同时推一条 `notice`（渲染层状态栏显示同一句话）；
+ * 返回值给调用方 / e2e 断言分类与去重，不另写一套文案。
+ */
+export type DroppedOpenOutcome =
+  | { readonly status: 'ok'; readonly tabId: TabId; readonly message: string }
+  | { readonly status: 'rejected'; readonly reason: DroppedRejectReason; readonly message: string };
 
 /** 最近列表的一项：路径 / 显示名 / 最后打开时间 / 这一刻还在不在（渲染空状态前探测一次）。 */
 export interface RecentItem {
@@ -695,6 +719,15 @@ export interface SheetdownApi {
   /** 新建 workbook：选位置（默认 `untitled`）→ 写 index.sd → 在**当前窗口**开成新标签 */
   newWorkbook(): Promise<NewWorkbookOutcome>;
   open(): Promise<OpenOutcome>;
+  /** 把拖入的 File 解析成本地路径（preload 用 webUtils.getPathForFile；合成 File 返回空串） */
+  pathForFile(file: File): string;
+  /** 拖放打开：drop 处理器把文件路径交上来，主进程分类后打开第一个可打开的 workbook */
+  openDropped(paths: readonly string[]): Promise<DroppedOpenOutcome>;
+  /**
+   * 只给 e2e 的拖放钩子：仅 `SHEETDOWN_E2E=1` 时由 preload 暴露，与 `openDropped` 走主进程
+   * 同一个函数。打包产物的正常启动里这个属性不存在。
+   */
+  openDroppedPaths?(paths: readonly string[]): Promise<DroppedOpenOutcome>;
   /** 最近打开的列表（主进程当场 stat 过，`exists` 是这一刻的事实） */
   listRecent(): Promise<readonly RecentItem[]>;
   /** 点一个最近项：与「打开」完全同一条载入路径；目录不在了会移除并将其标成 `missing` */

@@ -773,6 +773,18 @@ export const en = {
   'workspace.invalidArgument': 'Invalid workspace operation arguments.',
   'workspace.expand': 'Expand {name}',
   'workspace.collapse': 'Collapse {name}',
+  // Drag and drop: only folders with index.sd or index.sd itself; the first openable path wins (limit 20).
+  'drop.overlay': 'Drop to open',
+  'drop.opened': 'Opened {name}',
+  'drop.ignoredRest': '{count} other path(s) ignored',
+  'drop.limited': 'only the first {limit} path(s) were checked ({total} total)',
+  'drop.withNote': '{message}; {note}',
+  'drop.empty': 'No paths to open',
+  'drop.notIndex': 'Only a workbook folder or index.sd can be opened; not a file: {name}',
+  'drop.workspaceDir': 'This is a folder, not a workbook: {name}',
+  'drop.noWorkbook': 'This folder has no workbook: {name}',
+  'drop.missing': 'Path does not exist: {path}',
+  'drop.unreadable': 'Cannot read this path: {path} ({detail})',
   'quickOpen.aria': 'Quick open a workbook',
   'quickOpen.placeholder': 'Type a folder name or path fragment…',
   'quickOpen.noWorkspace':
