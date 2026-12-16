@@ -2999,6 +2999,9 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     const next = sized(matrixOf(grid), renderedRows(grid), renderedColumns(grid));
     // 只对**数据范围**判变化、也只写**真的变了**的那几块：草稿区不是数据，
     // 没变的格子也不该被重写一遍（重写会改掉格子类型、抹掉 `f`，只为了写出同一份文本）。
+    // 字面量相同、引擎类型不同（用户刚敲的数字是 NUMBER，快照是 number）时同样不补写：
+    // 引擎类型只影响 Univer 的默认水平对齐（见 apps/ui/README.md 的「投影」一节），而按类型
+    // 补写会把刚敲的数字立刻改成文本、改掉同一会话里的公式取数（SUM 忽略文本），得不偿失。
     // 公式格的值不回写：引擎算出的结果可能比这份快照新（源刚落地 / 重算结果还没吸收）。
     const edits = withoutFormulaCells(diffEdits(readValues(), dataPart(grid, next)), grid.formulas);
     baseline = next;
