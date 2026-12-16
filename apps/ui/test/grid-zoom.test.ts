@@ -79,9 +79,9 @@ describe('视图缩放纯函数', () => {
     expect(zoomActionForShortcut(key('0', { ctrlKey: true, altKey: true }))).toBe('reset');
     // 不带 Alt 的 Ctrl+0 是「隐藏列」（Excel 口径），不是缩放。
     expect(zoomActionForShortcut(key('0', { ctrlKey: true }))).toBeNull();
-    // 放大 / 缩小也不认 Alt，免得和别的组合抢键。
-    expect(zoomActionForShortcut(key('=', { ctrlKey: true, altKey: true }))).toBeNull();
-    expect(zoomActionForShortcut(key('-', { ctrlKey: true, altKey: true }))).toBeNull();
+    // `Ctrl+Alt+=` / `Ctrl+Alt+-` 是等效别名（引擎与命令表都没占用这条组合）。
+    expect(zoomActionForShortcut(key('=', { ctrlKey: true, altKey: true }))).toBe('in');
+    expect(zoomActionForShortcut(key('-', { ctrlKey: true, altKey: true }))).toBe('out');
     expect(zoomActionForShortcut(key('=', {}))).toBeNull();
     expect(zoomActionForShortcut(key('=', { metaKey: true }))).toBeNull();
     expect(zoomActionForShortcut(key('a', { ctrlKey: true }))).toBeNull();

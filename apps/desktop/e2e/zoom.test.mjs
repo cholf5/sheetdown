@@ -411,6 +411,12 @@ test('快捷键：Ctrl+= 放大、Ctrl+- 缩小、Ctrl+Alt+0 重置；Ctrl+0 仍
   await waitFor(page, () => window.sheetdownProbe.zoom() === 1);
   assert.equal(await page.getByTestId('zoom-value').innerText(), '100%');
 
+  // 无冲突别名同样可用：`Ctrl+Alt+=` / `Ctrl+Alt+-`（引擎与命令表都没占用这条组合）。
+  await pressShortcut(page, 'Alt+=');
+  await waitFor(page, () => window.sheetdownProbe.zoom() === 1.1);
+  await pressShortcut(page, 'Alt+-');
+  await waitFor(page, () => window.sheetdownProbe.zoom() === 1);
+
   // 上边界 200%：再点 + 不动，按钮置灰。
   await zoomTo(page, 200);
   await waitFor(page, () => window.sheetdownProbe.zoom() === 2);

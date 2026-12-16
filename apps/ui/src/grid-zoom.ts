@@ -62,14 +62,18 @@ export function zoomPercentOf(ratio: number): number {
 }
 
 /**
- * 快捷键 → 动作。`Ctrl/Cmd` + `=` / `+` 放大，`Ctrl/Cmd` + `-` 缩小，`Ctrl/Cmd+Alt+0` 回到 100%。
+ * 快捷键 → 动作。
+ *
+ * - 放大：`Ctrl/Cmd` + `=`（或 `+`），也接受 `Ctrl/Cmd+Alt+=` 这个无冲突写法；
+ * - 缩小：`Ctrl/Cmd` + `-`，也接受 `Ctrl/Cmd+Alt+-`；
+ * - 重置：`Ctrl/Cmd+Alt+0`。
  *
  * 键位跟谁都不抢：
- * - `Ctrl+=` / `Ctrl+-` 引擎自己也绑着（`ChangeZoomRatioCommand`，±20%），**含义相同**；
- *   我们接过来只为把步进统一成 10% 并让状态栏与画面用同一份比例。
- * - `Ctrl+0` 是 Excel 的「隐藏列」，原样留给它（见 `commands.ts`）；缩放重置因此带 `Alt`，
- *   那条组合引擎与命令表都没有人用。
- * - `+` 本身要按 Shift，所以这里放行 Shift；`Alt` 只对 `0` 有意义。
+ * - `Ctrl+=` / `Ctrl+-` 引擎自己也绑着（`ChangeZoomRatioCommand`，±20%），**含义完全相同**；
+ *   我们接过来只为把步进统一成 10% 并让状态栏与画面用同一份比例。想避开这条绑定时，
+ *   `Ctrl+Alt+=` / `Ctrl+Alt+-` 是等效的别名（引擎与命令表都没有人用）。
+ * - `Ctrl+0` 是 Excel 的「隐藏列」，原样留给它（见 `commands.ts`）；缩放重置因此必须带 `Alt`。
+ * - `+` 本身要按 Shift，所以这里放行 Shift。
  */
 export function zoomActionForShortcut(event: {
   readonly key: string;
@@ -83,10 +87,10 @@ export function zoomActionForShortcut(event: {
   switch (event.key) {
     case '=':
     case '+':
-      return event.altKey ? null : 'in';
+      return 'in';
     case '-':
     case '_':
-      return event.altKey ? null : 'out';
+      return 'out';
     case '0':
       // 不带 Alt 的 Ctrl+0 归「隐藏列」；带 Alt 才是缩放重置。
       return event.altKey ? 'reset' : null;

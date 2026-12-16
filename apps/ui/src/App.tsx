@@ -2293,7 +2293,7 @@ export function App(): JSX.Element {
         void runHistory(historyDirection);
         return;
       }
-      // 视图缩放：`Ctrl/Cmd` + `=` / `+` 放大、`-` 缩小、`Alt+0` 回到 100%。
+      // 视图缩放：`Ctrl/Cmd` + `=` / `+` 放大、`-` 缩小（`Alt` 写法同样可用）、`Alt+0` 回到 100%。
       // 先于命令表判断：`Ctrl+=` / `Ctrl+-` 引擎自己也绑着（同义，只是步进 20%），我们接过来把步进
       // 统一成 10%；`Ctrl+0`（不带 Alt）不是缩放，留给命令表里的「隐藏列」。
       // 面板开着时与其它快捷键同口径：吞掉键，但不动缩放。
