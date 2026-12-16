@@ -6,9 +6,9 @@
  * `run` 的**实现**按端分开（主进程跑原生动作，渲染层跑状态切换）——同一个 id 在一个进程里
  * 只注册一次，所以不存在"两套菜单各写一遍标题"的机会。
  *
- * 登记四十四个：新建 workbook、打开、重新加载、保存、审阅改动、导入 xlsx、导出 xlsx、切换 sheet（选一张）、
- * 下一张 sheet，新建 / 改名 / 删除 sheet，查找 / 替换，清除内容（转给引擎命令，见
- * `apps/ui/src/commands.ts` 的说明），十个只走我们自己的样式命令（加粗 / 斜体 / 下划线 /
+ * 登记四十七个：新建 workbook、打开、重新加载、保存、审阅改动、导入 xlsx、导出 xlsx、切换 sheet（选一张）、
+ * 下一张 sheet，新建 / 改名 / 删除 sheet，查找 / 替换，剪切 / 复制 / 粘贴（转给引擎命令，见
+ * `apps/ui/src/commands.ts` 的说明），清除内容，十个只走我们自己的样式命令（加粗 / 斜体 / 下划线 /
  * 删除线 / 换行 / 字号 / 字体色 / 背景色 / 水平对齐 / 垂直对齐），四个隐藏 / 取消隐藏行列，
  * 筛选（视图层），末尾加行 / 加列，中间插行（上方 / 下方）与删除行，以及中间插列（左侧 / 右侧）
  * 与删除列，按列升序 / 降序排序，最后是冻结窗格 / 取消冻结（视图菜单）。
@@ -26,6 +26,9 @@ export const COMMAND_ID = {
   review: 'workbook.review',
   undo: 'edit.undo',
   redo: 'edit.redo',
+  cut: 'edit.cut',
+  copy: 'edit.copy',
+  paste: 'edit.paste',
   clear: 'edit.clear',
   find: 'edit.find',
   replace: 'edit.replace',
@@ -140,12 +143,32 @@ export const COMMANDS: readonly CommandMeta[] = [
     shortcut: 'CmdOrCtrl+Shift+Z',
     isEnabled: (context) => context.hasWorkbook && context.canRedo,
   },
+  // 剪切 / 复制 / 粘贴：实现都是**引擎自己的命令**（`univer.command.cut|copy|paste`），
+  // 渲染层只负责转交，不接管系统剪贴板。三个键由引擎自己处理（编辑文字时也要用），
+  // 登记 shortcut 只为右键菜单显示提示；`matchShortcut` 会跳过它们。
+  //
+  // 粘贴在引擎里落成 `sheet.mutation.set-range-values`，不经过 `set-range-values` 命令；
+  // 公式闸门因此在 mutation 层也挂了一道（判据与命令路径相同），非法公式整笔取消。
+  {
+    id: COMMAND_ID.cut,
+    titleKey: 'cmd.cut',
+    shortcut: 'CmdOrCtrl+X',
+    isEnabled: (context) => context.hasWorkbook && context.selectionTopLeft !== null,
+  },
+  {
+    id: COMMAND_ID.copy,
+    titleKey: 'cmd.copy',
+    shortcut: 'CmdOrCtrl+C',
+    isEnabled: (context) => context.hasWorkbook && context.selectionTopLeft !== null,
+  },
+  {
+    id: COMMAND_ID.paste,
+    titleKey: 'cmd.paste',
+    shortcut: 'CmdOrCtrl+V',
+    isEnabled: (context) => context.hasWorkbook && context.selectionTopLeft !== null,
+  },
   // 清除内容：实现是**引擎自己的命令**（`sheet.command.clear-selection-content`），渲染层只负责
   // 转交。删除键由引擎占用，登记 shortcut 只为右键菜单显示提示；`matchShortcut` 会跳过它。
-  //
-  // 剪切 / 复制 / 粘贴**不在**菜单里：引擎的粘贴走 `sheet.mutation.set-range-values`，绕过了
-  // `set-range-values` 命令上的公式闸门（贴 `=A2*` 会把非法公式写进 `formula.tsv`）。
-  // 在闸门补上之前不接，免得给用户一条能写出坏公式的手。
   {
     id: COMMAND_ID.clear,
     titleKey: 'cmd.clear',

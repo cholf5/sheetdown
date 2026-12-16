@@ -98,9 +98,9 @@ export class CommandRegistry {
   /**
    * 命中返回命令 id；没命中返回 `null`（让事件继续走）。
    *
-   * 清除内容的 `Delete` 键位**归引擎所有**：引擎自己的选区控制器要先看到它。
-   * 这里的元数据只给右键菜单显示提示；如果应用层在捕获阶段抢先吞掉，
-   * 网格里的删除 / 编辑器里的 Delete 就都收不到了。
+   * 清除内容的 `Delete` 与剪切 / 复制 / 粘贴的 `Ctrl+X / C / V` **归引擎所有**：
+   * 引擎自己的选区控制器与单元格编辑器要先看到它们。这里的元数据只给右键菜单显示提示；
+   * 如果应用层在捕获阶段抢先吞掉，网格里的删除、编辑器里的剪贴板操作就都收不到了。
    */
   matchShortcut(event: KeyEventLike): CommandId | null {
     for (const command of COMMANDS) {
@@ -114,6 +114,11 @@ export class CommandRegistry {
 }
 
 /** 这些键位由引擎自己处理（见 `matchShortcut` 的注释）；应用层只登记元数据、不抢键。 */
-export const ENGINE_OWNED_SHORTCUTS: ReadonlySet<CommandId> = new Set([COMMAND_ID.clear]);
+export const ENGINE_OWNED_SHORTCUTS: ReadonlySet<CommandId> = new Set([
+  COMMAND_ID.cut,
+  COMMAND_ID.copy,
+  COMMAND_ID.paste,
+  COMMAND_ID.clear,
+]);
 
 export { COMMAND_ID };

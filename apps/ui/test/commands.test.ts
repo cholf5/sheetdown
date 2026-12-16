@@ -24,6 +24,9 @@ describe('命令注册表', () => {
       COMMAND_ID.review,
       COMMAND_ID.undo,
       COMMAND_ID.redo,
+      COMMAND_ID.cut,
+      COMMAND_ID.copy,
+      COMMAND_ID.paste,
       COMMAND_ID.clear,
       COMMAND_ID.find,
       COMMAND_ID.replace,
@@ -90,7 +93,7 @@ describe('命令注册表', () => {
     expect(new Set(shortcuts).size).toBe(shortcuts.length);
   });
 
-  it('清除内容的 Delete 归引擎：应用层不把删除键抢走', () => {
+  it('删除与剪贴板键归引擎：应用层不把这些键抢走', () => {
     const ready = {
       hasWorkbook: true,
       sheetCount: 1,
@@ -103,8 +106,13 @@ describe('命令注册表', () => {
       freezeCols: null,
     };
     const registry = new CommandRegistry(() => ready);
-    expect(ENGINE_OWNED_SHORTCUTS).toEqual(new Set([COMMAND_ID.clear]));
+    expect(ENGINE_OWNED_SHORTCUTS).toEqual(
+      new Set([COMMAND_ID.cut, COMMAND_ID.copy, COMMAND_ID.paste, COMMAND_ID.clear]),
+    );
     expect(registry.matchShortcut(key({ key: 'Delete' }))).toBeNull();
+    expect(registry.matchShortcut(key({ key: 'x', ctrlKey: true }))).toBeNull();
+    expect(registry.matchShortcut(key({ key: 'c', ctrlKey: true }))).toBeNull();
+    expect(registry.matchShortcut(key({ key: 'v', ctrlKey: true }))).toBeNull();
     // 其它应用级快捷键照常命中（别把整个快捷键表都跳过了）。
     expect(registry.matchShortcut(key({ key: 'f', ctrlKey: true }))).toBe(COMMAND_ID.find);
   });

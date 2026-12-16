@@ -4,6 +4,7 @@ import {
   cellInputProblem,
   formulaInputProblem,
   formulaProblemMessage,
+  inputProblemIn,
   isForcedTextInput,
   isFormulaInput,
 } from '../src/grid-formula-input';
@@ -248,5 +249,65 @@ describe('前导 apostrophe 的键盘转义（Excel 口径）', () => {
         },
       ),
     ).toEqual([{ op: 'formula.set', sheet: 'calc', coord: 'A1', source: null }]);
+  });
+});
+
+describe('命令路径与 mutation 路径共用同一个公式判据', () => {
+  // 两条路径交来的形状相同，字段名不同：命令在 `value`，mutation 在 `cellValue`。
+  // 这里逐项对照：两种参数形状必须给出**同一个**结果，而不是各判一套。
+  const valid = (source: string): boolean => source === '=A2*2';
+  const cellAt = (cell: Record<string, unknown>): Record<string, Record<string, unknown>> => ({
+    1: { 2: cell },
+  });
+  const gate = (params: Record<string, unknown>, field: 'value' | 'cellValue') =>
+    inputProblemIn(params[field], valid);
+
+  const cases: readonly {
+    readonly name: string;
+    readonly cell: Record<string, unknown>;
+    readonly expected: ReturnType<typeof inputProblemIn>;
+  }[] = [
+    {
+      name: '非法公式 `=A2*`（缺操作数）',
+      cell: { f: '=A2*', v: null },
+      expected: { kind: 'syntax' },
+    },
+    {
+      name: '空公式 `=`',
+      cell: { f: '=', v: null },
+      expected: { kind: 'empty' },
+    },
+    {
+      name: '合语法公式 `=A2*2`',
+      cell: { f: '=A2*2', v: null },
+      expected: null,
+    },
+    {
+      name: '普通文本',
+      cell: { v: 'hello', f: null },
+      expected: null,
+    },
+    {
+      name: "前导 `'` 的强制文本（引擎已剥引号、`t = 4`）",
+      cell: { t: 4, v: '=A2*', f: null },
+      expected: null,
+    },
+  ];
+
+  for (const item of cases) {
+    it(`${item.name}：两条路径结果相同`, () => {
+      const fromCommand = gate({ value: cellAt(item.cell) }, 'value');
+      const fromMutation = gate({ cellValue: cellAt(item.cell) }, 'cellValue');
+      expect(fromCommand).toEqual(item.expected);
+      expect(fromMutation).toEqual(fromCommand);
+    });
+  }
+
+  it('矩阵里任意一格出问题都拒绝整块（不是只看第一格）', () => {
+    const matrix = {
+      0: { 0: { v: 'ok', f: null }, 1: { f: '=A2*', v: null } },
+      1: { 0: { f: '=A2*2', v: null } },
+    };
+    expect(inputProblemIn(matrix, valid)).toEqual({ kind: 'syntax' });
   });
 });

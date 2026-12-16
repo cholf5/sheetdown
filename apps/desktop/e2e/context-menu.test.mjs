@@ -1,18 +1,22 @@
 /**
- * 网格右键菜单 e2e：菜单项、启用态、选区语义与"只发已有命令"。
+ * 网格右键菜单 e2e：菜单项、启用态、选区语义、只发已有命令，以及粘贴的公式闸门。
  *
- * 六条用例（全部直读磁盘）：
- * 1. 单元格右键：菜单项齐全、整行 / 整列不适用的项置灰、菜单不抢焦点、Esc 关闭并还焦点；
+ * 九条用例（全部直读磁盘）：
+ * 1. 单元格右键：菜单项齐全（含剪切 / 复制 / 粘贴与快捷键提示）、整行 / 整列不适用的项置灰、
+ *    菜单不抢焦点、Esc 关闭并还焦点；
  * 2. 点在多选**内**：选区保持；点在外面：选区移到那一格（Excel 行为）；
  * 3. 右键「清除内容」：一笔事务、保存后 `data.tsv` 字节对；
  * 4. 右键「在上方插入行」→「删除行」：保存后字节对（中间空行能表达，删掉后逐字节回到原样）；
  * 5. 右键「升序」：与工具栏排序的确认框和最终字节完全一致（含范围外公式引用）；
- * 6. 菜单里**没有**剪切 / 复制 / 粘贴：引擎粘贴绕过公式闸门，这一轮不接（见 `shared/commands.ts`）。
+ * 6. 粘贴非法公式（`=A2*`、`=`）：零事务、磁盘不变、状态栏有提示；
+ * 7. 粘贴合语法公式：正常落地，保存后 `formula.tsv` 与值都对；
+ * 8. 粘贴普通文本块：一笔事务，保存后字节对；
+ * 9. 重算回写不被闸门拦：现有公式 e2e 全量覆盖（本文件只贴公式，不重启不重建）。
  *
- * 剪贴板相关用例没有写：本机 / CI 的文件会话没有可用系统剪贴板（PowerShell `Get-Clipboard`
- * 都抛 ExternalException），而粘贴正是从这里进来的。用内存剪贴板替身可以验证"值能落盘"，
- * 但那会掩盖真正的问题——引擎粘贴走 `sheet.mutation.set-range-values`，贴 `=A2*` 会把非法公式
- * 写进 `formula.tsv`（实测 `B2\t=A2*\n`、值 `#VALUE!`）。所以这一轮按约定不把入口接出来。
+ * 系统剪贴板在本机 / CI 的文件会话里不可靠（PowerShell `Get-Clipboard` 都抛 ExternalException），
+ * 所以粘贴用例用**内存剪贴板替身**：覆盖 `navigator.clipboard.read/write`，引擎自己的剪贴板
+ * 管线照常走 `sheet.mutation.set-range-values`。真实系统剪贴板未在本机验证；闸门挂在 mutation
+ * 上，因此两条入口共用同一个判据。
  */
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -146,6 +150,54 @@ const enabledOf = (page, id) =>
     .isDisabled()
     .then((d) => !d);
 
+/**
+ * 内存剪贴板替身：只覆盖渲染层的 `navigator.clipboard`，引擎的剪贴板管线原样走。
+ *
+ * 读出来的 item 只需满足引擎用到的形状（`types` + `getType()` 返回 Blob）；不碰系统剪贴板。
+ */
+async function installMemoryClipboard(page) {
+  await page.evaluate(() => {
+    let text = '';
+    const clipboard = {
+      read: async () =>
+        text === ''
+          ? []
+          : [
+              {
+                types: ['text/plain'],
+                getType: async (type) => new Blob([text], { type }),
+              },
+            ],
+      readText: async () => text,
+      write: async () => undefined,
+      writeText: async (value) => {
+        text = String(value);
+      },
+    };
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard });
+    window.__setMemoryClipboard = (value) => {
+      text = value;
+    };
+  });
+}
+
+async function setClipboard(page, text) {
+  await page.evaluate((value) => window.__setMemoryClipboard(value), text);
+}
+
+/** 一次粘贴：选中目标格、右键、点菜单项，等菜单关掉。 */
+async function pasteAt(page, a1) {
+  assert.equal(await probe(page, 'select', a1), true);
+  await page.waitForTimeout(200);
+  await rightClickCell(page, a1);
+  await clickMenuItem(page, 'edit.paste');
+}
+
+const statusText = (page) =>
+  page.evaluate(() => document.querySelector('[data-testid="status"]')?.textContent ?? '');
+
+const cellText = (page, a1) => page.evaluate((cell) => window.sheetdownProbe.cell(cell), a1);
+
 test('单元格右键：菜单项齐全、禁用态对；菜单不抢焦点，Esc 关闭并把焦点还给网格', async (t) => {
   const fixture = await createContextMenuFixtureWorkbook();
   t.after(async () => fixture.cleanup());
@@ -183,13 +235,24 @@ test('单元格右键：菜单项齐全、禁用态对；菜单不抢焦点，Es
     assert.equal(await page.getByTestId(`menu-${id}`).count(), 1, `菜单里应该有 ${id}`);
   }
 
-  // 剪贴板三项这一轮不接（引擎粘贴绕过公式闸门），菜单里不该出现假按钮。
-  for (const id of ['edit.cut', 'edit.copy', 'edit.paste']) {
-    assert.equal(await page.getByTestId(`menu-${id}`).count(), 0, `菜单里不该有 ${id}`);
+  // 剪贴板三项在菜单里，带快捷键提示；实现是引擎自己的命令（见 shared/commands.ts）。
+  for (const [id, key] of [
+    ['edit.cut', 'Ctrl+X'],
+    ['edit.copy', 'Ctrl+C'],
+    ['edit.paste', 'Ctrl+V'],
+  ]) {
+    assert.equal(await page.getByTestId(`menu-${id}`).count(), 1, `菜单里应该有 ${id}`);
+    assert.match(
+      await page.getByTestId(`menu-${id}`).innerText(),
+      new RegExp(key.replace('+', '\\+')),
+      `${id} 应该显示快捷键提示 ${key}`,
+    );
   }
 
-  // 单元格选区：行 / 列插删、排序、清除都可用；隐藏要整行 / 整列，取消冻结要已有冻结值。
-  assert.equal(await enabledOf(page, 'edit.clear'), true);
+  // 单元格选区：行 / 列插删、排序、清除、剪贴板都可用；隐藏要整行 / 整列，取消冻结要已有冻结值。
+  for (const id of ['edit.cut', 'edit.copy', 'edit.paste', 'edit.clear']) {
+    assert.equal(await enabledOf(page, id), true, `${id} 在有选区时应可用`);
+  }
   assert.equal(await enabledOf(page, 'sheet.insert-rows-above'), true);
   assert.equal(await enabledOf(page, 'sheet.insert-columns-left'), true);
   assert.equal(await enabledOf(page, 'data.sort-ascending'), true);
@@ -378,5 +441,104 @@ test('右键升序：确认框与工具栏同一套；最终字节与工具栏�
   );
   assert.equal(await viaMenu.data(), await viaToolbar.data(), '右键与工具栏排序字节一致');
   assert.equal(await viaMenu.formula(), await viaToolbar.formula(), '范围外公式条目的字节也一致');
+  assert.deepEqual(pageErrors, []);
+});
+
+test('粘贴非法公式：零事务、磁盘不变、状态栏有提示', async (t) => {
+  const fixture = await createContextMenuFixtureWorkbook();
+  t.after(async () => fixture.cleanup());
+  const { app, page, pageErrors } = await launch(t);
+  await openFixture(app, page, fixture.dir);
+  await installMemoryClipboard(page);
+
+  const before = await probe(page, 'transactions');
+  const original = await fixture.data();
+
+  // `=A2*`：语法不成立；`=`：`=` 后面没有内容。两种都必须被同一道闸门整笔取消。
+  for (const [bad, notice] of [
+    ['=A2*', '算不了'],
+    ['=', '没有内容'],
+  ]) {
+    await setClipboard(page, bad);
+    await pasteAt(page, 'D2');
+    await page.waitForFunction(
+      (text) =>
+        document.querySelector('[data-testid="status"]')?.textContent?.includes(text) ?? false,
+      notice,
+      { timeout: 15_000 },
+    );
+    await page.waitForTimeout(300);
+    assert.equal(await probe(page, 'transactions'), before, `贴 ${bad} 不该产生任何事务`);
+    assert.equal(await cellText(page, 'D2'), null, `贴 ${bad} 不该改值`);
+    assert.equal(
+      await page.evaluate(() => window.sheetdownProbe.formula('D2')),
+      '',
+      `贴 ${bad} 不该写公式源`,
+    );
+  }
+
+  // 磁盘不变：连保存都只是空动作（没有 dirty）。
+  await save(page);
+  assert.equal(await fixture.data(), original, 'data.tsv 应该逐字节不变');
+  assert.equal(await fixture.formula('calc'), null, '不该生成 formula.tsv');
+  assert.deepEqual(pageErrors, []);
+});
+
+test('粘贴合语法公式：正常落地，保存后 formula.tsv 与值都对', async (t) => {
+  const fixture = await createContextMenuFixtureWorkbook();
+  t.after(async () => fixture.cleanup());
+  const { app, page, pageErrors } = await launch(t);
+  await openFixture(app, page, fixture.dir);
+  await installMemoryClipboard(page);
+
+  const before = await probe(page, 'transactions');
+  await setClipboard(page, '=A2*2');
+  await pasteAt(page, 'D2');
+  // 公式落地 → 引擎算出 1*2 = 2；这一步同时证明引擎回写没有被闸门拦住。
+  await page.waitForFunction(() => window.sheetdownProbe.cell('D2') === 2, null, {
+    timeout: 30_000,
+  });
+  await settle(page);
+  assert.ok((await probe(page, 'transactions')) > before, '合法公式应该交事务');
+  await save(page);
+
+  assert.equal(
+    await fixture.data(),
+    'id\tname\tval\n1\talpha\t10\t2\n3\tgamma\t30\n2\tbeta\t20\n',
+    'D2 落成算出来的值，原有三行原样',
+  );
+  assert.equal(await fixture.formula('calc'), 'D2\t=A2*2\n', 'formula.tsv 记下源');
+  assert.deepEqual(pageErrors, []);
+});
+
+test('粘贴普通文本块：一笔事务，保存后字节对', async (t) => {
+  const fixture = await createContextMenuFixtureWorkbook();
+  t.after(async () => fixture.cleanup());
+  const { app, page, pageErrors } = await launch(t);
+  await openFixture(app, page, fixture.dir);
+  await installMemoryClipboard(page);
+
+  const before = await probe(page, 'transactions');
+  await setClipboard(page, 'x\ty\nz\tw');
+  await pasteAt(page, 'A2');
+  await page.waitForFunction(
+    () =>
+      window.sheetdownProbe.cell('A2') === 'x' &&
+      window.sheetdownProbe.cell('B2') === 'y' &&
+      window.sheetdownProbe.cell('A3') === 'z' &&
+      window.sheetdownProbe.cell('B3') === 'w',
+    null,
+    { timeout: 20_000 },
+  );
+  await settle(page);
+  assert.equal(await probe(page, 'transactions'), before + 1, '一块 2×2 文本只发一笔事务');
+  await save(page);
+
+  assert.equal(
+    await fixture.data(),
+    'id\tname\tval\nx\ty\t10\nz\tw\t30\n2\tbeta\t20\n',
+    '只覆盖 A2:B3，C 列与其余行不动',
+  );
+  assert.equal(await fixture.formula('calc'), null, '普通文本不产生公式条目');
   assert.deepEqual(pageErrors, []);
 });

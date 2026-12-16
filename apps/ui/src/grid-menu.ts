@@ -5,7 +5,7 @@
  * 命令标题来自 `shared/commands.ts`（与原生菜单、工具栏同一份），这里不写第二套文案。
  *
  * 启用判据分三类：
- * - 清除内容：有选区就行（整行 / 整列 / 整表都可以）；
+ * - 剪切 / 复制 / 粘贴、清除内容：有选区就行（整行 / 整列 / 整表都可以）；
  * - 行 / 列插删：行操作要单元格或整行选区，列操作要单元格或整列选区（现行语义，见 README）；
  * - 隐藏 / 取消隐藏：只认对应轴的整行 / 整列选区；冻结以选区左上格为界，A1 不可冻结。
  */
@@ -25,6 +25,7 @@ export interface GridMenuContext {
  * sheet 操作固定放在最后一段（与侧栏 sheet 菜单同一批命令）。
  */
 export const GRID_MENU_SECTIONS: readonly (readonly CommandId[])[] = [
+  [COMMAND_ID.cut, COMMAND_ID.copy, COMMAND_ID.paste],
   [COMMAND_ID.clear],
   [
     COMMAND_ID.insertRowsAbove,
@@ -47,6 +48,9 @@ export function gridMenuItemEnabled(id: CommandId, context: GridMenuContext): bo
   const kind = selection?.kind ?? null;
 
   switch (id) {
+    case COMMAND_ID.cut:
+    case COMMAND_ID.copy:
+    case COMMAND_ID.paste:
     case COMMAND_ID.clear:
       return selection !== null;
 

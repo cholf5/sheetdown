@@ -1998,6 +1998,26 @@ export function App(): JSX.Element {
       adapter.focusGrid();
       void adapter.clearSelectionContents();
     });
+    // 剪切 / 复制 / 粘贴也只转交引擎命令（系统剪贴板由引擎读写）。粘贴落成 mutation，
+    // 公式闸门在适配器的 mutation 监听器上；渲染层不另写一条剪贴板路径。
+    registry.register(COMMAND_ID.cut, () => {
+      const adapter = adapterRef.current;
+      if (adapter === null) return;
+      adapter.focusGrid();
+      void adapter.cutSelection();
+    });
+    registry.register(COMMAND_ID.copy, () => {
+      const adapter = adapterRef.current;
+      if (adapter === null) return;
+      adapter.focusGrid();
+      void adapter.copySelection();
+    });
+    registry.register(COMMAND_ID.paste, () => {
+      const adapter = adapterRef.current;
+      if (adapter === null) return;
+      adapter.focusGrid();
+      void adapter.pasteClipboard();
+    });
     registry.register(COMMAND_ID.find, () => openFind('find'));
     registry.register(COMMAND_ID.replace, () => openFind('replace'));
     registry.register(COMMAND_ID.createSheet, () => void createSheet());

@@ -64,9 +64,9 @@ import {
   recalcResult,
 } from '../grid-formula';
 import {
-  cellInputProblem,
   type FormulaInputProblem,
   formulaProblemMessage,
+  inputProblemIn,
   isForcedTextInput,
 } from '../grid-formula-input';
 import type { Grid } from '../grid-projection';
@@ -119,6 +119,15 @@ const FREEZE_COMMANDS: ReadonlySet<string> = new Set([
 ]);
 const UNDO_COMMAND = 'univer.command.undo';
 const REDO_COMMAND = 'univer.command.redo';
+/**
+ * 引擎自己的剪贴板命令（右键菜单只转交，不另写剪贴板实现）。
+ *
+ * 复制 / 剪切读写系统剪贴板；粘贴由引擎的剪贴板管线落成 `sheet.mutation.set-range-values`，
+ * 公式闸门在 mutation 层拦（见 `installFormulaGuard`）。
+ */
+const COPY_COMMAND = 'univer.command.copy';
+const CUT_COMMAND = 'univer.command.cut';
+const PASTE_COMMAND = 'univer.command.paste';
 /**
  * 宽高 / 隐藏用引擎自己的 mutation，**不能用** `set-row-data` / `set-col-data`。
  *
@@ -354,11 +363,17 @@ export interface GridAdapter {
   /**
    * 清除内容：只转交引擎自己的 `sheet.command.clear-selection-content`，渲染层不另写路径。
    * 清空落到引擎模型后照常经 `flush` 折成**一笔** `cells.clear` / `formula.set` 事务。
-   *
-   * 剪切 / 复制 / 粘贴**没有**放进适配器：引擎的粘贴走 `sheet.mutation.set-range-values`，
-   * 绕过了 `set-range-values` 命令上的公式闸门（见 `shared/commands.ts` 的说明）。
    */
   clearSelectionContents(): Promise<boolean>;
+  /**
+   * 剪切 / 复制 / 粘贴：同样只转交引擎自己的命令，不另写剪贴板实现。
+   *
+   * 粘贴落成 `sheet.mutation.set-range-values`（不经过 `set-range-values` 命令），
+   * 公式闸门在 mutation 层拦；非法公式整笔取消、零事务、不改值。
+   */
+  copySelection(): Promise<boolean>;
+  cutSelection(): Promise<boolean>;
+  pasteClipboard(): Promise<boolean>;
   /** 形状重建之后才落的选区（与 selectCell 一样记待生效，但不抢在旧形状上落） */
   selectCellAfterRebuild(row: number, col: number): void;
   /**
@@ -815,6 +830,16 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   let transactionCount = 0;
   let applyCount = 0;
   let muted = false;
+  /**
+   * 正在执行**适配器自己发的** mutation（`executeMutation` 的同步窗口）。
+   *
+   * `sheet.mutation.set-range-values` 是所有写入的落点，用户的粘贴和我们的回写走同一个 id。
+   * 两层可区分的判据各管一类：
+   * - 适配器发的（投影同步 / 填充预写 / 撤销重放 / `healFormulas`）→ 这个计数器 > 0；
+   * - 引擎算出来的结果回写 → mutation 参数里带 `sourceFormulaData`（`markEngineCalculated`）。
+   * 两者以外的 `set-range-values` mutation 才是用户输入（Ctrl+V / 右键粘贴 / 引擎剪贴板管线）。
+   */
+  let adapterMutations = 0;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   /** 待生效的选区（形状重建 / 快照同步之后才落得上）：可以是单格，也可以是填充后的矩形。 */
   let pendingSelection: {
@@ -897,7 +922,8 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
    *
    * 引擎在 `getCellDataByInput` 里剥掉引号并给出 `t = FORCE_STRING`；值本身已经不带引号，
    * 所以需要在能拿到这个标记的命令层把坐标记下来，交给 `flush` 决定"落成 text 而不是 number"。
-   * 与 `userIntents` 一样用完即清；粘贴走 mutation，不经过这里（粘贴的 `'abc` 是字面值）。
+   * 与 `userIntents` 一样用完即清。粘贴的 mutation 参数也走同一个记录口，但引擎的粘贴管线
+   * 不产生 `t = FORCE_STRING`（粘贴的 `'abc` 是字面值），所以这一组实际上只由键盘输入填。
    */
   const userForcedText = new Set<string>();
 
@@ -1084,48 +1110,17 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     }
   }
 
-  /** 一个单元格对象（矩阵、单元格、单值三种入参形状都要认）。 */
-  function walkCells(value: unknown, visit: (cell: Record<string, unknown>) => void): void {
-    const isCell = (candidate: unknown): candidate is Record<string, unknown> => {
-      if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) {
-        return false;
-      }
-      return ['v', 'f', 't', 's', 'si', 'p', 'ft', 'fd'].some(
-        (key) => key in (candidate as object),
-      );
-    };
-    const walkLine = (line: unknown): void => {
-      if (Array.isArray(line)) {
-        for (const cell of line) if (isCell(cell)) visit(cell);
-        return;
-      }
-      if (isCell(line)) {
-        visit(line);
-        return;
-      }
-      if (line === null || typeof line !== 'object') return;
-      for (const cell of Object.values(line as Record<string, unknown>)) {
-        if (isCell(cell)) visit(cell);
-      }
-    };
-    if (Array.isArray(value)) {
-      for (const line of value) walkLine(line);
-      return;
-    }
-    if (isCell(value)) {
-      visit(value);
-      return;
-    }
-    if (value === null || typeof value !== 'object') return;
-    for (const line of Object.values(value as Record<string, unknown>)) walkLine(line);
-  }
-
   /**
-   * 落盘前的公式闸门：`sheet.command.set-range-values` 里只要有一条写不对的公式，整条命令取消。
+   * 落盘前的公式闸门：任何一条写不对的公式，整笔取消（零事务、不改值）。
    *
-   * 为什么在**命令层**拦而不是在 `flush` 里拦（注释过的那版）：`=` 开头的输入本来就不走"值"——
+   * 两道入口，一个判据：
+   * - `sheet.command.set-range-values`：格内提交 / 公式栏 / 清除；参数在 `value`。
+   * - `sheet.mutation.set-range-values`：引擎的粘贴管线（Ctrl+V / 右键 / 剪贴板）直接写 mutation，
+   *   **不经过**上面那条命令；参数在 `cellValue`。这里必须再挂一道，否则 `=A2*` 会写进 `formula.tsv`。
+   *
+   * 为什么在**写入命令层**拦而不是在 `flush` 里拦：`=` 开头的输入本来就不走"值"——
    * 编辑器提交的就是 `{f: '=A2*2'}`，引擎自己去算；等 `flush` 看到值时已经算完了，
-   * 那时再"拦"就只剩一条路：把源写进 `formula.tsv` 却拿不到值。取消发生在 mutation 之前，
+   * 那时再"拦"就只剩一条路：把源写进 `formula.tsv` 却拿不到值。取消发生在 mutation 落模型之前，
    * 所以格子保持原值、`formula.tsv` 不增加条目，一笔事务都不产生。
    */
   function installFormulaGuard(): void {
@@ -1135,7 +1130,17 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     const commands = fWorksheet.getInject().get(ICommandService);
     commands.beforeCommandExecuted((command) => {
       if (command.id === SET_RANGE_VALUES_MUTATION) {
-        markEngineCalculated(command.params);
+        // ① 引擎算出来的结果回写：带 `sourceFormulaData`，不是用户输入。放行并记下这些格子。
+        if (markEngineCalculated(command.params)) return;
+        // ② 适配器自己的写回：所有我们发的 mutation 都走 `executeMutation`，这个窗口 > 0。
+        //    投影同步、拖拽填充预写、撤销重放的快照落地、`healFormulas` 都在这里，绝不能拦。
+        if (adapterMutations > 0) return;
+        // ③ 剩下的 `set-range-values` mutation 就是用户的粘贴（Ctrl+V / 右键 / 引擎剪贴板管线）。
+        //    它不经过 `sheet.command.set-range-values`，所以闸门必须在这里再挂一道——判据、提示、
+        //    拒绝语义与命令路径完全相同（同一个 `cellInputProblem`、同一句 lexer 语法判据）。
+        markUserIntent(command.params);
+        const problem = formulaProblemOf(command.params, 'cellValue');
+        if (problem !== null) rejectFormula(problem);
         return;
       }
       // 引擎的插行 / 删行：取消引擎自己的 mutation（避免它改模型再回流成 cells.set 双写），
@@ -1181,25 +1186,41 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       }
       if (command.id !== SET_RANGE_VALUES_COMMAND) return;
       markUserIntent(command.params);
-      const problem = invalidFormulaIn(command.params);
-      if (problem === null) return;
-      notice?.(formulaProblemMessage(problem));
-      // `CustomCommandExecutionError` 是引擎约定的"这条命令不执行"，会被静默吞成 `false`。
-      throw new CustomCommandExecutionError('formula rejected by sheetdown');
+      const problem = formulaProblemOf(command.params, 'value');
+      if (problem !== null) rejectFormula(problem);
     });
     commandsWrapped = true;
   }
 
-  /** 记下"这次是引擎算出来的值"。参数形状是 `{ [row]: { [col]: cell } }`。 */
-  function markEngineCalculated(params: unknown): void {
-    if (params === null || typeof params !== 'object') return;
+  /**
+   * 公式闸门的**唯一拒绝语义**：提示一句，整笔取消。
+   *
+   * `CustomCommandExecutionError` 是引擎约定的"这条命令不执行"，会被静默吞成 `false`；
+   * 取消发生在 mutation 之前，所以格子保持原值、`formula.tsv` 不加条目、一笔事务都不产生。
+   */
+  function rejectFormula(problem: FormulaInputProblem): never {
+    notice?.(formulaProblemMessage(problem));
+    throw new CustomCommandExecutionError('formula rejected by sheetdown');
+  }
+
+  /**
+   * 记下"这次是引擎算出来的值"。参数形状是 `{ [row]: { [col]: cell } }`。
+   *
+   * 返回值 = 参数里有没有 `sourceFormulaData`（引擎的回写标记，不是用户输入）。
+   * 证据：`@univerjs/sheets` 的 `CalculateResultApplyController` 在收到计算结果后组
+   * `{cellValue, sourceFormulaData}` 再执行 `sheet.mutation.set-range-values`；
+   * 用户粘贴的 mutation 参数只有 `{unitId, subUnitId, cellValue, isOverrideStyle}`。
+   */
+  function markEngineCalculated(params: unknown): boolean {
+    if (params === null || typeof params !== 'object') return false;
     const looked = params as { cellValue?: unknown; sourceFormulaData?: unknown };
-    if (looked.sourceFormulaData === undefined || looked.cellValue === undefined) return;
+    if (looked.sourceFormulaData === undefined || looked.cellValue === undefined) return false;
     const cellValue = looked.cellValue as Record<string, Record<string, unknown>>;
     for (const [row, line] of Object.entries(cellValue)) {
       if (line === null || typeof line !== 'object') continue;
       for (const col of Object.keys(line)) engineCalculated.add(`${row}:${col}`);
     }
+    return true;
   }
 
   function isCellLike(value: unknown): value is Record<string, unknown> {
@@ -1234,11 +1255,18 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     }
   }
 
-  /** 编辑器提交 / 粘贴：矩阵形状的坐标在键上，单格形状的坐标在 `range` 里。 */
+  /**
+   * 用户写入了哪些格子：命令层在 `value`，mutation 层（粘贴）在 `cellValue`。
+   * 矩阵形状的坐标在键上，单格形状的坐标在 `range` 里。
+   */
   function markUserIntent(params: unknown): void {
     if (params === null || typeof params !== 'object') return;
-    const looked = params as { value?: unknown; range?: Record<string, unknown> };
-    const value = looked.value;
+    const looked = params as {
+      value?: unknown;
+      cellValue?: unknown;
+      range?: Record<string, unknown>;
+    };
+    const value = 'value' in looked ? looked.value : looked.cellValue;
     if (value === null || typeof value !== 'object') return;
     if (isCellLike(value)) {
       const range = looked.range;
@@ -1748,17 +1776,18 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     }
   }
 
-  function invalidFormulaIn(params: unknown): FormulaInputProblem | null {
+  /**
+   * 从引擎参数里取公式闸门的判定。
+   *
+   * 命令层把写入放在 `value`，mutation 层放在 `cellValue`；两层之后交给同一个
+   * `inputProblemIn`（`cellInputProblem` + 引擎 lexer），不各判一套。
+   */
+  function formulaProblemOf(
+    params: unknown,
+    field: 'value' | 'cellValue',
+  ): FormulaInputProblem | null {
     if (params === null || typeof params !== 'object') return null;
-    const looked = params as { value?: unknown };
-    if (!('value' in looked)) return null;
-    const found: FormulaInputProblem[] = [];
-    walkCells(looked.value, (cell) => {
-      if (found.length > 0) return;
-      const problem = cellInputProblem(cell, isFormulaSourceValid);
-      if (problem !== null) found.push(problem);
-    });
-    return found[0] ?? null;
+    return inputProblemIn((params as Record<string, unknown>)[field], isFormulaSourceValid);
   }
 
   /** 引擎现在的公式矩阵（`getFormulas()`，空串 = 不是公式格）。 */
@@ -2014,24 +2043,35 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     };
   }
 
-  /** 直接执行 Univer mutation：走 onCommandExecuted（会重绘），但不进 undo 栈。 */
+  /**
+   * 直接执行 Univer mutation：走 onCommandExecuted（会重绘），但不进 undo 栈。
+   *
+   * 这是**适配器自己发**写入的唯一出口（`writeCells` / 填充预写 / 样式同步）；
+   * 同步窗口里的 `sheet.mutation.set-range-values` 因此可以确定不是用户粘贴——公式闸门靠它区分。
+   */
   function executeMutation(id: string, params: Record<string, unknown>): void {
     const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
     if (fWorksheet === undefined) return;
     const worksheet = fWorksheet.getSheet();
     const commands = fWorksheet.getInject().get(ICommandService);
-    commands.syncExecuteCommand(id, {
-      unitId: worksheet.getUnitId(),
-      subUnitId: worksheet.getSheetId(),
-      ...params,
-    });
+    adapterMutations += 1;
+    try {
+      commands.syncExecuteCommand(id, {
+        unitId: worksheet.getUnitId(),
+        subUnitId: worksheet.getSheetId(),
+        ...params,
+      });
+    } finally {
+      adapterMutations -= 1;
+    }
   }
 
   /**
-   * 走引擎的**命令**入口（不是 mutation）：目前只有"清除内容"从这里发。
+   * 走引擎的**命令**入口（不是 mutation）：清除内容与剪切 / 复制 / 粘贴从这里发。
    *
    * 命令入口会经过 `beforeCommandExecuted`（清除的 ranges 在那里被记成用户意图），
-   * 落进引擎模型之后由 `flush` 折成一笔 Document 事务。
+   * 落进引擎模型之后由 `flush` 折成一笔 Document 事务。粘贴在更深一层落成
+   * `sheet.mutation.set-range-values`，公式闸门在那一层拦。
    */
   function executeSheetCommand(id: string): Promise<boolean> {
     const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
@@ -2705,6 +2745,9 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       pendingSelection = { row, col, rows: 1, cols: 1 };
     },
     clearSelectionContents: () => executeSheetCommand(CLEAR_SELECTION_CONTENT_COMMAND),
+    copySelection: () => executeSheetCommand(COPY_COMMAND),
+    cutSelection: () => executeSheetCommand(CUT_COMMAND),
+    pasteClipboard: () => executeSheetCommand(PASTE_COMMAND),
     focusGrid(): void {
       const target = lastFocusedInGrid?.isConnected
         ? lastFocusedInGrid

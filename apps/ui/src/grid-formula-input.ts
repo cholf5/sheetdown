@@ -76,6 +76,59 @@ export function cellInputProblem(
   return null;
 }
 
+/**
+ * 一次引擎写入里**第一处**公式问题。
+ *
+ * 命令（`sheet.command.set-range-values` 的 `value`）与 mutation
+ * （`sheet.mutation.set-range-values` 的 `cellValue`）交来的形状相同：矩阵、单格、单值三种都认。
+ * 两层共用这一份判定——字段名不同只在上层取值，判据与拒绝语义不各写一套。
+ */
+export function inputProblemIn(
+  value: unknown,
+  isSyntaxValid: (candidate: string) => boolean,
+): FormulaInputProblem | null {
+  let found: FormulaInputProblem | null = null;
+  walkInputCells(value, (cell) => {
+    if (found !== null) return;
+    found = cellInputProblem(cell, isSyntaxValid);
+  });
+  return found;
+}
+
+/** 矩阵 `{row: {col: cell}}` / 单格 / 单值三种入参形状统一成“逐格访问”。 */
+function walkInputCells(value: unknown, visit: (cell: EngineCellInput) => void): void {
+  const isCell = (candidate: unknown): candidate is EngineCellInput => {
+    if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) {
+      return false;
+    }
+    return ['v', 'f', 't', 's', 'si', 'p', 'ft', 'fd'].some((key) => key in (candidate as object));
+  };
+  const walkLine = (line: unknown): void => {
+    if (Array.isArray(line)) {
+      for (const cell of line) if (isCell(cell)) visit(cell);
+      return;
+    }
+    if (isCell(line)) {
+      visit(line);
+      return;
+    }
+    if (line === null || typeof line !== 'object') return;
+    for (const cell of Object.values(line as Record<string, unknown>)) {
+      if (isCell(cell)) visit(cell);
+    }
+  };
+  if (Array.isArray(value)) {
+    for (const line of value) walkLine(line);
+    return;
+  }
+  if (isCell(value)) {
+    visit(value);
+    return;
+  }
+  if (value === null || typeof value !== 'object') return;
+  for (const line of Object.values(value)) walkLine(line);
+}
+
 /** 拒绝公式时给人看的一句话（不写源、不改值，所以必须说清为什么）。 */
 export function formulaProblemMessage(problem: FormulaInputProblem): string {
   return problem.kind === 'empty' ? t('formula.inputEmpty') : t('formula.inputSyntax');

@@ -42,6 +42,9 @@ describe('网格右键菜单', () => {
   it('分段齐全，sheet 操作固定在最后一段', () => {
     const flat = GRID_MENU_SECTIONS.flat();
     expect(flat).toEqual([
+      COMMAND_ID.cut,
+      COMMAND_ID.copy,
+      COMMAND_ID.paste,
       COMMAND_ID.clear,
       COMMAND_ID.insertRowsAbove,
       COMMAND_ID.insertRowsBelow,
@@ -71,9 +74,12 @@ describe('网格右键菜单', () => {
     ]);
   });
 
-  it('单元格选区：清除 / 行列插删 / 排序都可用；隐藏要整行或整列', () => {
+  it('单元格选区：剪切 / 复制 / 粘贴 / 清除 / 行列插删 / 排序都可用；隐藏要整行或整列', () => {
     const ctx = context();
     for (const id of [
+      COMMAND_ID.cut,
+      COMMAND_ID.copy,
+      COMMAND_ID.paste,
       COMMAND_ID.clear,
       COMMAND_ID.insertRowsAbove,
       COMMAND_ID.insertRowsBelow,
@@ -135,9 +141,12 @@ describe('网格右键菜单', () => {
     expect(enabled(COMMAND_ID.clear, ctx)).toBe(true);
   });
 
-  it('没有选区：清除 / 行列插删 / 排序 / 隐藏 / 冻结全部置灰；加行加列与 sheet 操作仍可用', () => {
+  it('没有选区：剪切 / 复制 / 粘贴 / 清除 / 行列插删 / 排序 / 隐藏 / 冻结全部置灰；加行加列与 sheet 操作仍可用', () => {
     const ctx = context({ selection: null });
     for (const id of [
+      COMMAND_ID.cut,
+      COMMAND_ID.copy,
+      COMMAND_ID.paste,
       COMMAND_ID.clear,
       COMMAND_ID.insertRowsAbove,
       COMMAND_ID.deleteRows,

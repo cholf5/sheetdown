@@ -234,16 +234,26 @@ Univer 自带的工具栏与样式快捷键（Ctrl/Cmd+B/I/U、Ctrl+Shift+X、�
 （编辑器提交的是 `{f: '=A2*2'}`），所以"输入公式"**不需要**我们把它从值翻译成公式——
 需要做的是三件事：
 
-1. **落盘前的闸门**（`sheet.command.set-range-values` 的 before 监听器）：`=`（`=` 后面没东西）
-   或语法不成立（`=A2*`）→ 抛 `CustomCommandExecutionError` 取消整条命令。格子保持原值、
-   `formula.tsv` 不加条目、**一笔事务都不产生**。语法判据用引擎自己的 lexer（`LexerTreeBuilder`），
-   不另写一套正则——引擎一会儿拿同一个语法去算它。
+1. **落盘前的闸门**（`set-range-values` 的 before 监听器，命令与 mutation 两层各挂一道）：
+   `=`（`=` 后面没东西）或语法不成立（`=A2*`）→ 抛 `CustomCommandExecutionError` 取消整笔写入。
+   格子保持原值、`formula.tsv` 不加条目、**一笔事务都不产生**。语法判据用引擎自己的 lexer
+   （`LexerTreeBuilder`），不另写一套正则——引擎一会儿拿同一个语法去算它。
+   - 命令层（`sheet.command.set-range-values`，参数在 `value`）：格内提交 / 公式栏 / 清除。
+   - mutation 层（`sheet.mutation.set-range-values`，参数在 `cellValue`）：引擎的粘贴管线
+     （Ctrl+V / 右键「粘贴」/ 剪贴板）直接写 mutation，**不经过**上面那条命令；不补这一道，
+     贴 `=A2*` 就会把非法公式写进 `formula.tsv`。两层之后交给同一个 `inputProblemIn`
+     （`cellInputProblem` + 同一个 lexer），拒绝语义也共用 `rejectFormula`。
+   - **不误伤引擎回写**：mutation 层先看两个"不是用户输入"的标记——参数里带
+     `sourceFormulaData` 的是引擎重算结果回写（`CalculateResultApplyController` 组包）；
+     适配器自己发的写入（投影同步 / 填充预写 / 撤销重放 / `healFormulas`）全部经过
+     `executeMutation`，同步窗口里 `adapterMutations > 0`。两者以外才是用户粘贴。
 2. **值的吸收**：引擎算完之后，网格上的值变了 → `flush` 折成 `cells.set`；源变了 → `formula.set`，
    两者在**同一笔事务**里（`apply` 原子）。新敲一个公式通常是两笔：先 `formula.set`（源先落地，
    这样"收尾分类"认得它是公式格），再 `cells.set`（值回来之后）。
 3. **删条目**：用户把一个公式格改成普通值（`5`）→ `formula.set null`；按 Delete → `cells.clear` +
-   `formula.set null`（后者幂等）。判据是**用户意图**（从命令参数里读"这一笔写了值还是公式"），
-   不是"引擎此刻读不到 `f`"——引擎的公式矩阵比写入晚一拍，靠它判断会漏掉删除、留下一个没人管的 `=A2*2`。
+   `formula.set null`（后者幂等）。判据是**用户意图**（从命令参数或粘贴的 mutation 参数里读
+   "这一笔写了值还是公式"），不是"引擎此刻读不到 `f`"——引擎的公式矩阵比写入晚一拍，
+   靠它判断会漏掉删除、留下一个没人管的 `=A2*2`。
 
 ### 前导 `'`：把输入按文本存入（Excel 口径）
 
@@ -681,20 +691,23 @@ Univer 自带的公式栏（那是**这次不做**的编辑面，不是"只读"�
 [`apps/desktop/src/shared/commands.ts`](../desktop/src/shared/commands.ts)，结构在
 [`src/grid-menu.ts`](src/grid-menu.ts)（纯函数，单测在 `test/grid-menu.test.ts`）。
 
-分段（从上往下）：清除内容 → 行 / 列插删 → 排序 / 筛选 → 隐藏 / 取消隐藏 → 冻结 / 取消冻结 →
-末尾加行 / 加列 → sheet 新建 / 改名 / 删除（最后一段，与侧栏 sheet 菜单同一批命令）。
+分段（从上往下）：剪切 / 复制 / 粘贴 → 清除内容 → 行 / 列插删 → 排序 / 筛选 → 隐藏 / 取消隐藏 →
+冻结 / 取消冻结 → 末尾加行 / 加列 → sheet 新建 / 改名 / 删除（最后一段，与侧栏 sheet 菜单同一批命令）。
 
 - **右键与选区**：点在当前选区**内部** → 保留原选区（多选之后还能继续操作）；点在**外部** →
   选区移到那一格（Excel 行为）。这是引擎在 `pointerdown` 里做的，菜单只记下打开那一刻的选区。
 - **禁用态**：整行选区下"插入 / 删除列"和"排序"置灰；整列选区下"插入 / 删除行"置灰；
-  隐藏 / 取消隐藏只认对应轴的整行 / 整列选区；A1 不能冻结；没有选区时清除与行 / 列操作都不可点。
-  不交假按钮。每个项有 `data-testid="menu-<命令 id>"`，标题走中英两套词表。
+  隐藏 / 取消隐藏只认对应轴的整行 / 整列选区；A1 不能冻结；没有选区时剪切 / 复制 / 粘贴、
+  清除与行 / 列操作都不可点。不交假按钮。每个项有 `data-testid="menu-<命令 id>"`，标题走中英两套词表。
 - **焦点**：菜单打开与关闭都不拿焦点（按钮的 `mousedown` 阻止默认行为）；`Esc` 关闭并把焦点还给网格。
-- **没有剪切 / 复制 / 粘贴**：引擎的粘贴走 `sheet.mutation.set-range-values`，不经过
-  `sheet.command.set-range-values` 上的公式闸门。实测贴 `=A2*` 会把非法公式写进 `formula.tsv`
-  （值 `#VALUE!`），所以这一轮不把入口接出来——不硬接一条能写出坏公式的手。清除内容走的是
-  `sheet.command.clear-selection-content`（命令入口，`beforeCommandExecuted` 能看到 ranges），
-  照常折成一笔 `cells.clear` / `formula.set` 事务。
+- **剪切 / 复制 / 粘贴**：只转交引擎自己的命令（`univer.command.cut|copy|paste`），不接管系统
+  剪贴板的读写，也不另写一条粘贴实现。`Ctrl+X / C / V` 仍归引擎（编辑器里也要用），菜单里的
+  快捷键只是提示、应用层不抢键。粘贴在引擎里落成 `sheet.mutation.set-range-values`：公式闸门
+  在 mutation 层也挂了一道，非法公式整笔取消、零事务、不改值（见上文“公式：输入与删除”）。
+  清除内容走的是 `sheet.command.clear-selection-content`（命令入口，`beforeCommandExecuted`
+  能看到 ranges），照常折成一笔 `cells.clear` / `formula.set` 事务。
+- **验证边界**：真实系统剪贴板没有在本机 / CI 验证（文件会话里 `navigator.clipboard` 不可靠）；
+  e2e 用覆盖 `navigator.clipboard` 的内存替身走同一条引擎粘贴管线。
 
 ## 脏状态与状态栏
 
