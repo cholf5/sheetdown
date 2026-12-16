@@ -1518,3 +1518,68 @@ export async function createWorkspaceFixture() {
     },
   };
 }
+
+/**
+ * 跨 workbook 内容搜索 e2e 的夹具：两个 workbook 都含 "needle"。
+ *
+ * - `alpha!B2` = `Needle in alpha`（大写 N）
+ * - `nested/beta!B2` = `needle in beta`、`B3` = `second needle`（小写）
+ *
+ * 不区分大小写命中 3 格；区分大小写只剩 beta 的 2 格。排序按 workbook 相对路径，
+ * 所以命中顺序是 alpha B2 → beta B2 → beta B3，点击用例直接按这个顺序断言。
+ */
+export async function createWorkspaceSearchFixture() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-workspace-search-e2e-'));
+  const workspace = path.join(root, 'project');
+  const storage = createFileSystemStorage();
+
+  await writeWorkbook(storage, path.join(workspace, 'alpha'), {
+    sheets: [
+      {
+        name: 'alpha-data',
+        rows: [row('id', 'label'), row(1, 'Needle in alpha'), row(2, 'plain')],
+      },
+    ],
+  });
+  await writeWorkbook(storage, path.join(workspace, 'nested', 'beta'), {
+    sheets: [
+      {
+        name: 'beta-data',
+        rows: [row('id', 'label'), row(1, 'needle in beta'), row(2, 'second needle')],
+      },
+    ],
+  });
+
+  return {
+    root,
+    workspace,
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
+ * 搜索截断 e2e 的夹具：一张 521 行（含表头）的表，520 格都含 `bulk`。
+ * 结果上限 500，第 501 条一出现就截断。
+ */
+export async function createWorkspaceSearchBulkFixture() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-workspace-search-bulk-e2e-'));
+  const workspace = path.join(root, 'project');
+  const rows = [row('id', 'label')];
+  for (let index = 1; index <= 520; index += 1) {
+    rows.push(row(index, `bulk ${index}`));
+  }
+
+  await writeWorkbook(createFileSystemStorage(), path.join(workspace, 'bulk'), {
+    sheets: [{ name: 'bulk-data', rows }],
+  });
+
+  return {
+    root,
+    workspace,
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}

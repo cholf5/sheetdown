@@ -39,6 +39,9 @@ import {
   type WorkspaceIndexSummary,
   type WorkspaceOpenBookOutcome,
   type WorkspacePickOutcome,
+  type WorkspaceSearchProgress,
+  type WorkspaceSearchRequest,
+  type WorkspaceSearchResult,
   type WorkspaceState,
 } from '../shared/ipc.js';
 import type { UpdateState } from '../shared/updater.js';
@@ -69,6 +72,18 @@ const api: SheetdownApi = {
   refreshWorkspace: () => ipcRenderer.invoke(IPC.workspaceRefresh) as Promise<WorkspaceState>,
   getWorkspaceIndex: () =>
     ipcRenderer.invoke(IPC.workspaceIndexGet) as Promise<WorkspaceIndexState>,
+  searchWorkspace: (request: WorkspaceSearchRequest) =>
+    ipcRenderer.invoke(IPC.workspaceSearch, request) as Promise<WorkspaceSearchResult>,
+  cancelWorkspaceSearch: (requestId: string) =>
+    ipcRenderer.invoke(IPC.workspaceSearchCancel, requestId) as Promise<void>,
+  onWorkspaceSearchProgress: (listener) => {
+    const handler = (_event: unknown, progress: WorkspaceSearchProgress): void =>
+      listener(progress);
+    ipcRenderer.on(IPC.workspaceSearchProgress, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.workspaceSearchProgress, handler);
+    };
+  },
   reload: (tabId: TabId) => ipcRenderer.invoke(IPC.reload, tabId) as Promise<OpenOutcome>,
   apply: (tabId: TabId, transaction: Transaction) =>
     ipcRenderer.invoke(IPC.apply, tabId, transaction) as Promise<ApplyOutcome>,

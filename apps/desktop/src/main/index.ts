@@ -70,6 +70,8 @@ import {
   type WorkspaceIndexSummary,
   type WorkspaceOpenBookOutcome,
   type WorkspacePickOutcome,
+  type WorkspaceSearchRequest,
+  type WorkspaceSearchResult,
   type WorkspaceState,
 } from '../shared/ipc.js';
 import { createDialogs, type Dialogs } from './dialogs.js';
@@ -92,6 +94,7 @@ import { createSettingsStore, SETTINGS_FILE_NAME } from './settings.js';
 import { createUpdateRuntime, registerUpdaterIpc } from './update-runtime.js';
 import { createWorkspaceService, isWorkbookDir, workspaceKey } from './workspace.js';
 import { createWorkspaceIndexService } from './workspace-index.js';
+import { createWorkspaceSearchService } from './workspace-search.js';
 
 const isMac = process.platform === 'darwin';
 const dialogs: Dialogs = createDialogs();
@@ -144,6 +147,12 @@ const workspace = createWorkspaceService({
   persist: (dir) => settings.setWorkspace(dir),
   onChanged: (state) => broadcastWorkspace(state),
 });
+
+/**
+ * 跨 workbook 内容搜索：主进程读盘、异步跑；每次请求一个 `requestId`，新请求作废旧请求。
+ * 只读 `data.tsv` / `formula.tsv`，不写任何文件。
+ */
+const workspaceSearch = createWorkspaceSearchService();
 
 /** 工作区变了就推给所有窗口；树是懒加载的，界面收到后会重读已展开的那几层。 */
 function broadcastWorkspace(state: WorkspaceState): void {
@@ -1606,6 +1615,49 @@ ipcMain.handle(IPC.workspaceRefresh, async (): Promise<WorkspaceState> => {
 
 ipcMain.handle(IPC.workspaceIndexGet, (): WorkspaceIndexState => workspaceIndex.getState());
 
+/** 搜索参数只认纯值；渲染层传错形状时给一句人话，不把异常栈穿过 IPC。 */
+function workspaceSearchRequestOf(value: unknown): WorkspaceSearchRequest | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.requestId !== 'string' || raw.requestId === '') return null;
+  if (typeof raw.query !== 'string') return null;
+  if (typeof raw.caseSensitive !== 'boolean' || typeof raw.wholeCell !== 'boolean') return null;
+  return {
+    requestId: raw.requestId,
+    query: raw.query,
+    caseSensitive: raw.caseSensitive,
+    wholeCell: raw.wholeCell,
+  };
+}
+
+ipcMain.handle(IPC.workspaceSearch, (event, payload: unknown): Promise<WorkspaceSearchResult> => {
+  const request = workspaceSearchRequestOf(payload);
+  if (request === null) {
+    return Promise.resolve({
+      requestId: '',
+      status: 'error',
+      hits: [],
+      total: 0,
+      truncated: false,
+      limit: 0,
+      scanTruncated: false,
+      scanLimit: 0,
+      scannedWorkbooks: 0,
+      scannedFiles: 0,
+      skipped: [],
+      message: t('workspaceSearch.invalidRequest'),
+    });
+  }
+  const sender = event.sender;
+  return workspaceSearch.search(workspace.currentPath(), request, (progress) => {
+    if (!sender.isDestroyed()) sender.send(IPC.workspaceSearchProgress, progress);
+  });
+});
+
+ipcMain.handle(IPC.workspaceSearchCancel, (_event, requestId: unknown): void => {
+  if (typeof requestId === 'string' && requestId !== '') workspaceSearch.cancel(requestId);
+});
+
 ipcMain.handle(IPC.reload, (_event, tab: unknown): Promise<OpenOutcome> => {
   const tabId = tabIdOf(tab);
   if (tabId === null) {
@@ -1792,5 +1844,6 @@ app.on('window-all-closed', () => {
 // 监听句柄要显式关掉：Windows 上不关会让进程多留一小会儿（测试里尤其明显）。
 app.on('will-quit', () => {
   workspaceIndex.close();
+  workspaceSearch.close();
   workspace.close();
 });

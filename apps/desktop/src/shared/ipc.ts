@@ -87,6 +87,12 @@ export const IPC = {
   workspaceIndexGet: 'sheetdown:workspace-index-get',
   /** 主进程推送索引状态变化（不含条目本体，够渲染层决定要不要重拉） */
   workspaceIndexChanged: 'sheetdown:workspace-index-changed',
+  /** 渲染层发起一次跨 workbook 内容搜索（带自己的 requestId，便于旧请求作废） */
+  workspaceSearch: 'sheetdown:workspace-search',
+  /** 渲染层取消一次还在跑的搜索（关面板 / 换关键字） */
+  workspaceSearchCancel: 'sheetdown:workspace-search-cancel',
+  /** 主进程推送一批搜索命中（只发给发起搜索的窗口；按 requestId 归属） */
+  workspaceSearchProgress: 'sheetdown:workspace-search-progress',
   /** 渲染层请求重新加载当前 workbook，返回 OpenOutcome */
   reload: 'sheetdown:reload',
   /** 渲染层交上来的一笔事务（一次用户动作），返回 ApplyOutcome */
@@ -273,6 +279,86 @@ export interface WorkspaceIndexSummary {
 /** 渲染层拉到的完整索引（打开 `Ctrl+P` 浮层时拉一次）。 */
 export interface WorkspaceIndexState extends WorkspaceIndexSummary {
   readonly entries: readonly WorkspaceIndexEntry[];
+}
+
+/* ------------------------------------------------------------ 跨 workbook 搜索 */
+
+/** 命中的是 `data.tsv` 的单元格值，还是 `formula.tsv` 的公式源。 */
+export type WorkspaceSearchKind = 'value' | 'formula';
+
+/**
+ * 一次搜索的参数。
+ *
+ * `requestId` 由渲染层生成（随机串，跨窗口唯一）：新查询一发起，旧查询就作废；
+ * 主进程把迟到的结果与推送都按它归属，渲染层只认当前那一个。
+ */
+export interface WorkspaceSearchRequest {
+  readonly requestId: string;
+  readonly query: string;
+  readonly caseSensitive: boolean;
+  readonly wholeCell: boolean;
+}
+
+/**
+ * 一条命中。坐标是 0 起算的 `row` / `column`（选中格子直接用），
+ * `coordinate` 是给人看的 A1 记法。片段里 `snippetMatchStart` / `snippetMatchLength`
+ * 是**片段内**的高亮范围。
+ */
+export interface WorkspaceSearchHit {
+  /** workbook 目录的绝对路径（打开时与目录树 / 快速打开同一条 IPC） */
+  readonly workbookPath: string;
+  /** 相对工作区的路径，`/` 分隔 */
+  readonly workbookRelative: string;
+  /** sheet 目录名（sheet 的身份） */
+  readonly sheet: string;
+  readonly row: number;
+  readonly column: number;
+  readonly coordinate: string;
+  readonly kind: WorkspaceSearchKind;
+  readonly snippet: string;
+  readonly snippetMatchStart: number;
+  readonly snippetMatchLength: number;
+}
+
+/** 一个被跳过的文件（太大或读不了）；结果区必须点名，不能静默。 */
+export interface WorkspaceSearchSkippedFile {
+  readonly workbookRelative: string;
+  readonly sheet: string;
+  readonly file: 'data.tsv' | 'formula.tsv';
+  readonly size: number;
+  readonly reason: 'too-large' | 'unreadable';
+}
+
+/** 搜索过程中推送的一批新命中；`requestId` 用来丢弃旧查询的迟到批次。 */
+export interface WorkspaceSearchProgress {
+  readonly requestId: string;
+  readonly hits: readonly WorkspaceSearchHit[];
+  readonly scannedWorkbooks: number;
+  readonly scannedFiles: number;
+}
+
+/**
+ * 一次搜索的最终结论。
+ *
+ * `canceled` 表示被更新的查询 / 关面板打断了，`hits` 为空（部分结果绝不冒充最终结果）。
+ * `truncated` 是**命中数**超过上限；`scanTruncated` 是**工作区里的 workbook 太多**，
+ * 只扫描了前 `scanLimit` 个——两者都要在界面上说清楚。
+ */
+export interface WorkspaceSearchResult {
+  readonly requestId: string;
+  readonly status: 'ok' | 'canceled' | 'no-workspace' | 'error';
+  readonly hits: readonly WorkspaceSearchHit[];
+  /** 实际返回的条数（不超过 `limit`） */
+  readonly total: number;
+  readonly truncated: boolean;
+  readonly limit: number;
+  readonly scanTruncated: boolean;
+  readonly scanLimit: number;
+  readonly scannedWorkbooks: number;
+  readonly scannedFiles: number;
+  readonly skipped: readonly WorkspaceSearchSkippedFile[];
+  /** `no-workspace` / `error` 的人话；成功时为 `null` */
+  readonly message: string | null;
 }
 
 /** 读取目录树一层的结果。 */
@@ -527,6 +613,12 @@ export interface SheetdownApi {
   getWorkspaceIndex(): Promise<WorkspaceIndexState>;
   /** 索引状态变了（开始建 / 建好 / 截断）；条目要重拉一次；返回取消订阅的函数 */
   onWorkspaceIndexChanged(listener: (summary: WorkspaceIndexSummary) => void): () => void;
+  /** 跨 workbook 内容搜索（主进程读盘；新请求会取消上一个仍在跑的搜索） */
+  searchWorkspace(request: WorkspaceSearchRequest): Promise<WorkspaceSearchResult>;
+  /** 取消一次搜索（只取消对得上 requestId 的那个；不存在时什么都不做） */
+  cancelWorkspaceSearch(requestId: string): Promise<void>;
+  /** 搜索过程中推来一批命中；返回取消订阅的函数 */
+  onWorkspaceSearchProgress(listener: (progress: WorkspaceSearchProgress) => void): () => void;
   reload(tabId: TabId): Promise<OpenOutcome>;
   /** 提交一笔事务（一次用户动作）。`true` = 收下了，`false` 或 `rejected` = 快照没变 */
   apply(tabId: TabId, transaction: Transaction): Promise<ApplyOutcome>;

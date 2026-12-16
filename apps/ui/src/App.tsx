@@ -35,6 +35,7 @@ import type {
   TabInfo,
   TabList,
   WorkbookSnapshot,
+  WorkspaceSearchHit,
 } from '../../desktop/src/shared/ipc';
 import { type ConflictConfirmation, ConflictDialog } from './ConflictDialog';
 import { CommandRegistry, matchesAccelerator } from './commands';
@@ -141,6 +142,7 @@ import {
   type LineCommandRequest,
   type SheetdownSelection,
 } from './univer/adapter';
+import { WorkspaceSearch } from './WorkspaceSearch';
 import { WorkspaceTree } from './WorkspaceTree';
 
 /**
@@ -444,6 +446,24 @@ export function App(): JSX.Element {
    * `true` = 浮层开着；组件自己拉索引、匹配、打开（与目录树点击同一条 IPC）。
    */
   const [quickOpen, setQuickOpen] = useState(false);
+  /**
+   * 跨 workbook 内容搜索（`Ctrl/Cmd+Shift+F`）：纯视图状态，搜索在主进程。
+   * `true` = 面板开着；关面板 / 换关键字由面板自己取消还在跑的搜索。
+   */
+  const [searchOpen, setSearchOpen] = useState(false);
+  /** 搜索命中之后要落的那一格：等目标标签与快照都就位再切表、选格。 */
+  const pendingSearchJumpRef = useRef<{
+    readonly tabId: TabId;
+    readonly dir: string;
+    readonly sheet: string;
+    readonly row: number;
+    readonly col: number;
+  } | null>(null);
+  /**
+   * 搜索跳转计数器：目标 sheet 已经是当前表时 `setActiveSheet` 不会变、投影 effect 不会重跑，
+   * 用它强制下一轮投影把 `pendingSelectionRef` 落到网格上。
+   */
+  const [searchJumpNonce, setSearchJumpNonce] = useState(0);
   /** 冲突面板的原始投影输入：语言切换时按同一份单元重投影，选边状态不丢。 */
   const conflictSourceRef = useRef<{
     readonly units: SaveConflict['units'];
@@ -505,6 +525,9 @@ export function App(): JSX.Element {
   /** 快速打开浮层开没开：键盘处理器只在挂载时绑一次，得留一份 ref 同步读。 */
   const quickOpenRef = useRef(false);
   quickOpenRef.current = quickOpen;
+  /** 内容搜索面板开没开：同上，键盘处理器要同步读。 */
+  const searchOpenRef = useRef(false);
+  searchOpenRef.current = searchOpen;
 
   /**
    * 打开快速打开浮层。没有工作区时**不弹空面板**：在状态栏说一句"先打开工作区"。
@@ -524,6 +547,88 @@ export function App(): JSX.Element {
     setQuickOpen(false);
     window.setTimeout(() => adapterRef.current?.focusGrid(), 0);
   }, []);
+
+  /**
+   * 打开内容搜索面板。没有工作区时不弹空面板，只在状态栏说一句"先打开工作区"。
+   * 与快速打开同一条口径：工作区在按下那一刻才算。
+   */
+  const openWorkspaceSearch = useCallback(async (): Promise<void> => {
+    const state = await window.sheetdown.getWorkspace();
+    if (state.path === null) {
+      setStatus(keyText('workspaceSearch.noWorkspaceStatus'));
+      return;
+    }
+    setSearchOpen(true);
+  }, []);
+
+  /** 关面板并把焦点还给网格；搜索由面板自己按 requestId 取消。 */
+  const closeWorkspaceSearch = useCallback((): void => {
+    setSearchOpen(false);
+    window.setTimeout(() => adapterRef.current?.focusGrid(), 0);
+  }, []);
+
+  /**
+   * 把一条搜索命中落到界面上：切到目标 sheet、选中那一格。
+   *
+   * 目标标签与快照可能还没到位（新开的标签要走 tabsChanged → snapshotChanged 两跳）：
+   * 那就先记在 `pendingSearchJumpRef` 里，等 activeTabId / 快照对上再落；已经对上就当场落。
+   */
+  const applySearchJump = useCallback(
+    (jump: {
+      readonly tabId: TabId;
+      readonly dir: string;
+      readonly sheet: string;
+      readonly row: number;
+      readonly col: number;
+    }): boolean => {
+      const snapshot = stateRef.current.snapshot;
+      if (snapshot === null || snapshot.dir !== jump.dir) return false;
+      pendingSearchJumpRef.current = null;
+      if (!snapshot.sheets.some((sheet) => sheet.dir === jump.sheet)) {
+        setStatus(keyText('workspaceSearch.sheetMissing', { sheet: jump.sheet }));
+        return true;
+      }
+      setActiveSheet(jump.sheet);
+      pendingSelectionRef.current = { tabId: jump.tabId, row: jump.row, col: jump.col };
+      window.setTimeout(() => adapterRef.current?.focusGrid(), 0);
+      return true;
+    },
+    [],
+  );
+
+  /** 点一条搜索结果：打开 / 激活 workbook（与目录树同一条去重路径），然后跳格。 */
+  const openSearchHit = useCallback(
+    async (hit: WorkspaceSearchHit): Promise<string | null> => {
+      const outcome = await window.sheetdown.openWorkspaceWorkbook(hit.workbookPath);
+      if (outcome.status !== 'ok') return outcome.message;
+      if (!outcome.snapshot.sheets.some((sheet) => sheet.dir === hit.sheet)) {
+        return t('workspaceSearch.sheetMissing', { sheet: hit.sheet });
+      }
+      const jump = {
+        tabId: outcome.tabId,
+        dir: outcome.snapshot.dir,
+        sheet: hit.sheet,
+        row: hit.row,
+        col: hit.column,
+      };
+      pendingSearchJumpRef.current = jump;
+      // 不用在 await 之后直接落：目标标签 / 快照可能还在两跳 IPC 之间。交给下面的 effect，
+      // 由它等 activeTabId 与快照都对上再切表选格；nonce 保证"已经是当前标签"时也会再跑一次。
+      setSearchJumpNonce((current) => current + 1);
+      closeWorkspaceSearch();
+      return null;
+    },
+    [closeWorkspaceSearch],
+  );
+
+  // 新开 / 切到目标标签之后落跳转；`applySearchJump` 在快照没对上前什么都不做。
+  useEffect(() => {
+    const jump = pendingSearchJumpRef.current;
+    if (jump === null || activeTabId !== jump.tabId) return;
+    if (snapshot === null || snapshot.dir !== jump.dir) return;
+    applySearchJump(jump);
+  }, [activeTabId, snapshot, applySearchJump]);
+
   /** 查找 / 替换浮条：纯视图状态，不进快照、不动 dirty、不写盘 */
   const [findUi, setFindUi] = useState<FindUiState>({
     open: false,
@@ -2234,6 +2339,29 @@ export function App(): JSX.Element {
         }
         return;
       }
+      // 内容搜索面板开着时同理：键盘归面板，这里只接 Esc。
+      if (searchOpenRef.current) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          closeWorkspaceSearch();
+        }
+        return;
+      }
+      // `Ctrl/Cmd+Shift+F`：跨 workbook 内容搜索；没有工作区就只在状态栏说明。
+      if (matchesAccelerator('CmdOrCtrl+Shift+F', event)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (
+          conflictRef.current === null &&
+          reviewRef.current === null &&
+          filterRef.current === null &&
+          sortRef.current === null
+        ) {
+          void openWorkspaceSearch();
+        }
+        return;
+      }
       // `Ctrl/Cmd+P`：先确认有工作区（没有就在状态栏说明，不弹空面板）；模态面板开着时不抢键。
       if (matchesAccelerator('CmdOrCtrl+P', event)) {
         event.preventDefault();
@@ -2384,6 +2512,8 @@ export function App(): JSX.Element {
     runZoom,
     openQuickOpen,
     closeQuickOpen,
+    openWorkspaceSearch,
+    closeWorkspaceSearch,
   ]);
 
   // Univer 只在"真的有事要画"的时候初始化：空状态不该先付一遍网格引擎的启动成本，
@@ -2524,6 +2654,8 @@ export function App(): JSX.Element {
   }, [grid, activeFilters, effectiveFilters, filterHidden]);
 
   useEffect(() => {
+    // 搜索跳转的 nonce 只用来强制这一轮再跑一次（目标 sheet 本来就是当前表时 activeSheet 不变）。
+    void searchJumpNonce;
     const adapter = adapterRef.current;
     if (adapter === null || projectGrid === null) return;
     // 缩放**先**交给适配器，再投影：这一轮若重建工作簿，重建内部用的就是刚贴过去的比例；
@@ -2549,7 +2681,7 @@ export function App(): JSX.Element {
     const first = firstVisibleDataRow(projectGrid);
     if (first === null) return;
     adapter.selectCell(first, Math.min(current.col, Math.max(projectGrid.columnCount - 1, 0)));
-  }, [projectGrid, activeSheet, activeZoom]);
+  }, [projectGrid, activeSheet, activeZoom, searchJumpNonce]);
 
   // 查找防抖：输入停顿 120ms 后再重算命中，5000 行的表不会每敲一个字符就扫一遍。
   // Enter / Shift+Enter / 替换动作会同步重算一次（见 syncFind / replaceOne / replaceAll），不依赖这个定时器。
@@ -3698,6 +3830,7 @@ export function App(): JSX.Element {
       )}
 
       {quickOpen && <QuickOpen onClose={closeQuickOpen} />}
+      {searchOpen && <WorkspaceSearch onClose={closeWorkspaceSearch} onOpenHit={openSearchHit} />}
     </div>
   );
 }

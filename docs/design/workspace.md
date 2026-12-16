@@ -2,7 +2,7 @@
 
 > 状态：已实现（2026-12-16）。决策记录见 ADR-020。
 > 本轮只做「侧边栏目录树 + 从树打开」；`Ctrl+P` 快速打开见 [`quick-open.md`](quick-open.md)（ADR-021）。
-> 跨工作簿搜索内容仍未做。
+> 跨工作簿搜索内容见 [`workspace-search.md`](workspace-search.md)（ADR-022）。
 
 ## 1. 目标
 
