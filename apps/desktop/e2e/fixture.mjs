@@ -9,7 +9,7 @@
  *   B2 = 史莱姆；D 列专门放"看起来一样、类型不一样"的三个格：
  *   `001`（数字）、`1.50`（数字）、`"123"`（文本）。
  */
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { numberCell, textCell } from '@sheetdown/model';
@@ -1460,6 +1460,58 @@ export async function createZoomFixtureWorkbook(name = 'zoom-book') {
     },
     async dataText() {
       return readFile(files.data, 'utf8');
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
+ * 工作区目录树 e2e 的夹具：一棵有多层目录、多个 workbook、还要被跳过项的项目树。
+ *
+ * ```
+ * project/
+ *   alpha/            workbook（sheet: alpha-data）
+ *   plain/            普通目录（空）
+ *   nested/
+ *     beta/           workbook（sheet: beta-data）
+ *     deep/
+ *       gamma/        workbook（sheet: gamma-data）—— 展开两层才看得到
+ *   notes.txt         普通文件（不应出现在树里）
+ *   .git/fake-book/   workbook，但整个 .git 要跳过
+ *   node_modules/…    同上
+ *   .trash/…          同上
+ *   .hidden/…         同上
+ * ```
+ */
+export async function createWorkspaceFixture() {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-workspace-e2e-'));
+  const workspace = path.join(root, 'project');
+  const storage = createFileSystemStorage();
+
+  const writeBook = (dir, sheet, value) =>
+    writeWorkbook(storage, path.join(workspace, dir), {
+      sheets: [{ name: sheet, rows: [row('kind', 'value'), row('fixture', value)] }],
+    });
+
+  await mkdir(workspace, { recursive: true });
+  await writeBook('alpha', 'alpha-data', 'alpha');
+  await mkdir(path.join(workspace, 'plain'), { recursive: true });
+  await mkdir(path.join(workspace, 'nested', 'deep'), { recursive: true });
+  await writeBook('nested/beta', 'beta-data', 'beta');
+  await writeBook('nested/deep/gamma', 'gamma-data', 'gamma');
+  await writeFile(path.join(workspace, 'notes.txt'), 'not a workbook\n', 'utf8');
+
+  for (const skipped of ['.git', 'node_modules', '.trash', '.hidden']) {
+    await writeBook(path.join(skipped, 'fake-book'), 'fake-data', skipped);
+  }
+
+  return {
+    root,
+    workspace,
+    async createBook(name, sheet, value) {
+      await writeBook(name, sheet, value);
     },
     async cleanup() {
       await rm(root, { recursive: true, force: true });

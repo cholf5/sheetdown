@@ -1,21 +1,29 @@
 /**
- * 用户设置（目前只有界面语言）。
+ * 用户设置（界面语言 + 上次打开的工作区）。
  *
  * 落一份 JSON 在 `app.getPath('userData')` 下（路径由调用方传入：这个模块不 import electron，
  * 单测直接拿临时目录真跑）。与最近列表同一条纪律：
  * 1. 原子写：临时文件 + rename，中途失败不会留下半份 JSON；
- * 2. 读坏了（不是 JSON / 形状不对 / locale 不认识）当没有设置——设置坏掉不该让应用起不来；
+ * 2. 读坏了（不是 JSON / 形状不对 / locale 不认识 / 工作区不是绝对路径）当没有设置——
+ *    设置坏掉不该让应用起不来；
  * 3. 只写 userData，绝不写进 workbook 目录。
  */
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isLocale, type Locale } from '../shared/i18n/index.js';
+import { type PathCaseMode, pathCaseModeFor, recentKey } from './recent.js';
 
 export const SETTINGS_FILE_NAME = 'settings.json';
+/** 最近工作区最多记 10 个；第 1 个就是启动时恢复的那个。 */
+export const RECENT_WORKSPACES_LIMIT = 10;
 
 export interface AppSettings {
   readonly version: 1;
   readonly locale?: Locale;
+  /** 上次打开的工作区（启动时自动恢复；不会自动打开里面的 workbook） */
+  readonly workspace?: string;
+  /** 最近工作区（最新在前）；当前工作区永远排第一 */
+  readonly recentWorkspaces?: readonly string[];
 }
 
 export interface SettingsStore {
@@ -27,12 +35,61 @@ export interface SettingsStore {
   load(): Promise<void>;
   /** 写入界面语言设置并落盘，返回新设置。 */
   setLocale(locale: Locale): Promise<AppSettings>;
+  /** 记下这次打开的工作区（同时更新最近列表），原子写盘。 */
+  setWorkspace(dir: string): Promise<AppSettings>;
 }
 
-function sanitize(raw: unknown): AppSettings {
+export interface SettingsStoreOptions {
+  /** 判重的大小写策略；生产不传，按当前平台。 */
+  readonly caseMode?: PathCaseMode;
+}
+
+function sanitizeWorkspace(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.trim() === '' || !path.isAbsolute(raw)) return null;
+  return path.resolve(raw);
+}
+
+function sanitizeRecentWorkspaces(
+  raw: unknown,
+  current: string | null,
+  mode: PathCaseMode,
+): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const push = (value: string): void => {
+    const resolved = path.resolve(value);
+    const key = recentKey(resolved, mode);
+    if (seen.has(key) || result.length >= RECENT_WORKSPACES_LIMIT) return;
+    seen.add(key);
+    result.push(resolved);
+  };
+
+  if (current !== null) push(current);
+  if (Array.isArray(raw)) {
+    for (const value of raw) {
+      if (typeof value !== 'string' || !path.isAbsolute(value)) continue;
+      push(value);
+    }
+  }
+  return result;
+}
+
+function sanitize(raw: unknown, mode: PathCaseMode): AppSettings {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { version: 1 };
-  const locale = (raw as { locale?: unknown }).locale;
-  return isLocale(locale) ? { version: 1, locale } : { version: 1 };
+  const record = raw as {
+    readonly locale?: unknown;
+    readonly workspace?: unknown;
+    readonly recentWorkspaces?: unknown;
+  };
+  const locale = isLocale(record.locale) ? record.locale : null;
+  const workspace = sanitizeWorkspace(record.workspace);
+  const recentWorkspaces = sanitizeRecentWorkspaces(record.recentWorkspaces, workspace, mode);
+  return {
+    version: 1,
+    ...(locale === null ? {} : { locale }),
+    ...(workspace === null ? {} : { workspace }),
+    ...(recentWorkspaces.length === 0 ? {} : { recentWorkspaces }),
+  };
 }
 
 /** 临时文件 + rename：要么看到旧内容，要么看到完整的新内容。 */
@@ -50,9 +107,13 @@ async function atomicWriteJson(file: string, payload: string): Promise<void> {
   }
 }
 
-export function createSettingsStore(file: string): SettingsStore {
+export function createSettingsStore(
+  file: string,
+  options: SettingsStoreOptions = {},
+): SettingsStore {
+  const mode = options.caseMode ?? pathCaseModeFor();
   let settings: AppSettings = { version: 1 };
-  /** 串行化写盘：连续两次 setLocale 时，落盘顺序与内存顺序一致。 */
+  /** 串行化写盘：连续两次写入时，落盘顺序与内存顺序一致。 */
   let queue: Promise<void> = Promise.resolve();
 
   const persist = (next: AppSettings): Promise<void> => {
@@ -76,14 +137,29 @@ export function createSettingsStore(file: string): SettingsStore {
         return;
       }
       try {
-        settings = sanitize(JSON.parse(text));
+        settings = sanitize(JSON.parse(text), mode);
       } catch {
         settings = { version: 1 };
       }
     },
 
     async setLocale(locale: Locale): Promise<AppSettings> {
-      settings = { version: 1, locale };
+      // 只换语言键，工作区记录原样保留（两者住在同一个文件里）。
+      settings = { ...settings, locale };
+      await persist(settings);
+      return settings;
+    },
+
+    async setWorkspace(dir: string): Promise<AppSettings> {
+      const resolved = path.resolve(dir);
+      const key = recentKey(resolved, mode);
+      const recentWorkspaces = [
+        resolved,
+        ...(settings.recentWorkspaces ?? []).filter(
+          (candidate) => recentKey(candidate, mode) !== key,
+        ),
+      ].slice(0, RECENT_WORKSPACES_LIMIT);
+      settings = { ...settings, workspace: resolved, recentWorkspaces };
       await persist(settings);
       return settings;
     },

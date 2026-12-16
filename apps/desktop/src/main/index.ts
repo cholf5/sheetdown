@@ -23,7 +23,14 @@ import {
   ReconcileChoiceError,
   unitKey,
 } from '@sheetdown/workbook';
-import { app, BrowserWindow, ipcMain, Menu, type MenuItemConstructorOptions } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  ipcMain,
+  Menu,
+  type MenuItemConstructorOptions,
+} from 'electron';
 import {
   COMMAND_ID,
   COMMANDS,
@@ -58,6 +65,10 @@ import {
   type TabList,
   type ViewState,
   type WorkbookSnapshot,
+  type WorkspaceChildrenOutcome,
+  type WorkspaceOpenBookOutcome,
+  type WorkspacePickOutcome,
+  type WorkspaceState,
 } from '../shared/ipc.js';
 import { createDialogs, type Dialogs } from './dialogs.js';
 import { checkBlockedMessage, exportBytesFromSnapshot, suggestedXlsxPath } from './export-xlsx.js';
@@ -77,6 +88,7 @@ import {
 } from './session.js';
 import { createSettingsStore, SETTINGS_FILE_NAME } from './settings.js';
 import { createUpdateRuntime, registerUpdaterIpc } from './update-runtime.js';
+import { createWorkspaceService, isWorkbookDir, workspaceKey } from './workspace.js';
 
 const isMac = process.platform === 'darwin';
 const dialogs: Dialogs = createDialogs();
@@ -112,6 +124,22 @@ const tabByDir = new Map<string, TabId>();
 const viewStates = new Map<TabId, ViewState>();
 const windows = new Set<BrowserWindow>();
 
+/**
+ * 工作区（一个目录）与它的目录树监听。只读：服务只 readdir / stat / watch，
+ * 不写工作区里的任何文件。启动时由 `whenReady` 把设置里的上次工作区恢复进去。
+ */
+const workspace = createWorkspaceService({
+  persist: (dir) => settings.setWorkspace(dir),
+  onChanged: (state) => broadcastWorkspace(state),
+});
+
+/** 工作区变了就推给所有窗口；树是懒加载的，界面收到后会重读已展开的那几层。 */
+function broadcastWorkspace(state: WorkspaceState): void {
+  for (const win of windows) {
+    if (!win.isDestroyed()) win.webContents.send(IPC.workspaceChanged, state);
+  }
+}
+
 interface TabOrder {
   readonly order: TabId[];
   active: TabId | null;
@@ -129,8 +157,12 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * 打开去重键：绝对路径 + 平台大小写策略（与最近列表同一条口径）。
+ * Windows / macOS 上 `C:\Foo` 与 `c:\foo` 是同一个目录，不能各开一个标签。
+ */
 function dirKey(dir: string): string {
-  return path.resolve(dir);
+  return workspaceKey(dir);
 }
 
 /* ------------------------------------------------------------------ 标签 */
@@ -532,6 +564,68 @@ async function openViaDialog(win: BrowserWindow | null): Promise<OpenOutcome> {
   const dir = await dialogs.pickWorkbookDir(win);
   if (dir === null) return { status: 'canceled' };
   return (await openDir(win, dir)).outcome;
+}
+
+/* ------------------------------------------------------------------ 工作区 */
+
+/**
+ * 「打开工作区…」：选目录 → 校验 → 记住 → 换监听 → 把新状态推给所有窗口。
+ *
+ * 失败时**不动**当前工作区：坏路径只是这次打开失败，用户已经展开的树不该跟着塌掉。
+ * 菜单发起时（没有调用方接返回值）顺带说一句人话；渲染层按钮发起的由它就地显示错误。
+ */
+async function openWorkspaceViaDialog(
+  win: BrowserWindow | null,
+  options: { readonly notify: boolean },
+): Promise<WorkspacePickOutcome> {
+  if (win === null || win.isDestroyed()) {
+    return { status: 'error', message: t('error.noNewWindow') };
+  }
+  const dir = await dialogs.pickWorkspaceDir(win);
+  if (dir === null) return { status: 'canceled' };
+  if (win.isDestroyed()) {
+    return { status: 'error', message: t('error.newWindowClosed') };
+  }
+  const opened = await workspace.open(dir);
+  if (!opened.ok) {
+    if (options.notify) notice(win, 'error', opened.message);
+    return { status: 'error', message: opened.message };
+  }
+  return { status: 'ok', state: opened.state };
+}
+
+/**
+ * 从目录树打开一个 workbook：与「打开」同一条 `openDir`（按绝对路径去重、记最近列表），
+ * 只是入口不是文件框。点的时候目录已经被删掉是最常见的失败，给一句人话并把树刷新一遍。
+ */
+async function openWorkspaceWorkbook(
+  win: BrowserWindow | null,
+  target: string,
+): Promise<WorkspaceOpenBookOutcome> {
+  if (win === null || win.isDestroyed()) {
+    return { status: 'error', message: t('error.noNewWindow') };
+  }
+  const dir = path.resolve(target);
+  if (!(await directoryExists(dir))) {
+    void workspace.getState().then(broadcastWorkspace);
+    return { status: 'missing', message: t('workspace.workbookMissing', { dir }) };
+  }
+  if (!(await isWorkbookDir(dir))) {
+    return { status: 'error', message: t('workspace.notWorkbook', { dir }) };
+  }
+  const opened = await openDir(win, dir);
+  if (opened.outcome.status === 'ok') {
+    return {
+      status: 'ok',
+      tabId: opened.outcome.tabId,
+      snapshot: opened.outcome.snapshot,
+    };
+  }
+  return {
+    status: 'error',
+    message:
+      opened.outcome.status === 'canceled' ? t('notice.openCanceled') : opened.outcome.message,
+  };
 }
 
 /** 新建时的默认位置：用户的文档目录下叫 `untitled`。真正的名字由保存框里的输入决定。 */
@@ -1132,6 +1226,15 @@ function menuTemplate(): MenuItemConstructorOptions[] {
       ...(open.shortcut === null ? {} : { accelerator: open.shortcut }),
       click: () => void openViaDialog(BrowserWindow.getFocusedWindow() ?? targetWindow()),
     },
+    {
+      // 工作区是"看整个项目"的入口：与「打开 workbook」并列，但不抢它的快捷键。
+      id: 'workspace-open',
+      label: t('menu.openWorkspace'),
+      click: () => {
+        const win = BrowserWindow.getFocusedWindow() ?? targetWindow();
+        void openWorkspaceViaDialog(win, { notify: true });
+      },
+    },
     recentSubmenu(),
     {
       id: importXlsx.id,
@@ -1429,6 +1532,47 @@ ipcMain.handle(
   },
 );
 
+/* ------------------------------------------------------------------ 工作区 */
+
+ipcMain.handle(IPC.workspaceGet, (): Promise<WorkspaceState> => workspace.getState());
+
+ipcMain.handle(
+  IPC.workspacePick,
+  (event): Promise<WorkspacePickOutcome> =>
+    openWorkspaceViaDialog(BrowserWindow.fromWebContents(event.sender), { notify: false }),
+);
+
+ipcMain.handle(IPC.workspaceList, (_event, dir: unknown): Promise<WorkspaceChildrenOutcome> => {
+  if (typeof dir !== 'string' || dir.trim() === '') {
+    return Promise.resolve({
+      status: 'error',
+      code: 'outside',
+      message: t('workspace.invalidPath'),
+    });
+  }
+  return workspace.list(dir);
+});
+
+ipcMain.handle(
+  IPC.workspaceOpenWorkbook,
+  (event, target: unknown): Promise<WorkspaceOpenBookOutcome> => {
+    if (typeof target !== 'string' || target.trim() === '') {
+      return Promise.resolve({ status: 'error', message: t('workspace.invalidPath') });
+    }
+    return openWorkspaceWorkbook(BrowserWindow.fromWebContents(event.sender), target);
+  },
+);
+
+ipcMain.handle(IPC.workspaceCopyPath, (_event, target: unknown): boolean => {
+  if (typeof target !== 'string' || target === '') return false;
+  try {
+    clipboard.writeText(target);
+    return true;
+  } catch {
+    return false;
+  }
+});
+
 ipcMain.handle(IPC.reload, (_event, tab: unknown): Promise<OpenOutcome> => {
   const tabId = tabIdOf(tab);
   if (tabId === null) {
@@ -1585,6 +1729,8 @@ void app.whenReady().then(async () => {
   // 先读最近列表与设置再定语言、建菜单：读坏了都当默认值（`load()` 自己兜底），不影响启动。
   await recent.load();
   await settings.load();
+  // 上次的工作区只恢复目录树，**不自动打开任何 workbook**：启动后仍然停在欢迎 / 空状态。
+  workspace.restore(settings.current().workspace ?? null);
   setLocale(
     resolveLocale({
       env: process.env.SHEETDOWN_LOCALE,
@@ -1606,4 +1752,9 @@ void app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
   if (!isMac) app.quit();
+});
+
+// 监听句柄要显式关掉：Windows 上不关会让进程多留一小会儿（测试里尤其明显）。
+app.on('will-quit', () => {
+  workspace.close();
 });

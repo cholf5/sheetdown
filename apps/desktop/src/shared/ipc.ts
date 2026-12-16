@@ -69,6 +69,18 @@ export const IPC = {
   recentRemove: 'sheetdown:recent-remove',
   /** 主进程推送最近列表变化（打开 / 新建 / 导入 / 移除之后） */
   recentChanged: 'sheetdown:recent-changed',
+  /** 渲染层拉当前工作区（启动时用；主进程按设置里的上次工作区自动恢复） */
+  workspaceGet: 'sheetdown:workspace-get',
+  /** 渲染层请求打开工作区（弹目录框），返回 WorkspacePickOutcome */
+  workspacePick: 'sheetdown:workspace-pick',
+  /** 渲染层点开目录树里的一个目录，按需读它的直接子项 */
+  workspaceList: 'sheetdown:workspace-list',
+  /** 渲染层点开目录树里的 workbook（按绝对路径去重，已开则激活） */
+  workspaceOpenWorkbook: 'sheetdown:workspace-open-workbook',
+  /** 渲染层把某个节点的路径写进剪贴板（只读，不碰工作区） */
+  workspaceCopyPath: 'sheetdown:workspace-copy-path',
+  /** 主进程推送工作区内容变化（打开 / 刷新 / fs.watch） */
+  workspaceChanged: 'sheetdown:workspace-changed',
   /** 渲染层请求重新加载当前 workbook，返回 OpenOutcome */
   reload: 'sheetdown:reload',
   /** 渲染层交上来的一笔事务（一次用户动作），返回 ApplyOutcome */
@@ -178,6 +190,60 @@ export interface RecentItem {
   readonly openedAt: string;
   readonly exists: boolean;
 }
+
+/* ------------------------------------------------------------------ 工作区 */
+
+/**
+ * 目录树里的一个节点。
+ *
+ * `isWorkbook` 的判据只有一个：这个目录里有 `index.sd`。是 workbook 就是**叶子**
+ * （点击 = 打开标签，不再往下展开）。没有 `isWorkbook` 的目录才可展开。
+ */
+export interface WorkspaceNode {
+  /** 绝对路径（主进程 path.resolve 过的根之下） */
+  readonly path: string;
+  readonly name: string;
+  readonly isWorkbook: boolean;
+}
+
+/**
+ * 工作区根目录的状态。
+ *
+ * `missing` / `not-directory` / `unreadable` 都带原路径：界面要告诉用户**哪个**目录出了什么问题，
+ * 而不是只显示一句"打开失败"。`watching` 是 `fs.watch` 此刻能不能用（不能用不崩，只提示手刷）。
+ */
+export type WorkspaceStatus = 'ok' | 'missing' | 'not-directory' | 'unreadable';
+
+export interface WorkspaceState {
+  /** 当前工作区；没有打开过工作区时为 `null` */
+  readonly path: string | null;
+  readonly status: WorkspaceStatus;
+  /** 根目录的直接子项（懒加载：更深的一层要单独请求） */
+  readonly children: readonly WorkspaceNode[];
+  /** 主进程的目录监听是否在工作；`false` 时界面提示"改动后点刷新" */
+  readonly watching: boolean;
+}
+
+/** 一次"打开工作区"的结果。 */
+export type WorkspacePickOutcome =
+  | { readonly status: 'ok'; readonly state: WorkspaceState }
+  | { readonly status: 'canceled' }
+  | { readonly status: 'error'; readonly message: string };
+
+/** 读取目录树一层的结果。 */
+export type WorkspaceChildrenOutcome =
+  | { readonly status: 'ok'; readonly nodes: readonly WorkspaceNode[] }
+  | {
+      readonly status: 'error';
+      readonly code: 'missing' | 'not-directory' | 'unreadable' | 'outside';
+      readonly message: string;
+    };
+
+/** 从目录树打开一个 workbook 的结果；`missing` = 点击时目录已经不在了。 */
+export type WorkspaceOpenBookOutcome =
+  | { readonly status: 'ok'; readonly tabId: TabId; readonly snapshot: WorkbookSnapshot }
+  | { readonly status: 'missing'; readonly message: string }
+  | { readonly status: 'error'; readonly message: string };
 
 /**
  * 一次"新建 workbook"的结果。
@@ -398,6 +464,18 @@ export interface SheetdownApi {
   openRecent(path: string): Promise<RecentOpenOutcome>;
   /** 从最近列表移除一项（只删记录，不碰磁盘），返回新列表 */
   removeRecent(path: string): Promise<readonly RecentItem[]>;
+  /** 当前工作区（启动时自动恢复上次那个；不会自动打开任何 workbook） */
+  getWorkspace(): Promise<WorkspaceState>;
+  /** 选一个目录作为工作区（设置里记一笔，成功后主进程推 `workspaceChanged`） */
+  pickWorkspace(): Promise<WorkspacePickOutcome>;
+  /** 懒加载：读一个目录的直接子项（只能读当前工作区之内的目录） */
+  listWorkspaceChildren(dir: string): Promise<WorkspaceChildrenOutcome>;
+  /** 从目录树打开 workbook（走与「打开」相同的去重 / 最近列表路径） */
+  openWorkspaceWorkbook(dir: string): Promise<WorkspaceOpenBookOutcome>;
+  /** 把路径写进系统剪贴板；只读，不碰工作区里的文件 */
+  copyWorkspacePath(target: string): Promise<boolean>;
+  /** 工作区变了（打开 / 刷新 / fs.watch）；返回取消订阅的函数 */
+  onWorkspaceChanged(listener: (state: WorkspaceState) => void): () => void;
   reload(tabId: TabId): Promise<OpenOutcome>;
   /** 提交一笔事务（一次用户动作）。`true` = 收下了，`false` 或 `rejected` = 快照没变 */
   apply(tabId: TabId, transaction: Transaction): Promise<ApplyOutcome>;

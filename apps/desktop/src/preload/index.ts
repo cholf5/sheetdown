@@ -34,6 +34,10 @@ import {
   type TabId,
   type TabList,
   type WorkbookSnapshot,
+  type WorkspaceChildrenOutcome,
+  type WorkspaceOpenBookOutcome,
+  type WorkspacePickOutcome,
+  type WorkspaceState,
 } from '../shared/ipc.js';
 import type { UpdateState } from '../shared/updater.js';
 
@@ -52,6 +56,14 @@ const api: SheetdownApi = {
     ipcRenderer.invoke(IPC.recentOpen, path) as Promise<RecentOpenOutcome>,
   removeRecent: (path: string) =>
     ipcRenderer.invoke(IPC.recentRemove, path) as Promise<readonly RecentItem[]>,
+  getWorkspace: () => ipcRenderer.invoke(IPC.workspaceGet) as Promise<WorkspaceState>,
+  pickWorkspace: () => ipcRenderer.invoke(IPC.workspacePick) as Promise<WorkspacePickOutcome>,
+  listWorkspaceChildren: (dir: string) =>
+    ipcRenderer.invoke(IPC.workspaceList, dir) as Promise<WorkspaceChildrenOutcome>,
+  openWorkspaceWorkbook: (dir: string) =>
+    ipcRenderer.invoke(IPC.workspaceOpenWorkbook, dir) as Promise<WorkspaceOpenBookOutcome>,
+  copyWorkspacePath: (target: string) =>
+    ipcRenderer.invoke(IPC.workspaceCopyPath, target) as Promise<boolean>,
   reload: (tabId: TabId) => ipcRenderer.invoke(IPC.reload, tabId) as Promise<OpenOutcome>,
   apply: (tabId: TabId, transaction: Transaction) =>
     ipcRenderer.invoke(IPC.apply, tabId, transaction) as Promise<ApplyOutcome>,
@@ -99,6 +111,13 @@ const api: SheetdownApi = {
     ipcRenderer.on(IPC.recentChanged, handler);
     return () => {
       ipcRenderer.removeListener(IPC.recentChanged, handler);
+    };
+  },
+  onWorkspaceChanged: (listener) => {
+    const handler = (_event: unknown, state: WorkspaceState): void => listener(state);
+    ipcRenderer.on(IPC.workspaceChanged, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.workspaceChanged, handler);
     };
   },
   onNotice: (listener) => {

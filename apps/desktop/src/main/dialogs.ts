@@ -19,6 +19,8 @@ import { t } from '../shared/i18n/index.js';
 export interface Dialogs {
   /** 用户取消返回 `null`（不是空串，也不是异常）。 */
   pickWorkbookDir(parent: BrowserWindow | null): Promise<string | null>;
+  /** 选一个目录当作工作区（里面可以直接或间接放多个 workbook）。 */
+  pickWorkspaceDir(parent: BrowserWindow | null): Promise<string | null>;
   /**
    * 新建 workbook 的位置：用"另存为"式对话框让用户选父目录并输入目录名。
    *
@@ -43,6 +45,12 @@ export interface Dialogs {
 // 对话框的文字在每次弹出时按当前界面语言现取：菜单里切了语言，下一次弹框就是新语言。
 const workbookOptions = (): OpenDialogOptions => ({
   title: t('dialog.workbook.openTitle'),
+  buttonLabel: t('dialog.btnOpen'),
+  properties: ['openDirectory'],
+});
+
+const workspaceOptions = (): OpenDialogOptions => ({
+  title: t('dialog.workspace.openTitle'),
   buttonLabel: t('dialog.btnOpen'),
   properties: ['openDirectory'],
 });
@@ -73,6 +81,16 @@ export function createDialogs(): Dialogs {
   return {
     async pickWorkbookDir(parent: BrowserWindow | null): Promise<string | null> {
       const options = workbookOptions();
+      const result =
+        parent === null
+          ? await dialog.showOpenDialog(options)
+          : await dialog.showOpenDialog(parent, options);
+      if (result.canceled) return null;
+      return result.filePaths[0] ?? null;
+    },
+
+    async pickWorkspaceDir(parent: BrowserWindow | null): Promise<string | null> {
+      const options = workspaceOptions();
       const result =
         parent === null
           ? await dialog.showOpenDialog(options)

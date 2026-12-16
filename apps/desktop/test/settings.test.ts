@@ -67,4 +67,76 @@ describe('createSettingsStore', () => {
     await store.setLocale('en');
     expect(await readdir(root)).toEqual(['profile']);
   });
+
+  it('setWorkspace 记路径与最近列表；随后 setLocale 不丢工作区', async () => {
+    const store = createSettingsStore(file, { caseMode: 'insensitive' });
+    await store.load();
+
+    const first = path.join(root, 'Projects', 'Alpha');
+    const second = path.join(root, 'Projects', 'Beta');
+    await store.setWorkspace(first);
+    const settings = await store.setWorkspace(second);
+    expect(settings.workspace).toBe(second);
+    expect(settings.recentWorkspaces).toEqual([second, first]);
+
+    await store.setLocale('en');
+
+    const reopened = createSettingsStore(file, { caseMode: 'insensitive' });
+    await reopened.load();
+    expect(reopened.current()).toEqual({
+      version: 1,
+      locale: 'en',
+      workspace: second,
+      recentWorkspaces: [second, first],
+    });
+  });
+
+  it('最近工作区按平台大小写去重，且最多 10 条', async () => {
+    const store = createSettingsStore(file, { caseMode: 'insensitive' });
+    await store.load();
+
+    await store.setWorkspace(path.join(root, 'ETL'));
+    const deduped = await store.setWorkspace(path.join(root, 'etl'));
+    expect(deduped.recentWorkspaces).toEqual([path.resolve(path.join(root, 'etl'))]);
+
+    for (let index = 0; index < 12; index += 1) {
+      await store.setWorkspace(path.join(root, `book-${index}`));
+    }
+    expect(store.current().recentWorkspaces).toHaveLength(10);
+    expect(store.current().workspace).toBe(path.join(root, 'book-11'));
+  });
+
+  it('读设置时丢掉相对路径与坏条目；当前工作区排第一', async () => {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(
+      file,
+      JSON.stringify({
+        version: 1,
+        workspace: path.join(root, 'Current'),
+        recentWorkspaces: [
+          path.join(root, 'Other'),
+          path.join(root, 'current'),
+          'relative/path',
+          42,
+        ],
+      }),
+      'utf8',
+    );
+
+    const store = createSettingsStore(file, { caseMode: 'insensitive' });
+    await store.load();
+    expect(store.current().workspace).toBe(path.join(root, 'Current'));
+    expect(store.current().recentWorkspaces).toEqual([
+      path.join(root, 'Current'),
+      path.join(root, 'Other'),
+    ]);
+
+    await writeFile(
+      file,
+      JSON.stringify({ version: 1, workspace: 'relative', recentWorkspaces: ['nope', 7] }),
+      'utf8',
+    );
+    await store.load();
+    expect(store.current()).toEqual({ version: 1 });
+  });
 });

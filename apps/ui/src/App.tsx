@@ -140,6 +140,7 @@ import {
   type LineCommandRequest,
   type SheetdownSelection,
 } from './univer/adapter';
+import { WorkspaceTree } from './WorkspaceTree';
 
 /**
  * 界面里的提示文案：存"词表键 + 参数"而不是当场拼好的字符串。
@@ -2839,6 +2840,7 @@ export function App(): JSX.Element {
             ),
           )}
         </nav>
+        <WorkspaceTree />
       </aside>
 
       <main className="main">

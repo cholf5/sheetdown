@@ -22,12 +22,13 @@ body {
   min-width: 320px;
 }
 
-/* 侧栏：窄屏时收窄，仍然可点 */
+/* 侧栏：窄屏时收窄，仍然可点。上下两栏（sheet 列表 / 工作区树）各自滚动。 */
 .sidebar {
   display: flex;
   flex-direction: column;
   width: clamp(132px, 18vw, 220px);
   flex: 0 0 auto;
+  min-height: 0;
   border-right: 1px solid #e4e7eb;
   background: #fafbfc;
 }
@@ -65,9 +66,161 @@ body {
 .sheets {
   display: flex;
   flex-direction: column;
+  flex: 1 1 38%;
+  min-height: 48px;
   gap: 2px;
   padding: 8px;
   overflow-y: auto;
+}
+
+/* 工作区树：侧栏下半，和 sheet 列表同时可见；两层各自滚动。 */
+.workspace-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 62%;
+  min-height: 64px;
+  border-top: 1px solid #e4e7eb;
+  overflow: hidden;
+}
+
+.workspace-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 0 0 auto;
+  gap: 6px;
+  padding: 8px 10px 4px;
+}
+
+.workspace-title {
+  color: #6b7280;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.workspace-head-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.workspace-icon {
+  min-width: 22px;
+  padding: 1px 5px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.workspace-path {
+  flex: 0 0 auto;
+  padding: 0 10px 4px;
+  color: #8a94a6;
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-tree {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0 6px 8px;
+  overflow: auto;
+}
+
+.workspace-node-block {
+  display: flex;
+  flex-direction: column;
+}
+
+.workspace-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+  border-radius: 5px;
+}
+
+.workspace-row:hover {
+  background: #eef1f4;
+}
+
+.workspace-toggle {
+  flex: 0 0 auto;
+  width: 16px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #6b7280;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.workspace-glyph {
+  flex: 0 0 auto;
+  width: 16px;
+  color: #6b7280;
+  font-size: 11px;
+  text-align: center;
+}
+
+.workspace-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-children {
+  display: flex;
+  flex-direction: column;
+}
+
+.workspace-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 4px;
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.workspace-empty p {
+  margin: 0;
+}
+
+.workspace-hint {
+  margin: 4px;
+  color: #8a94a6;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.workspace-error {
+  margin: 4px;
+  color: #a4262c;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.workspace-feedback {
+  margin: 0 10px 4px;
+  color: #166534;
+  font-size: 11px;
+}
+
+.workspace-menu {
+  min-width: 160px;
 }
 
 /* 表列表的标题行：左边一个小标题，右边一个"新建表" */
