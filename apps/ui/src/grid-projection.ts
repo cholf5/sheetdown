@@ -5,13 +5,14 @@
  * 1. 只吃快照类型，不认识 codec、不认识 `data.tsv` 的语法——这里没有一个字节的解析。
  * 2. 只有 `toGrid`；`fromGrid` 要等编辑回路，这轮没有。
  * 3. 单元格带**判别式**：`['number', '001']` 与 `['text', '123']` 是两种东西，哪怕显示出来
- *    一个是 `001`、一个是 `123`。类型这轮不参与渲染，但必须跟着走过投影——否则下一轮的
- *    `fromGrid` 只能靠"看起来像不像数字"去猜，那是第二条序列化路径（`data.tsv` 里
- *    `1` 与 `"1"` 字节不同，猜错就静默改数据）。
+ *    一个是 `001`、一个是 `123`。类型必须跟着走过投影——否则下一轮的 `fromGrid` 只能靠
+ *    "看起来像不像数字"去猜，那是第二条序列化路径（`data.tsv` 里 `1` 与 `"1"` 字节不同，
+ *    猜错就静默改数据）。
  */
 import {
   type Cell,
   cellValue,
+  isNumberLiteral,
   type ResolvedCellStyle,
   type ResolvedSheetStyle,
   type SheetSnapshot,
@@ -20,6 +21,21 @@ import { t } from '../../desktop/src/shared/i18n';
 
 /** `[类型, 字面量文本]`。文本取 `value`，数字取原始字面量（`001` / `1.50` 逐字保留）。 */
 export type GridCell = readonly [kind: Cell['kind'], text: string];
+
+/**
+ * 这一格交给引擎时用哪种值类型（`'number'` / `'text'`）。
+ *
+ * 模型的判别式是权威，但引擎的 `NUMBER` 会先把 `v` 读成 `Number(v)` 再显示：`0012` 会变 `12`、
+ * `+5` 会变 `5`、`1.50` 会变 `1.5`、`.5` 会变 `0.5`、`1.` 会变 `1`。投影只许改类型、不许改字面量，
+ * 所以只有"数字写法经引擎一转还是同一段文本"时才用 `NUMBER`；其余仍是 number 格（`data.tsv`
+ * 语义与保存字节不变），只是引擎里按文本落，保住逐字显示。
+ *
+ * 引擎的默认水平对齐跟着这个类型走：`NUMBER` 右对齐，其余左对齐（`apps/ui/README.md`）。
+ */
+export function engineValueKind(kind: Cell['kind'], text: string): 'number' | 'text' {
+  if (kind !== 'number' || !isNumberLiteral(text)) return 'text';
+  return String(Number(text)) === text ? 'number' : 'text';
+}
 
 /** 冻结的前 N 行 / N 列；`0` 表示不冻结。 */
 export interface GridFreeze {

@@ -110,6 +110,14 @@ test('编辑 → 脏 → Ctrl+S → 磁盘上只有那一行变了（CRLF）', a
 
   await openFixture(app, page, fixture.dir);
 
+  // 载入类型：C2=`30` 是 NUMBER（右对齐）；D2 是数字格 `001`，但引擎 NUMBER 会把它改写成
+  // `1`，所以按文本落、保住前导零；D4=`123` 本来就是文本格。
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.engineType('C2')), 'number');
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.displayValue('C2')), '30');
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.engineType('D2')), 'text');
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.displayValue('D2')), '001');
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.engineType('D4')), 'text');
+
   const opened = await fixture.data();
   assert.ok(
     physicalLines(opened).every(

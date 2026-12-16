@@ -70,8 +70,9 @@ test('打开 workbook：侧栏 / 单元格 / 诊断 / 冻结', async (t) => {
   });
   assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('B2')), '史莱姆');
   assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('B3')), '哥布林');
-  // 数字按字面量呈现（不是被格式化过的 30.00 之类）
-  assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('C2')), '30');
+  // 数字按字面量呈现（不是被格式化过的 30.00 之类）；引擎里是 NUMBER。
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('C2')), 30);
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.displayValue('C2')), '30');
 
   // 字面量与类型：显示逐字一致，类型字段没有被投影吃掉
   assert.deepEqual(

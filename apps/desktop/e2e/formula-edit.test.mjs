@@ -143,6 +143,10 @@ test('敲公式 → 保存：data.tsv 是算出来的值，formula.tsv 多一行
 
   await openWorkbook(app, page, fixture.dir);
   assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('C2')), null);
+  // 载入的数字格在引擎里是 NUMBER（右对齐），文本格是 STRING（左对齐），字面量逐字不变。
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.engineType('A2')), 'number');
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.displayValue('A2')), '100');
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.engineType('B2')), 'text');
 
   await typeInto(page, 'C2', '=A2*2');
   await page.waitForFunction(() => window.sheetdownProbe.cell('C2') === 200, null, {

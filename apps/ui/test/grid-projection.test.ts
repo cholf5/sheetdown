@@ -6,7 +6,7 @@ import {
   textCell,
 } from '@sheetdown/model';
 import { describe, expect, it } from 'vitest';
-import { type GridSource, sheetTitle, toGrid } from '../src/grid-projection';
+import { engineValueKind, type GridSource, sheetTitle, toGrid } from '../src/grid-projection';
 
 function sheet(overrides: Partial<SheetSnapshot> & { dir: string }): SheetSnapshot {
   return {
@@ -200,5 +200,27 @@ describe('toGrid', () => {
     expect(grid.draftColumns).toBe(3);
     expect(grid.columnCount).toBe(3);
     expect(grid.rows).toHaveLength(3);
+  });
+
+  it('engineValueKind：数字格用 NUMBER 只在字面量能逐字回来时', () => {
+    // 右对齐的那一类：引擎 NUMBER 读出来的文本与 data.tsv 逐字相同。
+    expect(engineValueKind('number', '50')).toBe('number');
+    expect(engineValueKind('number', '-1')).toBe('number');
+    expect(engineValueKind('number', '0.5')).toBe('number');
+    expect(engineValueKind('number', '100000000000000000000')).toBe('number');
+    expect(engineValueKind('number', '0.000001')).toBe('number');
+
+    // 数字写法但引擎一转就变样：必须留在文本里（前导零 / 正号 / 尾零 / 省位 / 精度）。
+    expect(engineValueKind('number', '0012')).toBe('text');
+    expect(engineValueKind('number', '+5')).toBe('text');
+    expect(engineValueKind('number', '1.50')).toBe('text');
+    expect(engineValueKind('number', '.5')).toBe('text');
+    expect(engineValueKind('number', '1.')).toBe('text');
+    expect(engineValueKind('number', '9007199254740993')).toBe('text');
+
+    // 文本格永远是文本，哪怕内容看起来是数字；指数写法按 spec 也是文本。
+    expect(engineValueKind('text', '50')).toBe('text');
+    expect(engineValueKind('text', '')).toBe('text');
+    expect(engineValueKind('number', '1e3')).toBe('text');
   });
 });

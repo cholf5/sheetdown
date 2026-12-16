@@ -204,7 +204,7 @@ test('非公式格不被引擎改动：先改 B2，再打开另一个含脏公�
 
   // 第二本里：公式格算成 200，非公式格一格都没被引擎碰过
   assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('B2')), 'keep');
-  assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('A2')), '100');
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('A2')), 100);
   const opened = await snapshot(page);
   const calc = opened.sheets.find((sheet) => sheet.dir === 'calc');
   assert.deepEqual(calc.data[1][1], { kind: 'text', value: 'keep' });

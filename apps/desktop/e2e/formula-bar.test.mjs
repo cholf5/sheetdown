@@ -541,15 +541,14 @@ test('拖选区间：=SUM( 之后拖 A2:B3 插入区间；提交后值算对、�
   );
   await page.keyboard.type(')');
   await page.keyboard.press('Enter');
-  // 投影到引擎的 A2/B2/A3/B3 都是**字符串**（`toWorkbookData` 一律 `t: STRING`），
-  // SUM 对区间里的文本视而不见 —— 所以和格内点选一样算出来是 0（既有用例同口径）。
-  await page.waitForFunction(() => window.sheetdownProbe.cell('C2') === 0, null, {
+  // 投影到引擎的 A2/A3 是数字（NUMBER），B2/B3 是文本；SUM 只数数字、忽略文本 —— 100 + 50 = 150。
+  await page.waitForFunction(() => window.sheetdownProbe.cell('C2') === 150, null, {
     timeout: 40_000,
   });
   await waitForFormula(page, 'C2', '=SUM(A2:B3)');
 
   await save(page);
-  assert.equal(await fixture.dataText(), 'v\tw\tnote\n100\tkeep\t0\n50\tother\n');
+  assert.equal(await fixture.dataText(), 'v\tw\tnote\n100\tkeep\t150\n50\tother\n');
   assert.equal(await fixture.formulaText(), 'C2\t=SUM(A2:B3)\n');
   const report = await checkWorkbook(createFileSystemStorage(), fixture.dir);
   assert.equal(report.summary.errors, 0, JSON.stringify(report.issues));

@@ -69,7 +69,7 @@ import {
   inputProblemIn,
   isForcedTextInput,
 } from '../grid-formula-input';
-import type { Grid } from '../grid-projection';
+import { engineValueKind, type Grid, type GridCell } from '../grid-projection';
 import type { ResizeAxis, ResizeRequest } from '../grid-resize';
 import type { StyleSelection } from '../grid-style';
 import { ZOOM_MAX_RATIO, ZOOM_MIN_RATIO } from '../grid-zoom';
@@ -230,6 +230,13 @@ export interface SheetdownProbe {
   cell(a1: string): string | number | boolean | null;
   /** 该格在**投影结果**里的类型（`'number' | 'text'`）；取不到返回 `null` */
   cellType(a1: string): 'number' | 'text' | null;
+  /**
+   * 该格在**引擎**里的实际值类型（不是投影）。e2e 用它断言投影写进引擎的 `t`：
+   * 数字格应当是 `number`（右对齐），文本格应当是 `text`（左对齐）。
+   */
+  engineType(a1: string): 'number' | 'text' | 'boolean' | 'force-string' | 'unknown' | null;
+  /** 引擎格式化后真正画出来的文本（`FRange.getDisplayValue()`）；空 / 取不到返回 `null` */
+  displayValue(a1: string): string | null;
   /**
    * 该格在 Univer 上实际生效的样式（`FRange.getCellStyle()` → `TextStyleValue.getValue()`）。
    * 没有样式返回 `null`；显式取消的格子仍有样式对象（例如 `{ bl: 0 }`）。
@@ -558,9 +565,9 @@ function toPickSheetData(grid: Grid, zoomRatio: number): Partial<IWorksheetData>
   const cellData: Record<number, Record<number, WritableCell>> = {};
   grid.rows.forEach((row, rowIndex) => {
     const line: Record<number, WritableCell> = {};
-    row.forEach(([, text], columnIndex) => {
+    row.forEach(([kind, text], columnIndex) => {
       if (text === '') return;
-      line[columnIndex] = { v: text, t: CellValueType.STRING };
+      line[columnIndex] = { v: text, t: engineTypeOf(kind, text) };
     });
     if (Object.keys(line).length > 0) cellData[rowIndex] = line;
   });
@@ -625,11 +632,11 @@ function toWorkbookData(grid: Grid, index: number, zoomRatio: number): Partial<I
   const cellData: Record<number, Record<number, WritableCell>> = {};
   grid.rows.forEach((row, rowIndex) => {
     const line: Record<number, WritableCell> = {};
-    row.forEach(([, text], columnIndex) => {
+    row.forEach(([kind, text], columnIndex) => {
       if (text === '') return;
-      // 一律按字符串落格：显示与 `data.tsv` 的字面量逐字一致。类型字段留在 `GridCell` 里
-      // 跟着走（`fromGrid` 要用），但不据此做数字格式。
-      line[columnIndex] = { v: text, t: CellValueType.STRING };
+      // 类型跟着模型的判别式走，但只在字面量经引擎 NUMBER 一转仍逐字相同时才写 NUMBER
+      // （`0012` / `+5` / `1.50` 这类写法必须留在文本里，见 `engineValueKind`）。
+      line[columnIndex] = { v: text, t: engineTypeOf(kind, text) };
     });
     if (Object.keys(line).length > 0) cellData[rowIndex] = line;
   });
@@ -726,6 +733,11 @@ function toWorkbookData(grid: Grid, index: number, zoomRatio: number): Partial<I
   };
 }
 
+/** 网格判别式 + 字面量 → 引擎要的 `t`。规则见 `engineValueKind`（字面量不许被 NUMBER 改写）。 */
+function engineTypeOf(kind: GridCell[0], text: string): CellValueType {
+  return engineValueKind(kind, text) === 'number' ? CellValueType.NUMBER : CellValueType.STRING;
+}
+
 /** Univer 的原始值 → 字面量文本。空 / `null` 一律是 `''`（= 这一格没有内容）。 */
 function literalOf(value: unknown): string {
   if (value === null || value === undefined) return '';
@@ -736,11 +748,13 @@ function matrixOf(grid: Grid): string[][] {
   return grid.rows.map((row) => row.map(([, text]) => text));
 }
 
-/** 一次写回网格的最小单位：要么给值（文本 + 类型），要么给公式源（`null` = 清掉公式）。 */
+/** 一次写回网格的最小单位：要么给值（文本 + 模型判别式），要么给公式源（`null` = 清掉公式）。 */
 interface WriteCell {
   readonly row: number;
   readonly col: number;
   readonly text?: string;
+  /** 模型里的判别式；调用方知道就带上，不知道时按文本落（绝不自作聪明把 `"50"` 写成数字）。 */
+  readonly kind?: 'text' | 'number';
   readonly formula?: string | null;
 }
 
@@ -996,6 +1010,27 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       if (shown === null || range === undefined) return null;
       const cell = shown.rows[range.getRow()]?.[range.getColumn()];
       return cell === undefined ? null : cell[0];
+    },
+    engineType(a1) {
+      const cell = univerAPI.getActiveWorkbook()?.getActiveSheet()?.getRange(a1).getCellData();
+      if (cell === null || cell === undefined) return null;
+      switch (cell.t) {
+        case CellValueType.NUMBER:
+          return 'number';
+        case CellValueType.STRING:
+          return 'text';
+        case CellValueType.BOOLEAN:
+          return 'boolean';
+        case CellValueType.FORCE_STRING:
+          return 'force-string';
+        default:
+          return 'unknown';
+      }
+    },
+    displayValue(a1) {
+      return (
+        univerAPI.getActiveWorkbook()?.getActiveSheet()?.getRange(a1).getDisplayValue() ?? null
+      );
     },
     cellStyle(a1) {
       const range = univerAPI.getActiveWorkbook()?.getActiveSheet()?.getRange(a1);
@@ -1718,6 +1753,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       readonly col: number;
       readonly formula: string;
       readonly value: string;
+      readonly kind: 'text' | 'number';
     }[],
   ): void {
     if (cells.length === 0) return;
@@ -1728,7 +1764,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     }
     const values = cells
       .filter((cell) => cell.formula === '')
-      .map((cell) => ({ row: cell.row, col: cell.col, text: cell.value }));
+      .map((cell) => ({ row: cell.row, col: cell.col, text: cell.value, kind: cell.kind }));
     if (values.length > 0) writeCells(values);
     const formulas = cells
       .filter((cell) => cell.formula !== '')
@@ -1774,6 +1810,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       readonly col: number;
       readonly formula: string;
       readonly value: string;
+      readonly kind: 'text' | 'number';
     }[] = [];
     for (const cell of plan.cells) {
       const range = sheet.getRange(cell.row, cell.col, 1, 1);
@@ -1782,6 +1819,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         col: cell.col,
         formula: range.getFormula() ?? '',
         value: literalOf(range.getValue()),
+        kind: grid.rows[cell.row]?.[cell.col]?.[0] ?? 'text',
       });
     }
 
@@ -1792,7 +1830,11 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         if (cell.kind === 'formula') {
           line[cell.col] = { f: cell.formula };
         } else if (cell.kind === 'value') {
-          line[cell.col] = { v: cell.text, t: CellValueType.STRING, f: null };
+          line[cell.col] = {
+            v: cell.text,
+            t: engineTypeOf(cell.cellKind, cell.text),
+            f: null,
+          };
         } else {
           line[cell.col] = { v: '', t: CellValueType.STRING, f: null };
         }
@@ -2443,7 +2485,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       const line = cellValue[cell.row] ?? {};
       line[cell.col] =
         cell.formula === undefined
-          ? { v: cell.text ?? '', t: CellValueType.STRING }
+          ? { v: cell.text ?? '', t: engineTypeOf(cell.kind ?? 'text', cell.text ?? '') }
           : cell.formula === null
             ? { f: null }
             : { f: cell.formula };
@@ -2461,25 +2503,32 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     const cells: WriteCell[] = [];
     values.forEach((line, row) => {
       line.forEach((text, col) => {
-        cells.push({ row, col, text });
+        cells.push({ row, col, text, kind: kindAt(row, col) });
       });
     });
     writeCells(cells);
+  }
+
+  /** 当前投影里某一格的模型判别式；草稿区 / 表外按文本算（不会把未知的 `"50"` 当数字）。 */
+  function kindAt(row: number, col: number): 'text' | 'number' {
+    return shown?.rows[row]?.[col]?.[0] ?? 'text';
   }
 
   /**
    * 只写**真的变了**的那几块（`diffEdits` 的结果）。
    *
    * 为什么不整份写：整块 `setValues` 会把没变的格子也重写一遍，于是"用户刚敲进去的数字"
-   * 会被我们自己的写回改成文本格（`{v, t: STRING}`）——界面上看到的是 `50` 变成 `'50'`。
-   * 值没变就不该碰它，这条对公式格更重要（整块写会把格子上的 `f` 抹掉，只能靠 `healFormulas` 补）。
+   * 会被我们自己的写回按另一套类型落格（界面上的对齐跟着变）——值没变就不该碰它。
+   * 这条对公式格更重要（整块写会把格子上的 `f` 抹掉，只能靠 `healFormulas` 补）。
    */
   function writeEdits(edits: readonly GridEdit[]): void {
     const cells: WriteCell[] = [];
     for (const edit of edits) {
       edit.values.forEach((line, rowOffset) => {
         line.forEach((text, colOffset) => {
-          cells.push({ row: edit.row + rowOffset, col: edit.col + colOffset, text });
+          const row = edit.row + rowOffset;
+          const col = edit.col + colOffset;
+          cells.push({ row, col, text, kind: kindAt(row, col) });
         });
       });
     }
@@ -2487,7 +2536,14 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   }
 
   function restoreCells(cells: readonly { row: number; col: number; text: string }[]): void {
-    writeCells(cells.map((cell) => ({ row: cell.row, col: cell.col, text: cell.text })));
+    writeCells(
+      cells.map((cell) => ({
+        row: cell.row,
+        col: cell.col,
+        text: cell.text,
+        kind: kindAt(cell.row, cell.col),
+      })),
+    );
   }
 
   /**
@@ -2999,9 +3055,9 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     const next = sized(matrixOf(grid), renderedRows(grid), renderedColumns(grid));
     // 只对**数据范围**判变化、也只写**真的变了**的那几块：草稿区不是数据，
     // 没变的格子也不该被重写一遍（重写会改掉格子类型、抹掉 `f`，只为了写出同一份文本）。
-    // 字面量相同、引擎类型不同（用户刚敲的数字是 NUMBER，快照是 number）时同样不补写：
-    // 引擎类型只影响 Univer 的默认水平对齐（见 apps/ui/README.md 的「投影」一节），而按类型
-    // 补写会把刚敲的数字立刻改成文本、改掉同一会话里的公式取数（SUM 忽略文本），得不偿失。
+    // 字面量相同、引擎类型不同时同样不补写：允许的差异只有「非规范数字写法按文本落」
+    // （`0012` / `1.50` 这类，见 `engineValueKind`）。按类型补写会重写用户没改的格子，
+    // 还会把类型抖动带进公式取数（SUM 忽略文本），得不偿失。
     // 公式格的值不回写：引擎算出的结果可能比这份快照新（源刚落地 / 重算结果还没吸收）。
     const edits = withoutFormulaCells(diffEdits(readValues(), dataPart(grid, next)), grid.formulas);
     baseline = next;
