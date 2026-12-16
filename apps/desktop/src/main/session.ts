@@ -30,6 +30,7 @@ import type {
   MergeChoices,
   MergeResult,
   ResolvedSheetStyle,
+  ReviewModel,
   SaveResult,
   SheetSnapshot,
   Transaction,
@@ -43,7 +44,7 @@ import {
   joinPath,
   openDocument,
 } from '@sheetdown/workbook';
-import type { SaveSummary, WorkbookSnapshot } from '../shared/ipc.js';
+import type { DraftInfo, SaveSummary, WorkbookSnapshot } from '../shared/ipc.js';
 import { type HistoryCounts, UndoHistory } from './history.js';
 import { LiveDiagnostics } from './live-diagnostics.js';
 
@@ -67,6 +68,13 @@ export interface WorkbookSession {
   liveCheck: SnapshotCheckCache;
   /** 上一次内存诊断对应的快照：按 `SheetSnapshot` 的对象身份比出改动的表 */
   liveBase: DocumentSnapshot | null;
+  /**
+   * 磁盘上那份"待恢复的崩溃草稿"（没有就是 `null`）。
+   *
+   * 只由主进程的 `DraftService` 写：打开时发现"草稿比磁盘新"就把它挂上，恢复 / 丢弃 / 保存 /
+   * 用户开始新编辑时清掉。它只是**横幅的输入**，不是文档状态——不会自己改快照、不写盘。
+   */
+  draftNotice: DraftInfo | null;
   /** 每次事务 / 保存 / 重载之后重建；主进程是唯一写它的人 */
   payload: WorkbookSnapshot;
 }
@@ -107,6 +115,7 @@ function payloadOf(
   diskCheck: CheckReport,
   liveIssues: readonly WorkbookIssue[],
   history: HistoryCounts,
+  draft: DraftInfo | null,
 ): WorkbookSnapshot {
   const snapshot = document.snapshot();
   const sheets = sortedSheets(snapshot);
@@ -138,6 +147,7 @@ function payloadOf(
     dirty,
     reservedSheetDirs: [...reserved].sort(),
     history,
+    draft,
   };
 }
 
@@ -207,11 +217,19 @@ export async function loadSession(dir: string): Promise<WorkbookSession> {
     diskCheck: check,
     liveCheck: createSnapshotCheckCache(schemaSource),
     liveBase: null,
+    draftNotice: null,
     payload: undefined as unknown as WorkbookSnapshot,
   };
   session.liveCheck = rebuildLiveCheck(session);
   session.liveBase = document.snapshot();
-  session.payload = payloadOf(document, dir, check, currentLiveIssues(session), history.counts());
+  session.payload = payloadOf(
+    document,
+    dir,
+    check,
+    currentLiveIssues(session),
+    history.counts(),
+    null,
+  );
   return session;
 }
 
@@ -249,6 +267,7 @@ export function applyTransaction(session: WorkbookSession, transaction: Transact
       session.diskCheck,
       currentLiveIssues(session),
       session.history.counts(),
+      session.draftNotice,
     );
   }
   return result;
@@ -265,6 +284,7 @@ export function undoSession(session: WorkbookSession): WorkbookSnapshot | null {
     session.diskCheck,
     currentLiveIssues(session),
     session.history.counts(),
+    session.draftNotice,
   );
   return session.payload;
 }
@@ -280,8 +300,55 @@ export function redoSession(session: WorkbookSession): WorkbookSnapshot | null {
     session.diskCheck,
     currentLiveIssues(session),
     session.history.counts(),
+    session.draftNotice,
   );
   return session.payload;
+}
+
+/**
+ * 只重建载荷（不改文档）：草稿横幅的挂上 / 收起走这里。
+ *
+ * 之所以要一个独立入口：`draftNotice` 不是 Document 的状态，但界面的横幅必须跟着它变；
+ * 其余字段（诊断 / 修订号 / dirty）一律现算。
+ */
+export function rebuildPayload(session: WorkbookSession): void {
+  session.payload = payloadOf(
+    session.document,
+    session.dir,
+    session.diskCheck,
+    currentLiveIssues(session),
+    session.history.counts(),
+    session.draftNotice,
+  );
+}
+
+/**
+ * 把一份草稿快照注入为**未保存改动**：与撤销 / 重做同一个 `restoreSnapshot`，baseline 不动。
+ * 不写盘；`dirty` 由"快照 vs baseline"重新推导。草稿横幅在这一刻收起（它已经是文档本身了）。
+ */
+export function restoreDraftSnapshot(session: WorkbookSession, snapshot: DocumentSnapshot): void {
+  session.live.cancel();
+  session.document.restoreSnapshot(snapshot);
+  session.draftNotice = null;
+  rebuildPayload(session);
+}
+
+/**
+ * 「查看差异」：临时注入草稿快照 → `review()` → **立刻换回原快照**，只把模型交出去。
+ * 全程同步，文档 / dirty / 撤销栈在返回值之后与调用前一致；不会留下"看了一眼就被恢复"的状态。
+ */
+export function reviewDraftSnapshot(
+  session: WorkbookSession,
+  snapshot: DocumentSnapshot,
+): ReviewModel {
+  const original = session.document.snapshot();
+  session.document.restoreSnapshot(snapshot);
+  try {
+    return session.document.review();
+  } finally {
+    session.document.restoreSnapshot(original);
+    rebuildPayload(session);
+  }
 }
 
 export interface SaveOutcomeDetail {
@@ -307,6 +374,7 @@ export async function refreshSession(session: WorkbookSession): Promise<Workbook
     check,
     currentLiveIssues(session),
     session.history.counts(),
+    session.draftNotice,
   );
   return session.payload;
 }

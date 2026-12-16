@@ -45,8 +45,10 @@ export {
   INDEX_FILE,
   isSheetCandidate,
   listSheetDirs,
+  MANAGED_FILES,
   META_FILE,
   type SheetRef,
+  STYLE_FILE,
 } from './sheets.js';
 export {
   baseName,

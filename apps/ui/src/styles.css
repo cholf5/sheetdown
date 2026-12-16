@@ -606,6 +606,45 @@ body {
   background: #fdf1cf;
 }
 
+/* 崩溃草稿横幅：一句人话 + 恢复 / 查看差异 / 丢弃（只在"草稿比磁盘新"时出现）。 */
+.draft-banner {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid #d8e3c4;
+  background: #f3f8e8;
+  font-size: 12px;
+  color: #3d5220;
+}
+
+.draft-banner-text {
+  flex: 1 1 320px;
+}
+
+.draft-btn {
+  padding: 2px 10px;
+  border: 1px solid #c4d4a8;
+  border-radius: 10px;
+  background: #ffffff;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.draft-btn:hover {
+  background: #eaf2da;
+}
+
+.draft-btn-quiet {
+  border-color: transparent;
+  color: #667085;
+}
+
 /* 筛选状态条：与「已隐藏」提示条同一位置，但说清它只是视图条件（不写盘）。 */
 .filter-bar {
   flex: 0 0 auto;

@@ -25,6 +25,11 @@ export interface ReviewDialogProps {
   readonly busy: boolean;
   readonly onSave: () => void;
   readonly onClose: () => void;
+  /**
+   * `review`（默认）= 保存前审阅当前改动；`draft` = 草稿 vs 磁盘的差异，
+   * 底部按钮从「保存」变成「恢复这份草稿」。同一份面板，两种用途。
+   */
+  readonly mode?: 'review' | 'draft';
 }
 
 function cellText(value: string): string {
@@ -281,18 +286,18 @@ function SheetGroup(props: { readonly group: ReviewSheetChanges }): JSX.Element 
 }
 
 export function ReviewDialog(props: ReviewDialogProps): JSX.Element {
-  const { model, busy } = props;
+  const { model, busy, mode = 'review' } = props;
   return (
     <div
       className="modal"
       data-testid="review-panel"
       role="dialog"
       aria-modal="true"
-      aria-label={t('review.aria')}
+      aria-label={mode === 'draft' ? t('draft.diffTitle') : t('review.aria')}
     >
       <div className="modal-card review-card">
         <div className="review-head">
-          <h2>{t('review.title')}</h2>
+          <h2>{mode === 'draft' ? t('draft.diffTitle') : t('review.title')}</h2>
           {model.total > 0 && (
             <span className="review-summary" data-testid="review-summary">
               {t('review.summary', { total: model.total })}
@@ -332,7 +337,7 @@ export function ReviewDialog(props: ReviewDialogProps): JSX.Element {
             disabled={busy || model.total === 0}
             onClick={props.onSave}
           >
-            {t('review.save')}
+            {mode === 'draft' ? t('draft.reviewRestore') : t('review.save')}
           </button>
         </div>
       </div>

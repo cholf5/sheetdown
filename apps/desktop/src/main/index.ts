@@ -42,6 +42,7 @@ import { getLocale, type Locale, resolveLocale, setLocale, t } from '../shared/i
 import {
   type ApplyOutcome,
   type CloseTabOutcome,
+  type DraftOutcome,
   type ExportOutcome,
   type HistoryOutcome,
   type ImportOutcome,
@@ -76,7 +77,9 @@ import {
   type WorkspaceSearchResult,
   type WorkspaceState,
 } from '../shared/ipc.js';
+import { AUTO_SAVE_DELAY_MS, AutoSave } from './autosave.js';
 import { createDialogs, type Dialogs } from './dialogs.js';
+import { createDraftService, DRAFT_DIR_NAME, type DraftFailure } from './drafts.js';
 import { checkBlockedMessage, exportBytesFromSnapshot, suggestedXlsxPath } from './export-xlsx.js';
 import { confirmImportUpdate, previewImportUpdate, targetHasIndex } from './import-update.js';
 import { defaultDirectoryName, directoryNameProblem, importXlsxToWorkbook } from './import-xlsx.js';
@@ -117,6 +120,16 @@ if (userDataOverride !== undefined && userDataOverride !== '') {
 const recent = createRecentStore(path.join(app.getPath('userData'), RECENT_FILE_NAME));
 /** 用户设置（界面语言）住在同一个 userData 下，与最近列表同级。 */
 const settings = createSettingsStore(path.join(app.getPath('userData'), SETTINGS_FILE_NAME));
+/**
+ * 崩溃草稿：只写 `userData/drafts/`，按 workbook 路径分文件。
+ * 写 / 读失败一律只记日志——草稿是旁路，不能把编辑本身拖下水。
+ */
+const drafts = createDraftService({
+  root: path.join(app.getPath('userData'), DRAFT_DIR_NAME),
+  log: (message) => console.error(message),
+});
+/** 自动保存的 2s 防抖与"失败不重试"；真正保存走 `runAutoSave`（同一条 `runSave` 路径）。 */
+const autoSave = new AutoSave({ save: (tabId) => runAutoSave(tabId) }, AUTO_SAVE_DELAY_MS);
 
 /**
  * 标签会话：`tabId → WorkbookSession`。**没有**"当前 session"——所有碰工作簿的入口先拿 tabId，
@@ -288,6 +301,8 @@ function publish(tabId: TabId): void {
   }
   sendTabs(win);
   refreshMenuState();
+  // 自动保存只由"真的脏了"的发布排窗口；`tick` 不会解除失败闸，避免死循环。
+  if (session.payload.dirty.length > 0) autoSave.tick(tabId);
 }
 
 /** 新建一个标签、绑定诊断、设为活动标签。 */
@@ -323,6 +338,8 @@ function activateTab(win: BrowserWindow, tabId: TabId): boolean {
 /** 用一份新会话替换某个标签（重新加载）：撤销栈、诊断缓存都跟着换掉。 */
 function replaceSession(tabId: TabId, session: WorkbookSession, next: WorkbookSession): void {
   session.live.unbind();
+  drafts.retire(session);
+  autoSave.cancel(tabId);
   sessions.set(tabId, next);
   tabByDir.set(dirKey(next.dir), tabId);
   next.live.bind({
@@ -355,12 +372,16 @@ function closeTab(tabId: TabId): CloseTabOutcome {
       }),
     );
     if (!discard) return { status: 'canceled', tabs: tabList(win) };
+    // 用户明确放弃这些改动：草稿也一起删（只删草稿）。
+    drafts.forget(session);
   }
 
   const order = orderOf(win);
   const index = order.order.indexOf(tabId);
   if (index >= 0) order.order.splice(index, 1);
   session.live.unbind();
+  drafts.retire(session);
+  autoSave.cancel(tabId);
   sessions.delete(tabId);
   tabWindow.delete(tabId);
   viewStates.delete(tabId);
@@ -502,7 +523,12 @@ function createWindow(): BrowserWindow {
       )
       .join(t('common.listSep'));
     const discard = dialogs.confirmDiscard(win, t('dialog.dirtyCloseWindow', { list }));
-    if (!discard) event.preventDefault();
+    if (!discard) {
+      event.preventDefault();
+      return;
+    }
+    // 用户明确放弃这些改动：草稿也一起删（只删草稿；同步删，别等进程退出）。
+    for (const session of dirty) drafts.forget(session);
   });
   win.on('closed', () => {
     const order = windowTabs.get(win.id);
@@ -511,6 +537,8 @@ function createWindow(): BrowserWindow {
         const session = sessions.get(id);
         if (session !== undefined) {
           session.live.unbind();
+          drafts.retire(session);
+          autoSave.cancel(id);
           if (tabByDir.get(dirKey(session.dir)) === id) tabByDir.delete(dirKey(session.dir));
         }
         sessions.delete(id);
@@ -582,6 +610,8 @@ async function openDir(win: BrowserWindow, dir: string): Promise<OpenedTab> {
   } catch (error) {
     return { outcome: { status: 'error', message: messageOf(error) }, tabId: null };
   }
+  // 打开之后再看一眼草稿：只挂横幅，**不注入**。挂上的信息会跟着 `loaded.payload` 一起交给界面。
+  await drafts.attach(loaded);
 
   // 先落最近列表再建标签：界面看到 workbook 时，列表这件事已经写完了（e2e 直读磁盘不赌时序）。
   await rememberWorkbook(loaded.dir);
@@ -709,6 +739,7 @@ async function newWorkbookIn(win: BrowserWindow | null): Promise<NewWorkbookOutc
       message: t('error.createdCannotOpen', { dir, detail: messageOf(error) }),
     };
   }
+  await drafts.attach(loaded);
 
   // 新建成功也是一次成功载入：与打开 / 导入一样进最近列表。
   await rememberWorkbook(loaded.dir);
@@ -735,6 +766,8 @@ async function reloadTab(tabId: TabId): Promise<OpenOutcome> {
       }),
     );
     if (!discard) return { status: 'canceled', reason: 'dirty' };
+    // 明确丢弃本地改动：草稿（跟踪的就是这些改动）一起删。
+    await drafts.discard(session);
   }
 
   let loaded: WorkbookSession;
@@ -743,6 +776,7 @@ async function reloadTab(tabId: TabId): Promise<OpenOutcome> {
   } catch (error) {
     return { status: 'error', message: messageOf(error) };
   }
+  await drafts.attach(loaded);
   replaceSession(tabId, session, loaded);
   return { status: 'ok', tabId, snapshot: loaded.payload };
 }
@@ -810,12 +844,16 @@ async function runSave(
   if (session === null || win === null) {
     return { status: 'error', snapshot: null, message: t('error.noWorkbook'), code: null };
   }
+  // 手动 / 自动保存都从这里走：先取消待执行的自动保存窗口（保存本身马上会做同一件事）。
+  autoSave.cancel(tabId);
   let detail: Awaited<ReturnType<typeof saveSession>>;
   try {
     detail = await saveSession(session);
   } catch (error) {
     return { status: 'error', snapshot: session.payload, message: messageOf(error), code: null };
   }
+  // 保存成功 → 草稿的使命结束（删文件、收起横幅）。drafts.saved 会重建载荷，之后 publish 发出去。
+  if (detail.result.ok) await drafts.saved(session);
 
   publish(tabId);
   const outcome = saveOutcomeOf(session, detail);
@@ -841,6 +879,9 @@ function runHistory(tabId: TabId, direction: 'undo' | 'redo'): HistoryOutcome {
     if (snapshot === null) {
       return { status: 'empty', direction, snapshot: session.payload };
     }
+    // 未保存状态变了：1s 后落草稿（干净了就删），自动保存重新计时。
+    drafts.changed(session);
+    autoSave.changed(tabId);
     publish(tabId);
     if (session.payload.dirty.length > 0) session.live.request();
     return { status: 'ok', direction, snapshot };
@@ -852,6 +893,92 @@ function runHistory(tabId: TabId, direction: 'undo' | 'redo'): HistoryOutcome {
       message: messageOf(error),
     };
   }
+}
+
+/**
+ * 自动保存真正执行的那一次：走与 `Ctrl/Cmd+S` 相同的 `runSave`（同样的冲突检测、check 闸门、
+ * 保存后删草稿）。成功不打扰；失败推一句人话，并让 `AutoSave` 记住"本次改动期间不再重试"。
+ *
+ * **不自动弹冲突面板**：用户正在打字时被一个模态框拦住比"这次没自动存"更糟；冲突留到手动保存。
+ */
+async function runAutoSave(tabId: TabId): Promise<boolean> {
+  const session = sessions.get(tabId);
+  if (session === undefined || session.payload.dirty.length === 0) return true;
+  const outcome = await runSave(tabId);
+  if (outcome.status === 'ok') return true;
+  const win = windowOfTab(tabId);
+  if (win !== null) notice(win, 'error', t('autosave.failed', { message: outcome.message }));
+  return false;
+}
+
+/** 草稿操作失败的原因翻成人话（主进程是唯一知道原因的地方）。 */
+function draftFailureMessage(reason: DraftFailure): string {
+  switch (reason) {
+    case 'missing':
+      return t('draft.failure.missing');
+    case 'expired':
+      return t('draft.failure.expired');
+    case 'too-large':
+      return t('draft.failure.tooLarge');
+    case 'disk-changed':
+      return t('draft.failure.diskChanged');
+    case 'not-newer':
+      return t('draft.failure.notNewer');
+    case 'dirty-session':
+      return t('draft.failure.dirtySession');
+    case 'unreadable':
+      return t('draft.failure.unreadable');
+  }
+}
+
+/** 把草稿注入为未保存改动：只动内存，不写盘。 */
+async function runRestoreDraft(tabId: TabId): Promise<DraftOutcome> {
+  const session = sessionOfTab(tabId);
+  if (session === null) return { status: 'error', message: t('error.noWorkbook') };
+  const result = await drafts.restore(session);
+  if (result.status !== 'ok') {
+    // 草稿可能在点击前过期 / 被删：横幅要跟着快照一起更新。
+    publish(tabId);
+    return { status: 'error', message: draftFailureMessage(result.reason) };
+  }
+  // 草稿已经是文档本身：自动保存重新计时（如果开着），诊断按新快照重算。
+  autoSave.changed(tabId);
+  publish(tabId);
+  if (session.payload.dirty.length > 0) session.live.request();
+  return { status: 'ok', snapshot: session.payload };
+}
+
+/** 草稿 vs 磁盘的差异：临时注入取模型后立刻换回；不 publish（界面 / 选区不该因为"看了一眼"重投影）。 */
+async function runReviewDraft(tabId: TabId): Promise<ReviewOutcome> {
+  const session = sessionOfTab(tabId);
+  if (session === null) return { status: 'error', message: t('error.noWorkbook') };
+  const result = await drafts.review(session);
+  if (result.status !== 'ok') {
+    publish(tabId);
+    return { status: 'error', message: draftFailureMessage(result.reason) };
+  }
+  return { status: 'ok', model: result.model };
+}
+
+/**
+ * 丢弃草稿：删文件、收起横幅；会话干净时再整份重读磁盘（与「重新加载」同一条路径）。
+ * 会话已经有未保存改动时**只删草稿、不重读**——不能顺手把用户现在的编辑也扔掉。
+ */
+async function runDiscardDraft(tabId: TabId): Promise<DraftOutcome> {
+  const session = sessionOfTab(tabId);
+  if (session === null) return { status: 'error', message: t('error.noWorkbook') };
+  await drafts.discard(session);
+  autoSave.cancel(tabId);
+  if (session.payload.dirty.length === 0) {
+    try {
+      await reloadSession(session);
+    } catch (error) {
+      publish(tabId);
+      return { status: 'error', message: messageOf(error) };
+    }
+  }
+  publish(tabId);
+  return { status: 'ok', snapshot: session.payload };
 }
 
 /** 菜单没有调用方接返回值时用：把一次撤销 / 重做翻成一句话。 */
@@ -877,12 +1004,14 @@ async function runKeepMine(tabId: TabId): Promise<SaveOutcome> {
   if (session === null) {
     return { status: 'error', snapshot: null, message: t('error.noWorkbook'), code: null };
   }
+  autoSave.cancel(tabId);
   let detail: Awaited<ReturnType<typeof saveSession>>;
   try {
     detail = await saveSession(session, { force: true });
   } catch (error) {
     return { status: 'error', snapshot: session.payload, message: messageOf(error), code: null };
   }
+  if (detail.result.ok) await drafts.saved(session);
   publish(tabId);
   return saveOutcomeOf(session, detail);
 }
@@ -900,6 +1029,7 @@ async function runResolveMerge(
   if (session === null) {
     return { status: 'error', snapshot: null, message: t('error.noWorkbook'), code: null };
   }
+  autoSave.cancel(tabId);
   let merged: Awaited<ReturnType<typeof mergeSession>>;
   try {
     merged = await mergeSession(session, choices);
@@ -911,6 +1041,8 @@ async function runResolveMerge(
       code: error instanceof ReconcileChoiceError ? 'save/conflict' : null,
     };
   }
+  // 调和结果同样是未保存状态：草稿跟着换（随后保存成功就会删掉）。
+  drafts.changed(session);
   publish(tabId);
 
   let detail: Awaited<ReturnType<typeof saveSession>>;
@@ -919,6 +1051,7 @@ async function runResolveMerge(
   } catch (error) {
     return { status: 'error', snapshot: session.payload, message: messageOf(error), code: null };
   }
+  if (detail.result.ok) await drafts.saved(session);
   publish(tabId);
 
   const saved = saveOutcomeOf(session, detail);
@@ -957,6 +1090,9 @@ async function runResolveReload(tabId: TabId): Promise<ResolveReloadOutcome> {
   if (session === null) {
     return { status: 'error', message: t('error.noWorkbook'), code: null };
   }
+  // 本地改动被明确丢掉：跟踪它的草稿也一起删。
+  await drafts.discard(session);
+  autoSave.cancel(tabId);
   try {
     await reloadSession(session);
   } catch (error) {
@@ -1096,6 +1232,7 @@ async function runImportUpdate(
     );
     if (choice === 'cancel') return { status: 'canceled', reason: 'dirty' };
     if (choice === 'save') {
+      autoSave.cancel(existingId ?? '');
       let detail: Awaited<ReturnType<typeof saveSession>>;
       try {
         detail = await saveSession(existing);
@@ -1114,12 +1251,15 @@ async function runImportUpdate(
           message: t('importUpdate.saveFailed', { detail: saved.message }),
         };
       }
+      if (detail.result.ok) await drafts.saved(existing);
       if (existingId !== null) publish(existingId);
     }
   }
 
   const written = await confirmImportUpdate(request);
   if (written.status !== 'ok') return written;
+  // 整份内容被替换：草稿（不管来自本次会话还是上一次崩溃）都不再代表磁盘。
+  await drafts.remove(request.targetDir);
 
   let tabId: TabId;
   if (existing !== null && existingId !== null) {
@@ -1136,6 +1276,7 @@ async function runImportUpdate(
         }),
       };
     }
+    await drafts.attach(loaded);
     replaceSession(existingId, existing, loaded);
     tabId = existingId;
   } else {
@@ -1449,10 +1590,18 @@ function menuTemplate(): MenuItemConstructorOptions[] {
     { role: 'quit', label: t('menu.quit') },
   ];
 
-  // 语言单选：反映当前值，点了立刻切换（重建菜单 + 通知渲染层，不重载页面）。
+  // 自动保存开关（设置页下一单做；本轮先给一个菜单勾选项）＋语言单选。
   fileMenu.splice(
     fileMenu.length - 1,
     0,
+    { type: 'separator' },
+    {
+      id: 'auto-save',
+      label: t('menu.autoSave'),
+      type: 'checkbox',
+      checked: settings.current().autoSave === true,
+      click: () => toggleAutoSave(),
+    },
     { type: 'separator' },
     {
       label: t('menu.language'),
@@ -1535,6 +1684,28 @@ function noticePair(outcome: SaveOutcome): [Notice['level'], string] {
 function exportNoticePair(outcome: ExportOutcome): [Notice['level'], string] {
   const { level, message } = exportNotice(outcome);
   return [level, message];
+}
+
+/**
+ * 菜单里的「自动保存」勾选项：当场生效、写 `settings.json`（失败只记日志），
+ * 重建菜单让勾选状态由设置决定（不依赖 Electron 自己 toggle 出来的那一份）。
+ *
+ * 开启时给所有**现在就是脏**的会话各排一个 2s 窗口，不用等到下一次编辑。
+ */
+function toggleAutoSave(): void {
+  const next = settings.current().autoSave !== true;
+  autoSave.setEnabled(next);
+  installApplicationMenu();
+  for (const [tabId, session] of sessions) {
+    if (next && session.payload.dirty.length > 0) autoSave.changed(tabId);
+  }
+  const win = BrowserWindow.getFocusedWindow();
+  if (win !== null && !win.isDestroyed()) {
+    notice(win, 'info', t(next ? 'menu.autoSaveOn' : 'menu.autoSaveOff'));
+  }
+  void settings.setAutoSave(next).catch((error: unknown) => {
+    console.error(`Failed to persist settings: ${messageOf(error)}`);
+  });
 }
 
 /**
@@ -1847,6 +2018,9 @@ ipcMain.handle(IPC.apply, (_event, tab: unknown, transaction: unknown): ApplyOut
   if (!result.ok) {
     return { status: 'rejected', problems: result.problems };
   }
+  // 未保存状态变了：1s 后落草稿（干净了就删），自动保存重新计时。
+  drafts.changed(session);
+  autoSave.changed(tabId);
   publish(tabId);
   if (session.payload.dirty.length > 0) session.live.request();
   return { status: 'ok', snapshot: session.payload, warnings: result.warnings };
@@ -1903,6 +2077,44 @@ ipcMain.handle(IPC.review, (_event, tab: unknown): ReviewOutcome => {
   return { status: 'ok', model: session.document.review() };
 });
 
+/* ------------------------------------------------------------------ 崩溃草稿 */
+
+/** 恢复 / 查看差异 / 丢弃都只作用于**指定标签**；没有标签就是一句人话，不落到隐式会话上。 */
+function draftTabOf(tab: unknown): TabId | null {
+  const tabId = tabIdOf(tab);
+  return sessionOfTab(tabId) === null ? null : tabId;
+}
+
+ipcMain.handle(IPC.draftRestore, async (_event, tab: unknown): Promise<DraftOutcome> => {
+  const tabId = draftTabOf(tab);
+  if (tabId === null) return { status: 'error', message: t('error.noWorkbook') };
+  try {
+    return await runRestoreDraft(tabId);
+  } catch (error) {
+    return { status: 'error', message: messageOf(error) };
+  }
+});
+
+ipcMain.handle(IPC.draftReview, async (_event, tab: unknown): Promise<ReviewOutcome> => {
+  const tabId = draftTabOf(tab);
+  if (tabId === null) return { status: 'error', message: t('error.noWorkbook') };
+  try {
+    return await runReviewDraft(tabId);
+  } catch (error) {
+    return { status: 'error', message: messageOf(error) };
+  }
+});
+
+ipcMain.handle(IPC.draftDiscard, async (_event, tab: unknown): Promise<DraftOutcome> => {
+  const tabId = draftTabOf(tab);
+  if (tabId === null) return { status: 'error', message: t('error.noWorkbook') };
+  try {
+    return await runDiscardDraft(tabId);
+  } catch (error) {
+    return { status: 'error', message: messageOf(error) };
+  }
+});
+
 ipcMain.handle(
   IPC.resolveMerge,
   async (_event, tab: unknown, choices: unknown): Promise<MergeOutcome> => {
@@ -1948,6 +2160,9 @@ void app.whenReady().then(async () => {
   // 先读最近列表与设置再定语言、建菜单：读坏了都当默认值（`load()` 自己兜底），不影响启动。
   await recent.load();
   await settings.load();
+  // 自动保存默认关；只有设置里显式 true 才开。过期的草稿在后台清掉（失败只记日志）。
+  autoSave.setEnabled(settings.current().autoSave === true);
+  void drafts.prune();
   // 上次的工作区只恢复目录树，**不自动打开任何 workbook**：启动后仍然停在欢迎 / 空状态。
   workspace.restore(settings.current().workspace ?? null);
   // 索引在后台建：用户第一次按 Ctrl+P 时多半已经建好，没建好也有「正在索引…」。

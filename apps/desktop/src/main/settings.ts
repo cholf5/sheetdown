@@ -24,6 +24,8 @@ export interface AppSettings {
   readonly workspace?: string;
   /** 最近工作区（最新在前）；当前工作区永远排第一 */
   readonly recentWorkspaces?: readonly string[];
+  /** 自动保存（默认关；缺省 / 读坏都当关） */
+  readonly autoSave?: boolean;
 }
 
 export interface SettingsStore {
@@ -37,6 +39,8 @@ export interface SettingsStore {
   setLocale(locale: Locale): Promise<AppSettings>;
   /** 记下这次打开的工作区（同时更新最近列表），原子写盘。 */
   setWorkspace(dir: string): Promise<AppSettings>;
+  /** 写入自动保存开关并落盘，返回新设置。 */
+  setAutoSave(enabled: boolean): Promise<AppSettings>;
 }
 
 export interface SettingsStoreOptions {
@@ -80,15 +84,19 @@ function sanitize(raw: unknown, mode: PathCaseMode): AppSettings {
     readonly locale?: unknown;
     readonly workspace?: unknown;
     readonly recentWorkspaces?: unknown;
+    readonly autoSave?: unknown;
   };
   const locale = isLocale(record.locale) ? record.locale : null;
   const workspace = sanitizeWorkspace(record.workspace);
   const recentWorkspaces = sanitizeRecentWorkspaces(record.recentWorkspaces, workspace, mode);
+  // 默认关：只有显式 true 才算开；读坏了（不是布尔）当关。
+  const autoSave = record.autoSave === true;
   return {
     version: 1,
     ...(locale === null ? {} : { locale }),
     ...(workspace === null ? {} : { workspace }),
     ...(recentWorkspaces.length === 0 ? {} : { recentWorkspaces }),
+    ...(autoSave ? { autoSave: true } : {}),
   };
 }
 
@@ -160,6 +168,20 @@ export function createSettingsStore(
         ),
       ].slice(0, RECENT_WORKSPACES_LIMIT);
       settings = { ...settings, workspace: resolved, recentWorkspaces };
+      await persist(settings);
+      return settings;
+    },
+
+    async setAutoSave(enabled: boolean): Promise<AppSettings> {
+      // 关掉时把键删掉，回到"设置里没有这一项"的默认形态；开就写 true。
+      const { locale, workspace, recentWorkspaces } = settings;
+      const rest: AppSettings = {
+        version: 1,
+        ...(locale === undefined ? {} : { locale }),
+        ...(workspace === undefined ? {} : { workspace }),
+        ...(recentWorkspaces === undefined ? {} : { recentWorkspaces }),
+      };
+      settings = enabled ? { ...rest, autoSave: true } : rest;
       await persist(settings);
       return settings;
     },

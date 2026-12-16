@@ -68,6 +68,25 @@ describe('createSettingsStore', () => {
     expect(await readdir(root)).toEqual(['profile']);
   });
 
+  it('设置里的非记录键不混进设置（autoSave 默认关，true 才写进去）', async () => {
+    const store = createSettingsStore(file);
+    await store.load();
+    expect(store.current().autoSave).toBeUndefined();
+
+    await store.setAutoSave(false);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ version: 1 });
+
+    await store.setAutoSave(true);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ version: 1, autoSave: true });
+
+    const reopened = createSettingsStore(file);
+    await reopened.load();
+    expect(reopened.current().autoSave).toBe(true);
+
+    await reopened.setAutoSave(false);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ version: 1 });
+  });
+
   it('setWorkspace 记路径与最近列表；随后 setLocale 不丢工作区', async () => {
     const store = createSettingsStore(file, { caseMode: 'insensitive' });
     await store.load();

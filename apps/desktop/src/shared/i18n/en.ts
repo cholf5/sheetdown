@@ -98,6 +98,9 @@ export const en = {
   'menu.language': 'Language',
   'menu.langZh': '中文',
   'menu.langEn': 'English',
+  'menu.autoSave': 'Auto Save',
+  'menu.autoSaveOn': 'Auto Save on: unsaved changes are written after 2s of quiet.',
+  'menu.autoSaveOff': 'Auto Save off.',
 
   // ------------------------------------------------------------------ dialogs
   'dialog.workbook.openTitle': 'Open Workbook',
@@ -154,6 +157,32 @@ export const en = {
   'save.blocked': 'Save blocked by diagnostics: an error is unresolved.',
   'save.noticeSaved': 'Saved {count} file(s)',
   'save.noticeAbsorbed': 'Absorbed {count} external change(s)',
+
+  // ------------------------------------------------------------------ crash draft
+  'draft.banner.available':
+    'Found an unsaved draft ({time}, {count} change(s)). Restoring loads it as unsaved changes; nothing is written to disk.',
+  'draft.banner.tooLarge':
+    'Found a draft ({time}), but it is larger than 20 MB and cannot be restored.',
+  'draft.banner.diskChanged':
+    'Found a draft ({time}), but the files on disk changed afterwards, so restoring is not safe.',
+  'draft.restore': 'Restore draft',
+  'draft.viewDiff': 'View differences',
+  'draft.discard': 'Discard',
+  'draft.diffTitle': 'Draft vs. disk',
+  'draft.reviewRestore': 'Restore this draft',
+  'draft.restored': 'Draft loaded as {count} unsaved change(s); nothing was written to disk.',
+  'draft.discarded': 'Draft discarded.',
+  'draft.failure.missing': 'There is no draft for this workbook any more.',
+  'draft.failure.expired': 'This draft has expired (older than 7 days).',
+  'draft.failure.tooLarge': 'This draft is larger than 20 MB and cannot be restored.',
+  'draft.failure.diskChanged':
+    'The files on disk changed after this draft was written; restoring it is not safe.',
+  'draft.failure.notNewer': 'The disk is newer than this draft; there is nothing to restore.',
+  'draft.failure.dirtySession':
+    'This workbook already has unsaved changes. Save or discard them before restoring a draft.',
+  'draft.failure.unreadable': 'This draft cannot be read.',
+  'autosave.failed': 'Auto Save did not complete: {message}',
+
   'import.noWindow': 'Could not find the window that requested the import.',
   'import.unknownReason': 'unknown reason',
   'import.openFailed': 'Wrote {dir}, but the new window did not open: {detail}',

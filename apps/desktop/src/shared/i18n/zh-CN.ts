@@ -97,6 +97,9 @@ export const zhCN = {
   'menu.language': '语言',
   'menu.langZh': '中文',
   'menu.langEn': 'English',
+  'menu.autoSave': '自动保存',
+  'menu.autoSaveOn': '已开启自动保存：手停下来 2 秒后写盘。',
+  'menu.autoSaveOff': '已关闭自动保存。',
 
   // ------------------------------------------------------------------ dialogs
   'dialog.workbook.openTitle': '打开 workbook',
@@ -148,6 +151,28 @@ export const zhCN = {
   'save.blocked': '保存被诊断拦下了：有一处 error 没有解决。',
   'save.noticeSaved': '已保存 {count} 个文件',
   'save.noticeAbsorbed': '已吸收外部改动 {count} 处',
+
+  // ------------------------------------------------------------------ 崩溃草稿
+  'draft.banner.available':
+    '发现一份未保存的草稿（{time}，{count} 处改动）。恢复后会作为未保存改动载入，不会写盘。',
+  'draft.banner.tooLarge': '发现一份草稿（{time}），但它超过 20 MB，无法恢复。',
+  'draft.banner.diskChanged': '发现一份草稿（{time}），但磁盘上的内容之后变过，无法安全恢复。',
+  'draft.restore': '恢复草稿',
+  'draft.viewDiff': '查看差异',
+  'draft.discard': '丢弃',
+  'draft.diffTitle': '草稿与磁盘的差异',
+  'draft.reviewRestore': '恢复这份草稿',
+  'draft.restored': '已载入草稿：{count} 处未保存改动（没有写盘）。',
+  'draft.discarded': '已丢弃草稿。',
+  'draft.failure.missing': '这个 workbook 已经没有草稿了。',
+  'draft.failure.expired': '这份草稿已过期（超过 7 天）。',
+  'draft.failure.tooLarge': '这份草稿超过 20 MB，无法恢复。',
+  'draft.failure.diskChanged': '草稿写下之后磁盘上的内容变过，不能安全恢复。',
+  'draft.failure.notNewer': '磁盘比这份草稿新，没有可恢复的内容。',
+  'draft.failure.dirtySession': '这个 workbook 已经有未保存改动；先保存或放弃，再恢复草稿。',
+  'draft.failure.unreadable': '这份草稿读不出来。',
+  'autosave.failed': '自动保存没有完成：{message}',
+
   'import.noWindow': '找不到发起导入的窗口。',
   'import.unknownReason': '未知原因',
   'import.openFailed': '已写入 {dir}，但新窗口没打开：{detail}',

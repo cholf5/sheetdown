@@ -480,6 +480,8 @@ export function App(): JSX.Element {
   /** 审阅面板：`null` = 没打开。模型来自主进程对内存快照 vs baseline 的比较，是一面镜子 */
   const [reviewModel, setReviewModel] = useState<ReviewModel | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
+  /** 同一份面板的两种用途：保存前审阅，或"草稿 vs 磁盘"（底部按钮变成恢复草稿）。 */
+  const [reviewMode, setReviewMode] = useState<'review' | 'draft'>('review');
   /**
    * 快速打开浮层（`Ctrl/Cmd+P`）：纯视图状态，不写盘、不动 dirty。
    * `true` = 浮层开着；组件自己拉索引、匹配、打开（与目录树点击同一条 IPC）。
@@ -2154,17 +2156,68 @@ export function App(): JSX.Element {
       return;
     }
     setReviewBusy(false);
+    setReviewMode('review');
     setReviewModel(outcome.model);
   }, []);
 
   const closeReview = useCallback((): void => {
     setReviewModel(null);
     setReviewBusy(false);
+    setReviewMode('review');
   }, []);
+
+  /** 横幅「恢复草稿」：把草稿注入为未保存改动（不写盘，dirty 自然 > 0）。 */
+  const restoreDraftNow = useCallback(async (): Promise<void> => {
+    const tabId = activeTabIdRef.current;
+    if (tabId === null) return;
+    const outcome = await window.sheetdown.restoreDraft(tabId);
+    if (tabId !== activeTabIdRef.current) return;
+    if (outcome.status !== 'ok') {
+      setStatus(rawText(outcome.message));
+      return;
+    }
+    applyTabSnapshot(tabId, outcome.snapshot);
+    setStatus(keyText('draft.restored', { count: outcome.snapshot.dirty.length }));
+  }, [applyTabSnapshot]);
+
+  /** 横幅「查看差异」：只取模型；主进程临时注入草稿后立刻换回，关掉面板什么都不会变。 */
+  const openDraftDiff = useCallback(async (): Promise<void> => {
+    const tabId = activeTabIdRef.current;
+    if (tabId === null) return;
+    const outcome = await window.sheetdown.reviewDraft(tabId);
+    if (tabId !== activeTabIdRef.current) return;
+    if (outcome.status !== 'ok') {
+      setStatus(rawText(outcome.message));
+      return;
+    }
+    setReviewBusy(false);
+    setReviewMode('draft');
+    setReviewModel(outcome.model);
+  }, []);
+
+  /** 横幅「丢弃」：删草稿；会话干净时主进程会整份重读磁盘。 */
+  const discardDraftNow = useCallback(async (): Promise<void> => {
+    const tabId = activeTabIdRef.current;
+    if (tabId === null) return;
+    const outcome = await window.sheetdown.discardDraft(tabId);
+    if (tabId !== activeTabIdRef.current) return;
+    if (outcome.status !== 'ok') {
+      setStatus(rawText(outcome.message));
+      return;
+    }
+    applyTabSnapshot(tabId, outcome.snapshot);
+    setStatus(keyText('draft.discarded'));
+  }, [applyTabSnapshot]);
 
   /** 审阅面板里的「保存」：走与 `Ctrl/Cmd+S` 完全相同的保存路径，完成后收起面板。 */
   const saveFromReview = useCallback(async (): Promise<void> => {
     if (reviewBusy) return;
+    // 草稿模式：底部按钮是「恢复这份草稿」，动作是注入而不是保存。
+    if (reviewMode === 'draft') {
+      closeReview();
+      await restoreDraftNow();
+      return;
+    }
     setReviewBusy(true);
     try {
       await runSaveNow();
@@ -2172,7 +2225,7 @@ export function App(): JSX.Element {
       setReviewBusy(false);
       setReviewModel(null);
     }
-  }, [reviewBusy, runSaveNow]);
+  }, [reviewBusy, reviewMode, restoreDraftNow, closeReview, runSaveNow]);
 
   useEffect(() => {
     registry.register(COMMAND_ID.newWorkbook, runNewWorkbook);
@@ -2963,6 +3016,9 @@ export function App(): JSX.Element {
   const deletingSheet =
     deleting === null ? undefined : sheets.find((sheet) => sheet.dir === deleting);
   const deletingTitle = deletingSheet === undefined ? (deleting ?? '') : sheetTitle(deletingSheet);
+  /** 崩溃草稿横幅：只有"草稿比磁盘新"时主进程才会把它放进快照。 */
+  const draft = snapshot?.draft ?? null;
+  const draftTime = draft === null ? '' : new Date(draft.savedAt).toLocaleString();
 
   return (
     <div className="app">
@@ -3148,6 +3204,45 @@ export function App(): JSX.Element {
         {message !== null && (
           <div className="error" data-testid="error" role="alert">
             {textOf(message)}
+          </div>
+        )}
+        {draft !== null && (
+          <div className="draft-banner" data-testid="draft-banner" role="alert">
+            <span className="draft-banner-text" data-testid="draft-banner-text">
+              {draft.tooLarge
+                ? t('draft.banner.tooLarge', { time: draftTime })
+                : draft.diskChanged
+                  ? t('draft.banner.diskChanged', { time: draftTime })
+                  : t('draft.banner.available', { time: draftTime, count: draft.dirtyUnits })}
+            </span>
+            {!draft.tooLarge && !draft.diskChanged && (
+              <>
+                <button
+                  type="button"
+                  className="draft-btn"
+                  data-testid="draft-restore"
+                  onClick={() => void restoreDraftNow()}
+                >
+                  {t('draft.restore')}
+                </button>
+                <button
+                  type="button"
+                  className="draft-btn"
+                  data-testid="draft-view"
+                  onClick={() => void openDraftDiff()}
+                >
+                  {t('draft.viewDiff')}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className="draft-btn draft-btn-quiet"
+              data-testid="draft-discard"
+              onClick={() => void discardDraftNow()}
+            >
+              {t('draft.discard')}
+            </button>
           </div>
         )}
         {snapshot !== null && sheets.length > 0 && (
@@ -3827,6 +3922,7 @@ export function App(): JSX.Element {
         <ReviewDialog
           model={reviewModel}
           busy={reviewBusy}
+          mode={reviewMode}
           onSave={() => void saveFromReview()}
           onClose={closeReview}
         />

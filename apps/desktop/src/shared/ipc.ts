@@ -106,6 +106,12 @@ export const IPC = {
   save: 'sheetdown:save',
   /** 渲染层请求保存前审阅模型（只比较内存快照与 baseline，不读盘不写盘） */
   review: 'sheetdown:review',
+  /** 渲染层请求把磁盘上的崩溃草稿注入为未保存改动（不写盘），返回 DraftOutcome */
+  draftRestore: 'sheetdown:draft-restore',
+  /** 渲染层请求草稿 vs 磁盘的差异模型（临时注入取模型后换回），返回 ReviewOutcome */
+  draftReview: 'sheetdown:draft-review',
+  /** 渲染层请求丢弃草稿（删文件；会话干净时随后整份重读磁盘），返回 DraftOutcome */
+  draftDiscard: 'sheetdown:draft-discard',
   /** 渲染层提交冲突面板的逐项选边，返回 MergeOutcome（调和之后**直接接着保存**） */
   resolveMerge: 'sheetdown:resolve-merge',
   /** 渲染层选“重新加载（丢弃本地）”，返回 ResolveReloadOutcome */
@@ -431,6 +437,8 @@ export interface WorkbookSnapshot {
   readonly reservedSheetDirs: readonly string[];
   /** 当前会话的撤销 / 重做栈条数 */
   readonly history: HistoryCounts;
+  /** 磁盘上"比磁盘新"的崩溃草稿；`null` = 没有可提示的草稿 */
+  readonly draft: DraftInfo | null;
 }
 
 /** 一次撤销 / 重做请求的结果：`empty` = 对应栈是空的（状态不变）。 */
@@ -476,6 +484,27 @@ export type ApplyOutcome =
 /** 一次审阅请求的结果：成功给纯值模型；没有 workbook 等失败给一句人话。 */
 export type ReviewOutcome =
   | { readonly status: 'ok'; readonly model: ReviewModel }
+  | { readonly status: 'error'; readonly message: string };
+
+/**
+ * 一份待恢复的崩溃草稿（只做横幅的输入，不是文档状态）。
+ *
+ * 只有"草稿比磁盘新"时才会出现在快照里；`tooLarge` / `diskChanged` 时横幅只给「丢弃」。
+ */
+export interface DraftInfo {
+  /** 草稿写下的时间（ISO；过期按文件 mtime 判，这里只给人看） */
+  readonly savedAt: string;
+  /** 写草稿时的未保存单元数 */
+  readonly dirtyUnits: number;
+  /** 超过 20 MB，只存了摘要：不可恢复 */
+  readonly tooLarge: boolean;
+  /** 磁盘受管文件在草稿之后变过（指纹不一致）：不硬注入 */
+  readonly diskChanged: boolean;
+}
+
+/** 草稿操作（恢复 / 丢弃）的结果：成功给新快照；失败给一句人话（哪个原因都不编）。 */
+export type DraftOutcome =
+  | { readonly status: 'ok'; readonly snapshot: WorkbookSnapshot }
   | { readonly status: 'error'; readonly message: string };
 
 /** 一次保存里"顺带发生了什么"的人话材料。 */
@@ -632,6 +661,12 @@ export interface SheetdownApi {
   save(tabId: TabId): Promise<SaveOutcome>;
   /** 保存前审阅（只读内存快照与 baseline 的比较，不读盘、不写盘、不改状态） */
   review(tabId: TabId): Promise<ReviewOutcome>;
+  /** 把磁盘上的崩溃草稿注入为未保存改动（只动内存，不写盘）；失败给一句人话 */
+  restoreDraft(tabId: TabId): Promise<DraftOutcome>;
+  /** 草稿 vs 磁盘的差异（临时注入取审阅模型后立刻换回；不留下注入状态） */
+  reviewDraft(tabId: TabId): Promise<ReviewOutcome>;
+  /** 丢弃崩溃草稿（删 userData 里的草稿文件；会话干净时随后整份重读磁盘） */
+  discardDraft(tabId: TabId): Promise<DraftOutcome>;
   /** 冲突面板的逐项选边：`choices` 缺一个结果不等的单元就报错，一个字节都不写 */
   resolveMerge(tabId: TabId, choices: Readonly<Record<string, MergeSide>>): Promise<MergeOutcome>;
   /** 冲突面板的"重新加载（丢弃本地）" */
