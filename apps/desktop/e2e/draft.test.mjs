@@ -13,6 +13,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { closeApp, launchApp } from './app.mjs';
 import { createFixtureWorkbook } from './fixture.mjs';
+import { waitForGridFocus } from './focus.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 
 async function newUserData() {
@@ -161,6 +162,8 @@ test('崩溃重开：横幅 → 恢复 → dirty → 保存：磁盘对、草稿
   await page.getByTestId('review-panel').waitFor({ timeout: 15_000 });
   assert.ok((await page.getByTestId('review-change').count()) > 0, '差异面板里应该有条目');
   await page.getByTestId('review-close').click();
+  await page.getByTestId('review-panel').waitFor({ state: 'detached', timeout: 10_000 });
+  await waitForGridFocus(page, '草稿差异关闭后焦点应回网格');
   assert.equal(await banner.count(), 1, '关掉差异面板后横幅还在');
   assert.equal(await page.evaluate(() => window.sheetdownProbe.displayValue('A2')), '1');
   assert.match(await dataText(fixture), /史莱姆/u);

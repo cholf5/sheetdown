@@ -16,6 +16,7 @@ import test from 'node:test';
 import { createFileSystemStorage, openWorkbook } from '@sheetdown/workbook';
 import { launchApp } from './app.mjs';
 import { createFixtureWorkbook, createSheetManageFixtureWorkbook } from './fixture.mjs';
+import { waitForGridFocus } from './focus.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 
 async function openFixture(app, page, dir) {
@@ -146,6 +147,8 @@ test('删除表 → 保存：原目录不存在、.trash/ 下有它', async (t) 
 
   await page.getByTestId('sheet-delete-submit').click();
   await page.getByTestId('sheet-items').waitFor({ state: 'detached', timeout: 15_000 });
+  await page.getByTestId('sheet-delete-confirm').waitFor({ state: 'detached', timeout: 10_000 });
+  await waitForGridFocus(page, '删除确认框关闭后焦点应回网格');
   assert.equal(await page.getByTestId('dirty-badge').innerText(), '未保存 1 处');
   // 事务只改了内存：保存之前磁盘上的目录还在。
   assert.equal(existsSync(path.join(fixture.dir, 'items')), true, '保存前目录不能动');

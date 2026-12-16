@@ -16,6 +16,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { closeApp, launchApp } from './app.mjs';
 import { createWorkspaceFixture } from './fixture.mjs';
+import { waitForGridFocus } from './focus.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 import { waitForStatus, waitForWorkbookTitle } from './wait.mjs';
 
@@ -116,6 +117,7 @@ test('已经打开的 workbook 再从浮层打开：不重复开标签，激活�
   await search(page, 'beta');
   await page.keyboard.press('Enter');
   await page.getByTestId('quick-open').waitFor({ state: 'detached', timeout: 15_000 });
+  await waitForGridFocus(page, '快速打开选中已开 workbook 后焦点应回网格');
 
   assert.equal(await page.locator('[data-tab-dir]').count(), 1, '同一个目录只能有一个标签');
   assert.equal(
@@ -169,6 +171,7 @@ test('Esc 关面板：不改 dirty，焦点回到网格还能继续打字', asyn
     null,
     { timeout: 10_000 },
   );
+  await waitForGridFocus(page, '快速打开 Esc 关闭后焦点应回网格');
   await page.keyboard.type('x');
   await page.waitForFunction(() => window.sheetdownProbe.cellEditing() === true, null, {
     timeout: 10_000,

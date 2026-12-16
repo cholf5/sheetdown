@@ -745,6 +745,21 @@ export function App(): JSX.Element {
   shortcutsOpenRef.current = shortcutsOpen;
 
   /**
+   * 关掉网格浮层后把键盘焦点还给网格：所有浮层共用这一条归还路径。
+   *
+   * 用 `setTimeout 0` 等 React 先把浮层卸掉：否则焦点还停在马上要移除的输入框 / 按钮上，
+   * 卸掉时浏览器会把它丢给 body。下一轮若已经弹出另一个模态（例如审阅里点保存撞上冲突），
+   * 焦点属于新模态，这里不抢。网格还在挂载 / 重建时由适配器按帧等到真正的表画布出现；
+   * 没有网格（欢迎页）时什么都不做（body 是允许的落点）。
+   */
+  const restoreGridFocus = useCallback((): void => {
+    window.setTimeout(() => {
+      if (document.querySelector('[role="dialog"][aria-modal="true"]') !== null) return;
+      adapterRef.current?.focusGrid();
+    }, 0);
+  }, []);
+
+  /**
    * 打开快速打开浮层。没有工作区时**不弹空面板**：在状态栏说一句"先打开工作区"。
    * 工作区路径在按下那一刻才算（而不是挂载时缓存），换了工作区也不会看错。
    */
@@ -760,8 +775,8 @@ export function App(): JSX.Element {
   /** 关浮层并把焦点还给网格。等到下一轮再聚焦：打开另一个 workbook 时网格还在重建。 */
   const closeQuickOpen = useCallback((): void => {
     setQuickOpen(false);
-    window.setTimeout(() => adapterRef.current?.focusGrid(), 0);
-  }, []);
+    restoreGridFocus();
+  }, [restoreGridFocus]);
 
   /** 打开定位浮层：没有 doc 时什么都不做（命令本身也要求已有 workbook）。 */
   const openGoTo = useCallback((): void => {
@@ -772,8 +787,8 @@ export function App(): JSX.Element {
   /** 关定位浮层并把焦点还给网格（Esc / 跳转完成都走这里）。 */
   const closeGoTo = useCallback((): void => {
     setGoToOpen(false);
-    window.setTimeout(() => adapterRef.current?.focusGrid(), 0);
-  }, []);
+    restoreGridFocus();
+  }, [restoreGridFocus]);
 
   /**
    * 落一次定位跳转：只改视图（切表 / 选区 / 滚动），不产生事务、不改 dirty、不进撤销栈。
@@ -826,8 +841,8 @@ export function App(): JSX.Element {
   /** 关面板并把焦点还给网格；搜索由面板自己按 requestId 取消。 */
   const closeWorkspaceSearch = useCallback((): void => {
     setSearchOpen(false);
-    window.setTimeout(() => adapterRef.current?.focusGrid(), 0);
-  }, []);
+    restoreGridFocus();
+  }, [restoreGridFocus]);
 
   /* ------------------------------------------------------------ 设置 / 快捷键一览 */
 
@@ -837,8 +852,8 @@ export function App(): JSX.Element {
    */
   const closeSettings = useCallback((): void => {
     setSettingsOpen(false);
-    window.setTimeout(() => adapterRef.current?.focusGrid(), 0);
-  }, []);
+    restoreGridFocus();
+  }, [restoreGridFocus]);
 
   const openSettings = useCallback((): void => {
     setShortcutsOpen(false);
@@ -847,8 +862,8 @@ export function App(): JSX.Element {
 
   const closeShortcuts = useCallback((): void => {
     setShortcutsOpen(false);
-    window.setTimeout(() => adapterRef.current?.focusGrid(), 0);
-  }, []);
+    restoreGridFocus();
+  }, [restoreGridFocus]);
 
   const openShortcuts = useCallback((): void => {
     setSettingsOpen(false);
@@ -888,10 +903,10 @@ export function App(): JSX.Element {
       }
       setActiveSheet(jump.sheet);
       pendingSelectionRef.current = { tabId: jump.tabId, row: jump.row, col: jump.col };
-      window.setTimeout(() => adapterRef.current?.focusGrid(), 0);
+      restoreGridFocus();
       return true;
     },
-    [pushStatus],
+    [pushStatus, restoreGridFocus],
   );
 
   /** 点一条搜索结果：打开 / 激活 workbook（与目录树同一条去重路径），然后跳格。 */
@@ -1240,9 +1255,9 @@ export function App(): JSX.Element {
         if (active instanceof HTMLElement && containerRef.current?.contains(active)) {
           findReturnFocusRef.current = active;
         } else {
-          findReturnFocusRef.current =
-            containerRef.current?.querySelector<HTMLElement>('[data-u-comp="render-canvas"]') ??
-            null;
+          // 焦点不在网格里（例如在侧栏按钮上）：关闭时交给共享的 focusGrid 归还，
+          // 不去查通用 [data-u-comp="render-canvas"]（会先匹配到隐藏的文档编辑器画布）。
+          findReturnFocusRef.current = null;
         }
       }
       // 不把键盘焦点从网格抢到输入框：打开后直接打字由 window 捕获阶段的路由写进查询框，
@@ -1456,7 +1471,8 @@ export function App(): JSX.Element {
     setConflictConfirm(null);
     setConflictError(null);
     setConflictBusy(false);
-  }, []);
+    restoreGridFocus();
+  }, [restoreGridFocus]);
 
   const chooseConflictSide = useCallback((key: string, side: MergeSide) => {
     setConflictChoices((current) => chooseSide(current, key, side));
@@ -1577,7 +1593,8 @@ export function App(): JSX.Element {
   const cancelImport = useCallback((): void => {
     setImportRequest(null);
     setImportError(null);
-  }, []);
+    restoreGridFocus();
+  }, [restoreGridFocus]);
 
   /**
    * 所有“交给主进程的事务”都走这一处：计数器只有一个，e2e 用它断言“一次拖拽 = 一笔”。
@@ -1773,6 +1790,7 @@ export function App(): JSX.Element {
     if (outcome.status === 'ok') {
       setImportRequest(null);
       setImportError(null);
+      restoreGridFocus();
       pushStatus(
         STATUS_KINDS.importDone,
         'success',
@@ -1790,7 +1808,7 @@ export function App(): JSX.Element {
     }
     // 目标非空 / 名字不合法：留在提示框里让用户改名字，不静默覆盖、不关窗。
     setImportError(codeText(outcome.code, outcome.message));
-  }, [importRequest, importName, pushStatus]);
+  }, [importRequest, importName, pushStatus, restoreGridFocus]);
 
   /** 预览确认：主进程重算指纹、处理脏标签、备份并用副本换入；失败时留在预览里。 */
   const submitImportUpdate = useCallback(async (): Promise<void> => {
@@ -1803,6 +1821,7 @@ export function App(): JSX.Element {
     if (outcome.status === 'ok') {
       setImportUpdate(null);
       setImportUpdateError(null);
+      restoreGridFocus();
       pushStatus(
         STATUS_KINDS.importUpdateDone,
         'success',
@@ -1815,7 +1834,13 @@ export function App(): JSX.Element {
       return;
     }
     setImportUpdateError(codeText(outcome.code, outcome.message));
-  }, [importUpdate, pushStatus]);
+  }, [importUpdate, pushStatus, restoreGridFocus]);
+
+  const cancelImportUpdate = useCallback((): void => {
+    setImportUpdate(null);
+    setImportUpdateError(null);
+    restoreGridFocus();
+  }, [restoreGridFocus]);
 
   const runExport = useCallback(async (): Promise<void> => {
     const tabId = activeTabIdRef.current;
@@ -1972,6 +1997,14 @@ export function App(): JSX.Element {
   /* ------------------------------------------------------------ 筛选（视图层） */
 
   /**
+   * 关筛选面板并把焦点还给网格；确定 / 清除 / 取消都走这一条。
+   */
+  const closeFilter = useCallback((): void => {
+    setFilterOpen(false);
+    restoreGridFocus();
+  }, [restoreGridFocus]);
+
+  /**
    * 打开筛选面板：**纯视图动作**，不读盘、不发事务、不改 dirty、不进撤销栈。
    */
   const openFilter = useCallback((): void => {
@@ -1997,7 +2030,7 @@ export function App(): JSX.Element {
         else next[sheet] = normalized;
         return next;
       });
-      setFilterOpen(false);
+      closeFilter();
       pushStatus(
         normalized.length === 0 ? STATUS_KINDS.filterCleared : STATUS_KINDS.filterApplied,
         'info',
@@ -2006,7 +2039,7 @@ export function App(): JSX.Element {
           : keyText('filter.applied', { columns: normalized.length }),
       );
     },
-    [pushStatus],
+    [pushStatus, closeFilter],
   );
 
   /** 清除筛选：只清这张表的条件；手动隐藏的行（`style.css`）不受影响。 */
@@ -2019,11 +2052,9 @@ export function App(): JSX.Element {
       delete next[sheet];
       return next;
     });
-    setFilterOpen(false);
+    closeFilter();
     pushStatus(STATUS_KINDS.filterCleared, 'info', keyText('filter.cleared'));
-  }, [pushStatus]);
-
-  const closeFilter = useCallback((): void => setFilterOpen(false), []);
+  }, [pushStatus, closeFilter]);
 
   /* ------------------------------------------------------------ 按列排序（文档动作） */
 
@@ -2108,15 +2139,17 @@ export function App(): JSX.Element {
 
   const cancelSort = useCallback((): void => {
     setPendingSort(null);
+    restoreGridFocus();
     pushStatus(STATUS_KINDS.sortCanceled, 'info', keyText('sort.canceled'));
-  }, [pushStatus]);
+  }, [pushStatus, restoreGridFocus]);
 
   const confirmSort = useCallback(async (): Promise<void> => {
     const pending = pendingSort;
     if (pending === null) return;
     setPendingSort(null);
+    restoreGridFocus();
     await performSort(pending.target);
-  }, [pendingSort, performSort]);
+  }, [pendingSort, performSort, restoreGridFocus]);
 
   /** 冻结 / 取消冻结的结果落到界面：复用 `applyTransaction` 与 `reportApply` 的同一条路径。 */
   const applyFreezeOutcome = useCallback(
@@ -2522,6 +2555,12 @@ export function App(): JSX.Element {
     setDeleting(dir);
   }, []);
 
+  /** 关删除确认框并把焦点还给网格（取消 / Esc / 确认后都走这里）。 */
+  const closeDeleteConfirm = useCallback((): void => {
+    setDeleting(null);
+    restoreGridFocus();
+  }, [restoreGridFocus]);
+
   /** 删除：只提交事务（目录在保存时才移进 `.trash/`）。确认框在这一步之前由界面弹。 */
   const submitDelete = useCallback(async (): Promise<void> => {
     const dir = deleting;
@@ -2531,7 +2570,7 @@ export function App(): JSX.Element {
     setSheetBusy(true);
     const outcome = await applyTransaction({ ops: [{ op: 'sheet.delete', sheet: dir }] });
     setSheetBusy(false);
-    setDeleting(null);
+    closeDeleteConfirm();
     const warnings = reportApply(outcome);
     if (warnings === null) return;
     if (outcome.status === 'ok') {
@@ -2548,7 +2587,7 @@ export function App(): JSX.Element {
       warnings.length > 0 ? 'warning' : 'success',
       withWarnings(keyText('sheet.deleted', { title }), warnings),
     );
-  }, [deleting, applyTransaction, reportApply, sheetBusy, pushStatus]);
+  }, [deleting, applyTransaction, reportApply, sheetBusy, pushStatus, closeDeleteConfirm]);
 
   /** 侧栏 sheet 的右键菜单：拦截默认菜单，失败时由调用方收起来。 */
   const openSheetMenu = useCallback(
@@ -2639,7 +2678,8 @@ export function App(): JSX.Element {
     setReviewModel(null);
     setReviewBusy(false);
     setReviewMode('review');
-  }, []);
+    restoreGridFocus();
+  }, [restoreGridFocus]);
 
   /** 横幅「恢复草稿」：把草稿注入为未保存改动（不写盘，dirty 自然 > 0）。 */
   const restoreDraftNow = useCallback(async (): Promise<void> => {
@@ -2692,7 +2732,8 @@ export function App(): JSX.Element {
 
   const closeExternalDiff = useCallback((): void => {
     setExternalDiffModel(null);
-  }, []);
+    restoreGridFocus();
+  }, [restoreGridFocus]);
 
   /** 横幅「丢弃」：删草稿；会话干净时主进程会整份重读磁盘。 */
   const discardDraftNow = useCallback(async (): Promise<void> => {
@@ -2721,8 +2762,7 @@ export function App(): JSX.Element {
     try {
       await runSaveNow();
     } finally {
-      setReviewBusy(false);
-      setReviewModel(null);
+      closeReview();
     }
   }, [reviewBusy, reviewMode, restoreDraftNow, closeReview, runSaveNow]);
 
@@ -3024,10 +3064,7 @@ export function App(): JSX.Element {
         event.preventDefault();
         event.stopImmediatePropagation();
         if (conflict.confirming) setConflictConfirm(null);
-        else {
-          conflictSourceRef.current = null;
-          setConflictPanel(null);
-        }
+        else closeConflict();
         return;
       }
       // 审阅面板也是模态的：Esc 收起；开面板时其它快捷键一律不跑（与冲突面板同口径）。
@@ -3036,10 +3073,7 @@ export function App(): JSX.Element {
         if (event.key === 'Escape') {
           event.preventDefault();
           event.stopImmediatePropagation();
-          if (!review.busy) {
-            setReviewModel(null);
-            setReviewBusy(false);
-          }
+          if (!review.busy) closeReview();
         }
         return;
       }
@@ -3048,7 +3082,7 @@ export function App(): JSX.Element {
         if (event.key === 'Escape') {
           event.preventDefault();
           event.stopImmediatePropagation();
-          setExternalDiffModel(null);
+          closeExternalDiff();
         }
         return;
       }
@@ -3058,7 +3092,7 @@ export function App(): JSX.Element {
         if (event.key === 'Escape') {
           event.preventDefault();
           event.stopImmediatePropagation();
-          setFilterOpen(false);
+          closeFilter();
         }
         return;
       }
@@ -3175,6 +3209,10 @@ export function App(): JSX.Element {
     closeWorkspaceSearch,
     closeSettings,
     closeShortcuts,
+    closeConflict,
+    closeReview,
+    closeExternalDiff,
+    closeFilter,
   ]);
 
   // Univer 只在"真的有事要画"的时候初始化：空状态不该先付一遍网格引擎的启动成本，
@@ -3464,15 +3502,15 @@ export function App(): JSX.Element {
     if (renaming !== null) renameInputRef.current?.focus();
   }, [renaming]);
 
-  // 删除确认框：Esc = 取消（与右键菜单的关闭方式一致）。
+  // 删除确认框：Esc = 取消（与右键菜单的关闭方式一致），焦点同样还给网格。
   useEffect(() => {
     if (deleting === null) return;
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setDeleting(null);
+      if (event.key === 'Escape') closeDeleteConfirm();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [deleting]);
+  }, [deleting, closeDeleteConfirm]);
 
   const sheets = snapshot?.sheets ?? [];
   const goToSheets: readonly GoToSheet[] = sheets.map((sheet) => ({
@@ -4652,11 +4690,7 @@ export function App(): JSX.Element {
               {t('sheetDelete.hintAfter')}
             </p>
             <div className="modal-actions">
-              <button
-                type="button"
-                data-testid="sheet-delete-cancel"
-                onClick={() => setDeleting(null)}
-              >
+              <button type="button" data-testid="sheet-delete-cancel" onClick={closeDeleteConfirm}>
                 {t('common.cancel')}
               </button>
               <button
@@ -4848,10 +4882,7 @@ export function App(): JSX.Element {
               <button
                 type="button"
                 data-testid="update-preview-cancel"
-                onClick={() => {
-                  setImportUpdate(null);
-                  setImportUpdateError(null);
-                }}
+                onClick={cancelImportUpdate}
               >
                 {t('common.cancel')}
               </button>

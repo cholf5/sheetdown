@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { launchApp } from './app.mjs';
 import { createConflictFixtureWorkbook } from './fixture.mjs';
+import { waitForGridFocus } from './focus.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 
 /** 外部改过的磁盘内容：第 2 行名字改成 `goblin-EXT`，其余不变。 */
@@ -122,6 +123,7 @@ test('冲突：外部删一行 + 改一行 → 选删除与选中我的修改 �
   assert.match(await page.getByTestId('conflict-progress').innerText(), /已选 2 \/ 2/u);
   await page.getByTestId('conflict-confirm').click();
   await page.getByTestId('conflict-panel').waitFor({ state: 'detached', timeout: 15_000 });
+  await waitForGridFocus(page, '冲突调和关闭后焦点应回网格');
 
   const after = await fixture.dataText();
   assert.match(after, /goblin-LOCAL/u, '我改的那行是新值');
@@ -156,6 +158,7 @@ test('冲突：改选"取我的" → 被对方删掉的行还在，且是我的�
   await itemLocator(page, 'row:items:3').locator('[data-side="ours"]').click();
   await page.getByTestId('conflict-confirm').click();
   await page.getByTestId('conflict-panel').waitFor({ state: 'detached', timeout: 15_000 });
+  await waitForGridFocus(page, '冲突调和关闭后焦点应回网格');
 
   const after = await fixture.dataText();
   assert.equal(after, 'id\tname\thp\n1\t史莱姆\t30\n2\tgoblin-LOCAL\t50\n3\tking-LOCAL\t70\n');
@@ -226,6 +229,7 @@ test('冲突："重新加载（丢弃本地）"→ 二次确认 → 本地改动
 
   await page.getByTestId('conflict-reload-confirm').click();
   await page.getByTestId('conflict-panel').waitFor({ state: 'detached', timeout: 15_000 });
+  await waitForGridFocus(page, '冲突重新加载关闭后焦点应回网格');
 
   assert.deepEqual(await fixture.data(), before, '重新加载不写盘');
   assert.equal(await page.getByTestId('dirty-badge').count(), 0, '本地改动应当被丢弃');
@@ -257,6 +261,7 @@ test('冲突："保留本地（覆盖磁盘）"→ 二次确认 → 磁盘被覆
 
   await page.getByTestId('conflict-keep-confirm').click();
   await page.getByTestId('conflict-panel').waitFor({ state: 'detached', timeout: 15_000 });
+  await waitForGridFocus(page, '冲突保留本地关闭后焦点应回网格');
 
   const after = await fixture.dataText();
   assert.equal(after, 'id\tname\thp\n1\t史莱姆\t30\n2\tgoblin-LOCAL\t50\n3\t哥布林王\t70\n');

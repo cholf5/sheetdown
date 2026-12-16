@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { launchApp } from './app.mjs';
 import { createSortFixtureWorkbook } from './fixture.mjs';
+import { waitForGridFocus } from './focus.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 
 async function openFixture(app, page, dir) {
@@ -265,6 +266,7 @@ test('范围外公式引用了被排序的行：确认框列出数量与例子�
 
   await page.getByTestId('sort-confirm-cancel').click();
   await confirm.waitFor({ state: 'detached', timeout: 10_000 });
+  await waitForGridFocus(page, '排序确认框取消后焦点应回网格');
   const after = await fixture.bytes();
   assert.deepEqual(after.data, before.data, '取消排序不能写 data.tsv');
   assert.deepEqual(after.style, before.style, '取消排序不能写 style.css');

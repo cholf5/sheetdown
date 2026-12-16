@@ -18,6 +18,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { launchApp } from './app.mjs';
 import { createFilterFixtureWorkbook } from './fixture.mjs';
+import { waitForGridFocus } from './focus.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -83,6 +84,7 @@ async function applyFilter(page, { column = 1, keep = ['史莱姆'] } = {}) {
   }
   await page.getByTestId('filter-apply').click();
   await page.getByTestId('filter-panel').waitFor({ state: 'detached', timeout: 15_000 });
+  await waitForGridFocus(page, '筛选确定后焦点应回网格');
 }
 
 const summaryText = (page) => page.getByTestId('filter-summary').innerText();
@@ -140,6 +142,13 @@ test('筛选：磁盘零变化、dirty 不变、零事务；Ctrl+S 不写文件'
   assert.equal(await page.getByTestId('filter-indicator').count(), 0, '清除后状态条收起');
   assert.deepEqual(await fixture.gridData(), before.data, '清除筛选同样不写盘');
   assert.equal(await fixture.gridStyle(), before.style);
+
+  // Esc 收起筛选面板后焦点同样回网格。
+  await page.getByTestId('filter-open').click();
+  await page.getByTestId('filter-panel').waitFor({ timeout: 15_000 });
+  await page.keyboard.press('Escape');
+  await page.getByTestId('filter-panel').waitFor({ state: 'detached', timeout: 15_000 });
+  await waitForGridFocus(page, '筛选面板 Esc 关闭后焦点应回网格');
 
   assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
 });

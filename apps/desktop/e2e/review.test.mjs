@@ -13,6 +13,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { launchApp } from './app.mjs';
 import { createConflictFixtureWorkbook } from './fixture.mjs';
+import { typeOpensCellEditor, waitForGridFocus } from './focus.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 
 async function openFixture(app, page, dir) {
@@ -107,6 +108,7 @@ test('审阅：改值 / 改样式 / 新建表 → 三项都描述正确 → 点�
   // 面板里的「保存」走同一条保存路径
   await page.getByTestId('review-save').click();
   await page.getByTestId('review-panel').waitFor({ state: 'detached', timeout: 15_000 });
+  await waitForGridFocus(page, '审阅保存关闭后焦点应回网格');
   await waitClean(page);
 
   const dataText = await readFile(path.join(fixture.dir, 'items', 'data.tsv'), 'utf8');
@@ -136,6 +138,7 @@ test('审阅：打开后直接关掉 → 磁盘零字节变化、dirty 不变、
   assert.match(await page.getByTestId('review-body').innerText(), /goblin-KEEP/u);
   await page.getByTestId('review-close').click();
   await page.getByTestId('review-panel').waitFor({ state: 'detached', timeout: 15_000 });
+  await waitForGridFocus(page, '审阅关闭按钮后焦点应回网格');
 
   assert.deepEqual(await fixture.data(), before, '打开 / 关闭审阅不能写盘');
   assert.equal(await page.getByTestId('dirty-badge').innerText(), dirtyBefore, 'dirty 不变');
@@ -170,6 +173,8 @@ test('审阅：干净文档 → 空状态文案，不是空白面板', async (t)
 
   await page.keyboard.press('Escape');
   await page.getByTestId('review-panel').waitFor({ state: 'detached', timeout: 10_000 });
+  await waitForGridFocus(page, '审阅 Esc 关闭后焦点应回网格');
+  await typeOpensCellEditor(page, 'x');
   assert.deepEqual(pageErrors, []);
 });
 
@@ -208,5 +213,6 @@ test('审阅：一次改很多（600 处）→ 界面仍然响应，显示截断
   );
   await page.getByTestId('review-close').click();
   await page.getByTestId('review-panel').waitFor({ state: 'detached', timeout: 10_000 });
+  await waitForGridFocus(page, '审阅关闭后焦点应回网格');
   assert.deepEqual(pageErrors, []);
 });

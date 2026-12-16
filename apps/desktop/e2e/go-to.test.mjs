@@ -15,6 +15,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { closeApp, launchApp } from './app.mjs';
 import { createFixtureWorkbook, createGoToFixtureWorkbook } from './fixture.mjs';
+import { typeOpensCellEditor, waitForGridFocus } from './focus.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 import { activeSnapshot, waitForSelection } from './wait.mjs';
 
@@ -86,6 +87,7 @@ test('Ctrl+G 输入 C3：选中 C3 并滚到可见；零事务、零 dirty、不
   assert.equal(selection?.col, 2);
   assert.equal(selection?.rows, 1);
   assert.equal(selection?.cols, 1);
+  await waitForGridFocus(page, '定位跳转后焦点应回网格');
 
   // C3 右下角坐标落在网格视口里 = 真的滚到了可见位置。
   await page.waitForFunction(
@@ -136,6 +138,7 @@ test('Ctrl+G 输入 items!B2：切到 items 表并选中 B2', async (t) => {
   const selection = await page.evaluate(() => window.sheetdownProbe.selection());
   assert.equal(selection?.row, 1);
   assert.equal(selection?.col, 1);
+  await waitForGridFocus(page, '跨表定位后焦点应回网格');
 
   assert.equal(await probe(page, 'transactions'), 0, '跨表定位不产生事务');
   const snapshot = await activeSnapshot(page);
@@ -216,5 +219,7 @@ test('Ctrl+G 非法输入：框内报错、不关闭、零事务；Esc 关闭并
     null,
     { timeout: 10_000 },
   );
+  await waitForGridFocus(page, '定位 Esc 关闭后焦点应回网格');
+  await typeOpensCellEditor(page, 'x');
   assert.deepEqual(pageErrors, []);
 });

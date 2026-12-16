@@ -13,6 +13,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { launchApp } from './app.mjs';
 import { createExternalWatchFixtureWorkbook } from './fixture.mjs';
+import { typeOpensCellEditor, waitForGridFocus } from './focus.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 import { waitForStatus, waitForWorkbookTitle } from './wait.mjs';
 
@@ -130,7 +131,8 @@ test('脏标签 + 外部改 → 不自动加载、标记出现、本地值还在
   await page.getByTestId('conflict-panel').waitFor({ timeout: 15_000 });
   assert.equal(await page.locator('[data-unit="row:items:1"]').count(), 1);
   await page.getByTestId('conflict-dismiss').click();
-  assert.equal(await page.getByTestId('conflict-panel').count(), 0);
+  await page.getByTestId('conflict-panel').waitFor({ state: 'detached', timeout: 10_000 });
+  await waitForGridFocus(page, '冲突面板暂不处理后焦点应回网格');
   assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('B2')), 'local-1');
   assert.match(await fixture.dataText(), /disk-1/u, '冲突面板没有写盘');
   assert.deepEqual(pageErrors, []);
@@ -236,6 +238,8 @@ test('「查看差异」看到变更行与上下文，左右并排；关闭后�
 
   await page.getByTestId('external-diff-close').click();
   await page.getByTestId('external-diff-panel').waitFor({ state: 'detached', timeout: 15_000 });
+  await waitForGridFocus(page, '外部改动差异关闭后焦点应回网格');
+  await typeOpensCellEditor(page, 'x');
   assert.equal(
     await page.evaluate(() => window.sheetdownProbe.transactions()),
     beforeTransactions,

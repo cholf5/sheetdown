@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { launchApp } from './app.mjs';
 import { createFindReplaceFixtureWorkbook } from './fixture.mjs';
+import { waitForGridFocus } from './focus.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 
 async function openFixture(app, page, dir, sheet) {
@@ -280,6 +281,7 @@ test('Esc 关闭浮条：不改 dirty、磁盘零变化、焦点还给网格', a
     );
   });
   assert.equal(returned, true, 'Esc 关闭后焦点回到网格');
+  await waitForGridFocus(page, '查找浮条 Esc 关闭后焦点应回网格');
   const snapshot = await page.evaluate(() =>
     window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
   );

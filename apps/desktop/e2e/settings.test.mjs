@@ -17,6 +17,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { closeApp, launchApp } from './app.mjs';
 import { createFixtureWorkbook } from './fixture.mjs';
+import { waitForGridFocus } from './focus.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, '..');
@@ -263,6 +264,7 @@ test('Esc 关掉设置 / 快捷键浮层后，焦点回网格可以继续打字'
     null,
     { timeout: 10_000 },
   );
+  await waitForGridFocus(page, '快捷键一览 Esc 关闭后焦点应回网格');
   await page.keyboard.type('x');
   await page.waitForFunction(() => window.sheetdownProbe.cellEditing() === true, null, {
     timeout: 10_000,
@@ -279,6 +281,7 @@ test('Esc 关掉设置 / 快捷键浮层后，焦点回网格可以继续打字'
     null,
     { timeout: 10_000 },
   );
+  await waitForGridFocus(page, '设置页 Esc 关闭后焦点应回网格');
   await page.keyboard.type('y');
   await page.waitForFunction(() => window.sheetdownProbe.cellEditing() === true, null, {
     timeout: 10_000,

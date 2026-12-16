@@ -420,10 +420,10 @@ export interface GridAdapter {
   /** 形状重建之后才落的矩形选区（0 起算；`rows` / `cols` 从 1 起算） */
   selectRangeAfterRebuild(row: number, col: number, rows: number, cols: number): void;
   /**
-   * 把键盘焦点还给网格（查找 / 替换浮条按 Esc 关闭时用）。
+   * 把键盘焦点还给网格（浮层 / 查找浮条关掉时用）。
    *
-   * 不自绘一套焦点系统：优先把焦点放回网格里最近一次获得焦点的元素（Univer 的 `render-canvas`），
-   * 找不到就找容器里的 `render-canvas`；两者都没有就什么都不做。
+   * 不自绘一套焦点系统：网格已经挂好就优先放回最近一次获得焦点的合法目标；
+   * 还没挂好时等它真的可聚焦再交回去（网格 rebuild 期间不能把焦点丢给 body）。
    */
   focusGrid(): void;
   /**
@@ -925,14 +925,76 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     cancelledResize = false;
   };
   window.addEventListener('pointerdown', onPointerDown, { capture: true });
-  /** 网格里最近一次获得焦点的元素：Esc 关闭查找浮条时把键盘焦点还回去。 */
+  /**
+   * 网格里最近一次获得焦点的合法目标：浮层 / 查找浮条关掉时把键盘焦点还回去。
+   *
+   * 不是容器里任何获得焦点的元素都算：Univer 给每个文档渲染单元都挂一块
+   * `data-u-comp="render-canvas"` 的画布，其中隐藏的格内编辑器画布（0×0、没有
+   * `data-u-unit-id`）在 DOM 里排在真正的表画布前面；把它当"网格"只会触发引擎把焦点
+   * 转给尚未就绪的内部编辑器，丢掉用户的第一个按键。
+   */
   let lastFocusedInGrid: HTMLElement | null = null;
+  const isGridFocusTarget = (element: EventTarget | null): element is HTMLElement => {
+    if (!(element instanceof HTMLElement) || element === container) return false;
+    if (!container.contains(element)) return false;
+    return !element.matches('[data-u-comp="render-canvas"]:not([data-u-unit-id])');
+  };
   const onFocusIn = (event: FocusEvent): void => {
-    if (event.target instanceof HTMLElement && container.contains(event.target)) {
-      lastFocusedInGrid = event.target;
-    }
+    if (isGridFocusTarget(event.target)) lastFocusedInGrid = event.target;
   };
   container.addEventListener('focusin', onFocusIn);
+
+  /**
+   * 浮层 / 浮条关掉后把焦点还给网格的共享实现。
+   *
+   * 工作簿刚打开或刚重建时 Univer 还没把表的画布挂进 DOM；这时直接 focus 会落空或
+   * 落到隐藏的文档画布上。按帧重试到真正的表画布挂好，再走引擎的焦点路径；一旦用户
+   * 把焦点移去别处（公式栏 / 侧栏 / 另一个浮层）立即停手，不抢焦点。
+   */
+  let focusRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let focusRetryCount = 0;
+  const FOCUS_RETRY_INTERVAL_MS = 16;
+  const FOCUS_RETRY_LIMIT = 300;
+  const cancelFocusRetry = (): void => {
+    if (focusRetryTimer !== null) clearTimeout(focusRetryTimer);
+    focusRetryTimer = null;
+    focusRetryCount = 0;
+  };
+  const canStillRestoreGridFocus = (): boolean => {
+    const active = document.activeElement;
+    if (active === null || active === document.body) return true;
+    return isGridFocusTarget(active);
+  };
+  const focusGridNow = (): boolean => {
+    if (isGridFocusTarget(document.activeElement)) return true;
+    // 表的画布带 `data-u-unit-id`；它不在 = Univer 还没把网格挂出来 / 正在重建，等下一轮。
+    const sheetCanvas = container.querySelector<HTMLElement>(
+      '[data-u-comp="render-canvas"][data-u-unit-id]',
+    );
+    if (sheetCanvas === null) return false;
+    if (isGridFocusTarget(lastFocusedInGrid)) {
+      lastFocusedInGrid.focus();
+      if (isGridFocusTarget(document.activeElement)) return true;
+    }
+    // 聚焦表画布会走 Univer 的 focusin 官方路径（恢复 focusUnit 并聚焦隐藏的格内输入元素）；
+    // 再直接聚焦内部的 contenteditable，保证紧跟着的那一下按键不会在微任务空档里丢掉。
+    sheetCanvas.focus();
+    container.querySelector<HTMLElement>('[data-u-comp="editor"]')?.focus();
+    return isGridFocusTarget(document.activeElement);
+  };
+  const attemptGridFocus = (): void => {
+    focusRetryTimer = null;
+    if (!canStillRestoreGridFocus()) {
+      focusRetryCount = 0;
+      return;
+    }
+    if (focusGridNow() || focusRetryCount >= FOCUS_RETRY_LIMIT) {
+      focusRetryCount = 0;
+      return;
+    }
+    focusRetryCount += 1;
+    focusRetryTimer = setTimeout(attemptGridFocus, FOCUS_RETRY_INTERVAL_MS);
+  };
   /**
    * `Ctrl/Cmd + 滚轮` 不给任何人：引擎自带一条滚轮缩放（`scene.onMouseWheel$`），它只改引擎里的比例、
    * 不经过我们的状态，状态栏就会和画面打架；Chromium 还可能把整个界面（工具栏 / 公式栏 / 状态栏）一起缩了。
@@ -2936,10 +2998,8 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     cutSelection: () => executeSheetCommand(CUT_COMMAND),
     pasteClipboard: () => executeSheetCommand(PASTE_COMMAND),
     focusGrid(): void {
-      const target = lastFocusedInGrid?.isConnected
-        ? lastFocusedInGrid
-        : container.querySelector<HTMLElement>('[data-u-comp="render-canvas"]');
-      target?.focus();
+      cancelFocusRetry();
+      attemptGridFocus();
     },
     commitFormulaBar,
     showSheetForPick,
@@ -3005,6 +3065,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       return fWorksheet.getZoom();
     },
     dispose(): void {
+      cancelFocusRetry();
       if (flushTimer !== null) clearTimeout(flushTimer);
       flushTimer = null;
       clearRecalcTimers();

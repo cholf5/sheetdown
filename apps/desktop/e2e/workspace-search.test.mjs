@@ -16,6 +16,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { closeApp, launchApp } from './app.mjs';
 import { createWorkspaceSearchBulkFixture, createWorkspaceSearchFixture } from './fixture.mjs';
+import { waitForFocus, waitForGridFocus } from './focus.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 import { waitForSelection, waitForStatus, waitForWorkbookTitle } from './wait.mjs';
 
@@ -95,6 +96,7 @@ test('搜索命中两个 workbook，点击跳到正确的 sheet / 格子', async
   await waitForWorkbookTitle(page, 'alpha', 30_000);
   await page.getByTestId('sheet-alpha-data').waitFor({ timeout: 15_000 });
   await waitForSelection(page, 'B2');
+  await waitForGridFocus(page, '内容搜索命中跳转后焦点应回网格');
 
   // 第二条 workbook 的命中：再开一次面板，点 beta 的 B3。
   await openSearch(page);
@@ -110,6 +112,7 @@ test('搜索命中两个 workbook，点击跳到正确的 sheet / 格子', async
   await waitForWorkbookTitle(page, 'beta', 30_000);
   await page.getByTestId('sheet-beta-data').waitFor({ timeout: 15_000 });
   await waitForSelection(page, 'B3');
+  await waitForGridFocus(page, '内容搜索跨 workbook 跳转后焦点应回网格');
 
   assert.deepEqual(pageErrors, []);
 });
@@ -178,6 +181,7 @@ test('超过 500 条：显示截断文案，面板不卡死、能关掉', async 
   await page.keyboard.press('Escape');
   await page.getByTestId('workspace-search').waitFor({ state: 'detached', timeout: 15_000 });
   await page.getByTestId('workspace-path').waitFor({ timeout: 10_000 });
+  await waitForFocus(page, ['body'], '没有打开 workbook 时关闭内容搜索，允许停在明确允许的 body');
 
   assert.deepEqual(pageErrors, []);
 });
