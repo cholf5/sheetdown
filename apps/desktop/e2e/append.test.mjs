@@ -24,6 +24,12 @@ import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { createExtentFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
+import {
+  selectWhenReady,
+  waitForSnapshot,
+  waitForSnapshotCell,
+  waitForTransactions,
+} from './wait.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, '..');
@@ -61,6 +67,11 @@ async function openFixture(app, page, dir) {
   await page.waitForFunction(() => window.sheetdownProbe?.sheet() === 'grid', null, {
     timeout: 15_000,
   });
+  // `sheet()` 只说明模型挂上了；画布是下一拍才画的。右键菜单 / 选区都落在 canvas 上，
+  // 抢在 `rendered()` 之前点，菜单可能开在一个还没接上事件的容器上（右键被吞、命令没发出）。
+  await page.waitForFunction(() => window.sheetdownProbe?.rendered() === true, null, {
+    timeout: 15_000,
+  });
 }
 
 const probe = (page, method, ...args) =>
@@ -76,40 +87,6 @@ async function save(page) {
     null,
     { timeout: 15_000 },
   );
-}
-
-/**
- * 轮询主进程快照。
- *
- * 不能用 `page.waitForFunction(async () => { const s = await getSnapshot(window.sheetdownActiveTabId); ... })`：
- * Playwright 不会等 predicate 返回的 Promise，那个函数一返回 Promise 就被当成 truthy。
- * “加行之后 extent 变成 6 / dirty 变成 3”这类断言如果这么写，等于什么都没等。
- */
-async function waitForSnapshot(page, check, timeout = 20_000) {
-  const started = Date.now();
-  while (Date.now() - started < timeout) {
-    const snapshot = await page.evaluate(() =>
-      window.sheetdown.getSnapshot(window.sheetdownActiveTabId),
-    );
-    if (check(snapshot)) return snapshot;
-    await page.waitForTimeout(100);
-  }
-  throw new Error('等快照超时');
-}
-
-/**
- * 等这一笔编辑真的落到主进程（flush 是排在栈退之后的 0ms 宏任务）。
- *
- * 不先等它就按 Ctrl+S 是在赌时序：保存命令读渲染层手上那份快照判"能不能存"，
- * 而这时候编辑可能还没交出去。等事务数到位再存，测的才是"输入 → 保存"这条真链路。
- */
-async function waitForTransactions(page, count) {
-  await page.waitForFunction(
-    (expected) => window.sheetdownProbe.transactions() >= expected,
-    count,
-    { timeout: 15_000 },
-  );
-  assert.equal(await probe(page, 'transactions'), count, '一次输入 = 一笔事务');
 }
 
 /** 右键 → 菜单 → 某一个末尾扩展命令（点几次就加几次，N ≥ 1 的口径）。 */
@@ -132,7 +109,9 @@ const extentOf = (page) =>
 /** 选中一个格子并真的键入一段文字（走 Univer 的编辑流程，不直接改模型）。 */
 async function typeInto(page, a1, text) {
   await page.getByTestId('grid').click({ position: { x: 40, y: 40 } });
-  assert.equal(await probe(page, 'select', a1), true, `应该能选中 ${a1}`);
+  // 加行 / 加列之后网格是**异步**重建的：选择模型认这个地址之前，敲下去可能落在旧形状上
+  // （甚至落进上一次的选区）。等它真的能选，而不是睡一觉再赌。
+  assert.equal(await selectWhenReady(page, a1), true, `应该能选中 ${a1}`);
   await page.waitForFunction(() => document.activeElement?.tagName === 'DIV', null, {
     timeout: 10_000,
   });
@@ -169,6 +148,9 @@ test('末尾加 3 行 → 在新增行里写值 → 保存：原有行逐字节�
 
   await typeInto(page, 'A4', 'x');
   await waitForTransactions(page, 1);
+  assert.equal(await probe(page, 'transactions'), 1, '一次输入 = 一笔事务');
+  // 值真的进了主进程；保存写下去的才是这一格（不是只有画布上好看）。
+  await waitForSnapshotCell(page, 'A4', { kind: 'text', value: 'x' }, { sheet: 'grid' });
   await save(page);
 
   const after = await fixture.dataText();
@@ -191,10 +173,18 @@ test('末尾加 2 列 → 在新列里写值 → 保存：那一行的行尾多�
   // 加列是视图宽度：不产生事务、也没有未保存改动（空列写不进 data.tsv）。
   assert.equal(await page.getByTestId('dirty-badge').count(), 0, '加空列不该产生未保存改动');
   assert.equal(await probe(page, 'transactions'), 0, '加空列不该产生事务');
+  // 加的是**草稿列**：默认就留 1 格草稿（所以 C2 一直能选），加 2 列之后草稿列变成 3，
+  // 引擎要等下一份投影到达才铺到 5 列（2 数据 + 3 草稿）。不等它就去断言 / 落笔，
+  // 测到的可能还是加列之前的形状。
+  await page.waitForFunction(() => window.sheetdownProbe?.columnCount() === 5, null, {
+    timeout: 15_000,
+  });
 
   // C2 = 第 2 行第 3 列：写完 C 列才真正存在（D 列仍然空）。
   await typeInto(page, 'C2', 'z');
   await waitForTransactions(page, 1);
+  assert.equal(await probe(page, 'transactions'), 1, '一次输入 = 一笔事务');
+  await waitForSnapshotCell(page, 'C2', { kind: 'text', value: 'z' }, { sheet: 'grid' });
   await save(page);
 
   const after = await fixture.dataText();
@@ -215,6 +205,12 @@ test('加 3 行不输入就保存 → 重新打开：行数是 6（3 原有 + 3 
   await openFixture(app, page, fixture.dir);
 
   await appendVia(page, 'sheet.append-rows', 3);
+  // 点菜单只是把命令交出去：先等主进程确实收下这三行（extent 6），再按 Ctrl+S。
+  // 否则保存可能和这条 IPC 抢跑，写下去的仍是 3 行（这条用例就是验“加完就存”）。
+  await waitForSnapshot(
+    page,
+    (snapshot) => snapshot.sheets.find((sheet) => sheet.dir === 'grid')?.extent?.rows === 6,
+  );
   await save(page);
 
   const saved = await fixture.dataText();
@@ -223,17 +219,19 @@ test('加 3 行不输入就保存 → 重新打开：行数是 6（3 原有 + 3 
   assert.equal(linesOf(saved).length, 6);
 
   // 重新加载（保存之后是 clean，不会弹确认框）→ 从磁盘重读，这就是"重新打开之后看到的样子"。
-  const revision = await page.evaluate(
-    async () => (await window.sheetdown.getSnapshot(window.sheetdownActiveTabId))?.revision ?? -1,
+  // 重载会**换一份会话**：撤销栈被清空（加过的三行现在都在 baseline 里）。
+  // 不能等 revision 前进——新会话的 revision 从 0 重新数，反而会变小；
+  // 也不能写 `page.waitForFunction(async () => …)`：Playwright 不等 Promise，等于没等。
+  const previousUndo = await page.evaluate(
+    async () => (await window.sheetdown.getSnapshot(window.sheetdownActiveTabId))?.history.undo,
   );
+  assert.ok(previousUndo > 0, '保存不会清撤销栈：重载之前应该还有三步可撤');
   await pressShortcut(page, 'r');
-  await page.waitForFunction(
-    async (previous) => {
-      const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
-      return snapshot !== null && snapshot.revision > previous;
-    },
-    revision,
-    { timeout: 15_000 },
+  await waitForSnapshot(
+    page,
+    (snapshot) => snapshot.history.undo === 0,
+    15_000,
+    '等重新加载（新会话的撤销栈清空）超时',
   );
   assert.deepEqual(await extentOf(page), { rows: 6, cols: 2 }, '重开之后是 6 行');
   assert.ok((await probe(page, 'rowCount')) >= 6, '网格至少画到 6 行——空行也是数据');
@@ -263,13 +261,15 @@ test('点一次"加行"，光标就落在新增那一行：接着直接敲字，
 
   // 不点任何别的格子，直接敲——这就是"录下一行"的动作。
   await page.getByTestId('grid').click({ position: { x: 40, y: 40 } });
-  await page.evaluate(() => window.sheetdownProbe.select('A4'));
+  assert.equal(await selectWhenReady(page, 'A4'), true, '应该能选中新增行 A4');
   await page.waitForFunction(() => document.activeElement?.tagName === 'DIV', null, {
     timeout: 10_000,
   });
   await page.keyboard.type('below');
   await page.keyboard.press('Enter');
   await waitForTransactions(page, 1);
+  assert.equal(await probe(page, 'transactions'), 1, '一次输入 = 一笔事务');
+  await waitForSnapshotCell(page, 'A4', { kind: 'text', value: 'below' }, { sheet: 'grid' });
   await save(page);
 
   assert.equal(await fixture.dataText(), 'a\tb\n1\t2\n3\t4\nbelow\n');

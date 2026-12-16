@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { createVisibilityFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
+import { waitForDirtyUnit, waitForSnapshotCell, waitForTransactions } from './wait.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, '..');
@@ -54,6 +55,10 @@ async function openFixture(app, page, dir) {
   await page.getByTestId('sheet-grid').waitFor({ timeout: 15_000 });
   await page.getByTestId('sheet-grid').click();
   await page.waitForFunction(() => window.sheetdownProbe?.sheet() === 'grid', null, {
+    timeout: 15_000,
+  });
+  // 模型挂上 ≠ 画布画好：右键菜单作用在 canvas 上，等它真的出来再点。
+  await page.waitForFunction(() => window.sheetdownProbe?.rendered() === true, null, {
     timeout: 15_000,
   });
 }
@@ -240,23 +245,19 @@ test('隐藏 B 列后改 C2：保存后 data.tsv 只有那一行变，改的是 
   await page.waitForFunction(() => document.activeElement?.tagName === 'DIV', null, {
     timeout: 10_000,
   });
-  // 隐藏 B 列已经让 dirty 非空；等"这一笔输入"自己落进主进程，
-  // 否则整套并发跑时 save 可能抢在 flush 之前，存进去的还是旧值（本用例早先就偶发红在这里）。
+  // 隐藏 B 列已经让 dirty 非空（`style:grid:...`），所以“有脏标记”证明不了这一笔输入。
+  // 三个信号各钉一件事：事务计数（已交给主进程）→ 具体的 cell 脏单元（落账的是 C2 这一格，
+  // 不是隐藏样式留下的旧账）→ 快照里这一格的值就是 99（不是旧值）。
   const beforeEdit = await probe(page, 'transactions');
   await page.keyboard.type('99');
   await page.keyboard.press('Enter');
-  await page.waitForFunction(
-    (expected) => window.sheetdownProbe.transactions() > expected,
-    beforeEdit,
-    { timeout: 15_000 },
-  );
-  await page.waitForFunction(
-    async () => {
-      const snapshot = await window.sheetdown.getSnapshot(window.sheetdownActiveTabId);
-      return snapshot?.dirty?.includes('cell:grid:1:2') ?? false;
-    },
-    null,
-    { timeout: 15_000 },
+  await waitForTransactions(page, beforeEdit + 1, 15_000);
+  await waitForDirtyUnit(page, 'cell:grid:1:2', 15_000);
+  await waitForSnapshotCell(
+    page,
+    'C2',
+    { kind: 'number', literal: '99' },
+    { sheet: 'grid', timeout: 15_000 },
   );
   await page.getByTestId('dirty-badge').waitFor({ timeout: 15_000 });
   assert.equal(String(await probe(page, 'cell', 'C2')), '99');

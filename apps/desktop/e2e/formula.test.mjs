@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { createBrokenFormulaFixtureWorkbook, createFormulaFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
+import { waitForSnapshot } from './wait.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, '..');
@@ -181,20 +182,21 @@ test('非公式格不被引擎改动：先改 B2，再打开另一个含脏公�
   await app.evaluate(({ dialog }, target) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target] });
   }, second.dir);
+  // 打开会重建引擎里的工作簿：记住第一本的 id，后面用它证明“网格真的换了”。
+  const firstWorkbookId = await page.evaluate(() => window.sheetdownProbe.workbookId());
   await pressShortcut(page, 'o');
   await page.getByTestId('tab-second-book').waitFor({ timeout: 30_000 });
+  // 标签栏（`tabsChanged`）比活动快照（`snapshotChanged`）先到：先等主进程的活动快照
+  // 真的是第二本，再谈网格内容。
+  await waitForSnapshot(page, (snapshot) => snapshot.dir === second.dir);
+  // 两本书的表都叫 `calc`，`sheet()` 证明不了换没换；目录不同会**整份重建**引擎工作簿，
+  // `workbookId` 换掉才是“网格已经是第二本”的信号。
   await page.waitForFunction(
-    () =>
-      document
-        .querySelector('[data-testid="workbook-title"]')
-        ?.textContent?.includes('second-book'),
-    null,
+    (previous) => window.sheetdownProbe.workbookId() !== previous,
+    firstWorkbookId,
     { timeout: 15_000 },
   );
-  // 两本书的表都叫 `calc`：等**值**变成第二本的，才能证明网格真的换过去了。
-  await page.waitForFunction(() => window.sheetdownProbe?.sheet() === 'calc', null, {
-    timeout: 15_000,
-  });
+  // 重建之后才轮到值：B2 是第二本的 `keep`（第一本里是 `edited`）。
   await page.waitForFunction(() => window.sheetdownProbe.cell('B2') === 'keep', null, {
     timeout: 15_000,
   });
@@ -210,11 +212,12 @@ test('非公式格不被引擎改动：先改 B2，再打开另一个含脏公�
   assert.match(await page.getByTestId('status').innerText(), /已重算 1 个公式格/u);
 
   // 第一本里那次编辑没被漏掉（切回它的标签），也没在磁盘上留下任何东西
+  const secondWorkbookId = await page.evaluate(() => window.sheetdownProbe.workbookId());
   await page.getByTestId('tab-first-book').click();
+  await waitForSnapshot(page, (snapshot) => snapshot.dir === first.dir);
   await page.waitForFunction(
-    () =>
-      document.querySelector('[data-testid="workbook-title"]')?.textContent?.includes('first-book'),
-    null,
+    (previous) => window.sheetdownProbe.workbookId() !== previous,
+    secondWorkbookId,
     { timeout: 15_000 },
   );
   await page.waitForFunction(() => window.sheetdownProbe.cell('B2') === 'edited', null, {

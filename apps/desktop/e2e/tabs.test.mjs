@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { _electron as electron } from 'playwright';
 import { createFixtureWorkbook } from './fixture.mjs';
 import { pressShortcut } from './shortcuts.mjs';
+import { waitForApp, waitForWindowTitle, waitForWorkbookTitle } from './wait.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, '..');
@@ -35,7 +36,14 @@ async function launch() {
   const page = await app.firstWindow();
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
-  await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
+  try {
+    await page.getByTestId('welcome').waitFor({ timeout: 30_000 });
+  } catch (error) {
+    // 界面没就绪时先关掉 Electron 再抛：留下的进程会挂住 node --test 的 event loop，
+    // 一条失败的用例就会把整轮 e2e 变成“永不退出”。
+    await app.close().catch(() => undefined);
+    throw error;
+  }
   return { app, page, pageErrors };
 }
 
@@ -56,25 +64,25 @@ async function openFirst(app, page, dir) {
   }, dir);
   await page.getByTestId('welcome-open').click();
   await page.getByTestId(`tab-${title}`).waitFor({ timeout: 30_000 });
+  // 标签栏（tabsChanged）比活动快照（snapshotChanged）先到：标签出现只说明“开着了”，
+  // 工作簿标题来自快照。等它，后面的标题断言才不是抢跑。
+  await waitForWorkbookTitle(page, title, 30_000);
 }
 
 /** 已经有一本时再"打开"（渲染层的 open()，与 Ctrl+O / 菜单同一条主进程路径）。 */
 async function openAnother(app, page, dir) {
+  const title = path.basename(dir);
   await app.evaluate(({ dialog }, target) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target] });
   }, dir);
   await page.evaluate(() => window.sheetdown.open());
+  await page.getByTestId(`tab-${title}`).waitFor({ timeout: 30_000 });
+  await waitForWorkbookTitle(page, title, 30_000);
 }
 
 async function switchTo(page, title) {
   await page.getByTestId(`tab-${title}`).click();
-  await page.waitForFunction(
-    (expected) =>
-      document.querySelector('[data-testid="workbook-title"]')?.textContent?.includes(expected) ===
-      true,
-    title,
-    { timeout: 15_000 },
-  );
+  await waitForWorkbookTitle(page, title, 15_000);
 }
 
 async function waitCell(page, a1, value) {
@@ -87,6 +95,10 @@ async function waitCell(page, a1, value) {
 
 /** 选中一个格子并真的键入一段文字（走 Univer 的编辑流程，不直接改模型）。 */
 async function typeInto(page, a1, text) {
+  // 切标签会重建工作簿：画布还没挂上时点它拿不到焦点，键就落空。
+  await page.waitForFunction(() => window.sheetdownProbe?.rendered() === true, null, {
+    timeout: 30_000,
+  });
   await page.getByTestId('grid').click({ position: { x: 40, y: 40 } });
   assert.equal(
     await page.evaluate((target) => window.sheetdownProbe.select(target), a1),
@@ -107,9 +119,6 @@ async function openItems(page) {
     timeout: 15_000,
   });
 }
-
-const windowTitle = (app) =>
-  app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getTitle() ?? null);
 
 const tabDirs = (page) =>
   page
@@ -135,12 +144,12 @@ test('开 A 再开 B：两个标签，窗口标题跟活动标签；切标签不
   await openAnother(app, page, b.dir);
   await page.getByTestId('tab-book-b').waitFor({ timeout: 30_000 });
   assert.deepEqual(await tabDirs(page), [a.dir, b.dir], '两个标签，按打开顺序');
-  assert.equal(await windowTitle(app), 'book-b — Sheetdown', '窗口标题跟活动标签');
+  await waitForWindowTitle(app, 'book-b — Sheetdown');
   assert.equal(await page.getByTestId('workbook-title').innerText(), 'book-b');
 
   // 切标签 = 纯视图动作：一笔事务都没有、主进程撤销栈仍是空的。
   await switchTo(page, 'book-a');
-  assert.equal(await windowTitle(app), 'book-a — Sheetdown');
+  await waitForWindowTitle(app, 'book-a — Sheetdown');
   assert.equal(await page.evaluate(() => window.sheetdownProbe.transactions()), 0);
   assert.equal(
     await page.evaluate(
@@ -151,7 +160,7 @@ test('开 A 再开 B：两个标签，窗口标题跟活动标签；切标签不
   assert.equal(await page.getByTestId('undo-button').isDisabled(), true);
 
   await switchTo(page, 'book-b');
-  assert.equal(await windowTitle(app), 'book-b — Sheetdown');
+  await waitForWindowTitle(app, 'book-b — Sheetdown');
   assert.equal(app.windows().length, 1, '标签都在同一个窗口里');
   assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
 });
@@ -220,8 +229,10 @@ test('两个标签各自改一格并分别保存：各自磁盘只改那一行',
   await openFirst(app, page, a.dir);
   await openItems(page);
   await typeInto(page, 'A2', 'alpha');
+  // 标签上的脏标记来自主进程快照（tabsChanged），不是引擎：等它出现，
+  // 后面切走 / 保存 / 撤消读到的才是“A 真的脏了”。
+  await page.getByTestId('tab-dirty-book-a').waitFor({ timeout: 15_000 });
   await openAnother(app, page, b.dir);
-  await page.getByTestId('tab-book-b').waitFor({ timeout: 30_000 });
   await openItems(page);
   await typeInto(page, 'A3', 'beta');
   // Ctrl+S 的 enabled 判据读渲染层快照：等这一笔真的记进主进程再按，否则会跟 IPC 抢跑。
@@ -270,8 +281,9 @@ test('A 改一格后撤消：只撤 A 的，B 的改动原样留着', async (t) 
   await openFirst(app, page, a.dir);
   await openItems(page);
   await typeInto(page, 'A2', 'alpha');
+  // 撤消走主进程唯一的撤销栈：A 的这一笔必须先在主进程落账（标签脏标记出现）。
+  await page.getByTestId('tab-dirty-book-a').waitFor({ timeout: 15_000 });
   await openAnother(app, page, b.dir);
-  await page.getByTestId('tab-book-b').waitFor({ timeout: 30_000 });
   await openItems(page);
   await typeInto(page, 'A2', 'beta');
   await page.getByTestId('tab-dirty-book-b').waitFor({ timeout: 15_000 });
@@ -311,6 +323,8 @@ test('A 脏时关 A 的标签：先确认；取消则什么都不变', async (t)
   await openFirst(app, page, a.dir);
   await openItems(page);
   await typeInto(page, 'A2', 'alpha');
+  // 关标签先问主进程“脏不脏”：等这笔事务真的记进主进程（标签脏标记出现）再关。
+  await page.getByTestId('tab-dirty-book-a').waitFor({ timeout: 15_000 });
   const before = await a.data();
 
   await app.evaluate(({ dialog }) => {
@@ -340,7 +354,7 @@ test('A 脏时关 A 的标签：先确认；取消则什么都不变', async (t)
   await page.getByTestId('tab-close-book-a').click();
   await page.getByTestId('welcome').waitFor({ timeout: 15_000 });
   assert.equal(await page.getByTestId('tab-bar').count(), 0, '没有标签就不画标签栏');
-  assert.equal(await windowTitle(app), 'Sheetdown');
+  await waitForWindowTitle(app, 'Sheetdown');
 
   assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
 });
@@ -361,12 +375,15 @@ test('A、B 都脏时关窗口：提示里两个工作簿都列出来', async (t
   await openFirst(app, page, a.dir);
   await openItems(page);
   await typeInto(page, 'A2', 'alpha');
+  await page.getByTestId('tab-dirty-book-a').waitFor({ timeout: 15_000 });
   await openAnother(app, page, b.dir);
-  await page.getByTestId('tab-book-b').waitFor({ timeout: 30_000 });
   await openItems(page);
   await typeInto(page, 'A2', 'beta');
-  // 关窗口读的是**主进程**的 dirty：等它真的收到这笔事务（脏标记出现）再关，
-  // 否则用例会跟 IPC 抢跑（值已经在引擎里，主进程还没来得及记脏）。
+  // 关窗口读的是**主进程**的 dirty：两个标签要**各自**在标签栏上出现脏标记，
+  // 才算两笔事务都进了主进程。只看活动标签的徽标不够——A 可能还没落账，
+  // 提示里就会少列一个工作簿（本用例要的正是“两个都列出来”）。
+  await page.getByTestId('tab-dirty-book-a').waitFor({ timeout: 15_000 });
+  await page.getByTestId('tab-dirty-book-b').waitFor({ timeout: 15_000 });
   await page.getByTestId('dirty-badge').waitFor({ timeout: 15_000 });
 
   await app.evaluate(({ dialog }) => {
@@ -379,7 +396,14 @@ test('A、B 都脏时关窗口：提示里两个工作簿都列出来', async (t
   });
 
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
-  await page.waitForTimeout(500);
+  // 等“确认框真的被问过一次”，而不是固定睡 500ms 赌它已经发生。
+  await waitForApp(
+    app,
+    () => (globalThis.__messages?.length ?? 0) >= 1,
+    null,
+    15_000,
+    '关窗口的确认框没有出现',
+  );
 
   const messages = await app.evaluate(() => globalThis.__messages);
   assert.equal(messages.length, 1, '关窗口只弹一次确认框');
@@ -419,7 +443,7 @@ test('重复"打开"同一个 workbook：只有一个标签，并且被激活', 
   await openAnother(app, page, a.dir);
   await switchTo(page, 'book-a');
   assert.deepEqual(await tabDirs(page), [a.dir, b.dir], '仍然是两个标签');
-  assert.equal(await windowTitle(app), 'book-a — Sheetdown');
+  await waitForWindowTitle(app, 'book-a — Sheetdown');
 
   assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');
 });

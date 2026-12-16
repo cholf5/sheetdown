@@ -243,6 +243,8 @@ export interface SheetdownProbe {
   /** 当前挂着的 sheet 目录名 */
   sheet(): string | null;
   rowCount(): number;
+  /** 网格当前**配的**列数（与 `rowCount` 对称；加列之后同样是异步换的） */
+  columnCount(): number;
   /** 实际生效的冻结（读的是 Univer 的状态，不是我们的意图） */
   freeze(): { rows: number; columns: number };
   /** 把光标放到某个格子上（等价于点它一下）；**不写任何值** */
@@ -1024,6 +1026,11 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       const workbook = univerAPI.getActiveWorkbook();
       if (workbook === null) return 0;
       return workbook.getActiveSheet()?.getMaxRows() ?? 0;
+    },
+    columnCount() {
+      const workbook = univerAPI.getActiveWorkbook();
+      if (workbook === null) return 0;
+      return workbook.getActiveSheet()?.getMaxColumns() ?? 0;
     },
     freeze() {
       const workbook = univerAPI.getActiveWorkbook();
