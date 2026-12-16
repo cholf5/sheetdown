@@ -2169,3 +2169,135 @@ body {
 .workspace-search-close:hover {
   background: #eef0f3;
 }
+
+/* 设置页：只放开关 / 语言 / 两行只读事实，沿用 .modal-card 的观感 */
+.settings-card {
+  width: min(520px, 100%);
+  outline: none;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  color: #374151;
+  font-size: 12px;
+}
+
+.settings-label {
+  flex: 0 0 64px;
+  color: #6b7280;
+}
+
+.settings-toggle input[type="checkbox"] {
+  margin: 0;
+}
+
+.settings-hint {
+  color: #8a94a6;
+}
+
+.settings-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.settings-facts {
+  margin: 12px 0;
+  padding: 8px 10px;
+  border: 1px solid #eef0f3;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.settings-facts div {
+  display: flex;
+  gap: 8px;
+}
+
+.settings-facts div + div {
+  margin-top: 6px;
+}
+
+.settings-facts dt {
+  flex: 0 0 64px;
+  color: #6b7280;
+}
+
+.settings-facts dd {
+  margin: 0;
+  color: #1f2937;
+  word-break: break-all;
+}
+
+.settings-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #1d4ed8;
+  font: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* 键盘快捷键一览：搜索框 + 分组列表，卡片自己滚动 */
+.shortcuts-card {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  max-height: min(80vh, 640px);
+}
+
+.shortcuts-search {
+  flex: 0 0 auto;
+  padding: 6px 8px;
+  border: 1px solid #c7ccd3;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.shortcuts-groups {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: 6px;
+  overflow-y: auto;
+}
+
+.shortcuts-group h3 {
+  margin: 10px 0 4px;
+  color: #6b7280;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.shortcuts-group ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.shortcuts-group li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 3px 0;
+  color: #374151;
+  font-size: 12px;
+}
+
+.shortcut-key {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid #d0d5dc;
+  border-radius: 4px;
+  background: #f6f7f9;
+  color: #374151;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  white-space: nowrap;
+}

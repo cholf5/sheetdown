@@ -67,6 +67,9 @@ preload 只暴露下面这些方法（`window.sheetdown`）与订阅，没有 `i
 | `downloadUpdate()` | invoke | 下载已发现的更新（只有 Windows / Linux 的 auto 路有） |
 | `installUpdate()` | invoke | 重启并安装（**用户点才走**，不自动重启） |
 | `openUpdateReleasePage()` | invoke | 打开 Release 页（macOS 手动路） |
+| `getSettings()` | invoke | 设置页的事实：`{ autoSave, locale, version }`（工作区仍走 `getWorkspace()`） |
+| `setAutoSave(enabled)` | invoke | 自动保存立即生效、重建菜单、原子写 `settings.json`；返回新事实 |
+| `setLocale(locale)` | invoke | 与菜单同一条路径（重建菜单 + 推给所有窗口 + 落盘）；返回新事实 |
 | `onTabsChanged(cb)` | 推送 | 标签栏变化（打开 / 关闭 / 切换 / 脏标记变化） |
 | `onSnapshotChanged(cb)` | 推送 | **活动标签**的新快照，载荷是 `{ tabId, snapshot }`（后台标签不推，切回来时再发） |
 | `onNotice(cb)` | 推送 | 菜单触发的保存 / 导出 / 导入结果的**一句话**（渲染层没接返回值时靠它） |
@@ -79,7 +82,7 @@ preload 只暴露下面这些方法（`window.sheetdown`）与订阅，没有 `i
 `:import-xlsx` / `:import-confirm` / `:import-report` / `:export-xlsx` / `:tabs-changed` /
 `:snapshot-changed` / `:notice` / `:import-plan` / `:save-conflict` / `:update-get-state` /
 `:update-check` / `:update-download` / `:update-install` / `:update-open-release-page` /
-`:update-state-changed`）。
+`:update-state-changed` / `:settings-get` / `:settings-set-auto-save` / `:settings-set-locale`）。
 
 ## 窗口与标签
 
@@ -90,8 +93,9 @@ preload 只暴露下面这些方法（`window.sheetdown`）与订阅，没有 `i
 - 窗口标题跟活动标签：`<workbook 目录名> — Sheetdown`，有未保存改动时多一个 ` •`（唯一来源是
   该会话的 `dirtyUnits()`）。标签栏里每个脏标签自己带点，后台标签脏不改窗口标题。
 - 菜单分「文件」「编辑」「视图」三组：新建 workbook…（CmdOrCtrl+N）、打开 workbook…（CmdOrCtrl+O）、
-  导入 xlsx…、导出 xlsx…、保存（CmdOrCtrl+S）、审阅改动…、重新加载（CmdOrCtrl+R）、退出；
-  编辑菜单有撤销 / 重做（快捷键由渲染层捕获：`Ctrl/Cmd+Z`、`Ctrl/Cmd+Shift+Z`、`Ctrl/Cmd+Y`）。
+  导入 xlsx…、导出 xlsx…、保存（CmdOrCtrl+S）、审阅改动…、重新加载（CmdOrCtrl+R）、设置…（CmdOrCtrl+,）、退出；
+  编辑菜单有撤销 / 重做（快捷键由渲染层捕获：`Ctrl/Cmd+Z`、`Ctrl/Cmd+Shift+Z`、`Ctrl/Cmd+Y`）；
+  视图菜单的「键盘快捷键」（`F1`）打开从命令元数据生成的快捷键一览。
   标题与快捷键元数据来自 `src/shared/commands.ts`，与渲染层的快捷键是同一份元数据。
 - 切标签复用"换表"那条整份重建路径（`projectionKey` 带 workbook 目录）：不发事务、不改 dirty、
   不进撤销栈；切回来恢复该标签的选区左上格与筛选条件（渲染层按 `tabId` 存视图状态）。

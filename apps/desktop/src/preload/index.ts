@@ -33,6 +33,7 @@ import {
   type ReviewOutcome,
   type SaveConflict,
   type SaveOutcome,
+  type SettingsSnapshot,
   type SheetdownApi,
   type TabId,
   type TabList,
@@ -186,6 +187,11 @@ const api: SheetdownApi = {
       ipcRenderer.removeListener(IPC.localeChanged, handler);
     };
   },
+  getSettings: () => ipcRenderer.invoke(IPC.settingsGet) as Promise<SettingsSnapshot>,
+  setAutoSave: (enabled: boolean) =>
+    ipcRenderer.invoke(IPC.settingsSetAutoSave, enabled) as Promise<SettingsSnapshot>,
+  setLocale: (locale: Locale) =>
+    ipcRenderer.invoke(IPC.settingsSetLocale, locale) as Promise<SettingsSnapshot>,
   onUpdateStateChanged: (listener) => {
     const handler = (_event: unknown, state: UpdateState): void => listener(state);
     ipcRenderer.on(IPC.updateStateChanged, handler);

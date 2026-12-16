@@ -6,12 +6,13 @@
  * `run` 的**实现**按端分开（主进程跑原生动作，渲染层跑状态切换）——同一个 id 在一个进程里
  * 只注册一次，所以不存在"两套菜单各写一遍标题"的机会。
  *
- * 登记四十七个：新建 workbook、打开、重新加载、保存、审阅改动、导入 xlsx、导出 xlsx、切换 sheet（选一张）、
+ * 登记五十一个：新建 workbook、打开、重新加载、保存、审阅改动、导入 xlsx、导出 xlsx、切换 sheet（选一张）、
  * 下一张 sheet，新建 / 改名 / 删除 sheet，查找 / 替换，剪切 / 复制 / 粘贴（转给引擎命令，见
  * `apps/ui/src/commands.ts` 的说明），清除内容，十个只走我们自己的样式命令（加粗 / 斜体 / 下划线 /
  * 删除线 / 换行 / 字号 / 字体色 / 背景色 / 水平对齐 / 垂直对齐），四个隐藏 / 取消隐藏行列，
  * 筛选（视图层），末尾加行 / 加列，中间插行（上方 / 下方）与删除行，以及中间插列（左侧 / 右侧）
- * 与删除列，按列升序 / 降序排序，最后是冻结窗格 / 取消冻结（视图菜单）。
+ * 与删除列，按列升序 / 降序排序，冻结窗格 / 取消冻结（视图菜单），以及四个应用级入口（快速打开、
+ * 工作区搜索、设置、快捷键一览）。
  * “新建”与“打开”都不要求已有 workbook；“保存”只在有 workbook 且有未保存改动时可用——
  * 没有 diff 的保存是纯粹的噪音。“导出”只跟 workbook 走。
  */
@@ -66,6 +67,10 @@ export const COMMAND_ID = {
   deleteColumns: 'sheet.delete-columns',
   freezePanes: 'view.freeze-panes',
   unfreezePanes: 'view.unfreeze-panes',
+  quickOpen: 'view.quick-open',
+  workspaceSearch: 'view.workspace-search',
+  settings: 'view.settings',
+  shortcuts: 'view.shortcuts',
 } as const;
 
 export type CommandId = (typeof COMMAND_ID)[keyof typeof COMMAND_ID];
@@ -408,6 +413,33 @@ export const COMMANDS: readonly CommandMeta[] = [
     shortcut: null,
     isEnabled: (context) =>
       context.hasWorkbook && (context.freezeRows !== null || context.freezeCols !== null),
+  },
+  // 应用级入口：快速打开、工作区搜索、设置、快捷键一览。四个都是渲染层浮层，不要求已有 workbook；
+  // 快捷键照常登记在这里，所以「键盘快捷键」一览从同一份元数据生成，不会漏项。
+  // 设置页与快捷键一览是纯视图状态（浮层开着时其它快捷键不跑，Esc 关闭并把焦点还给网格）。
+  {
+    id: COMMAND_ID.quickOpen,
+    titleKey: 'cmd.quickOpen',
+    shortcut: 'CmdOrCtrl+P',
+    isEnabled: () => true,
+  },
+  {
+    id: COMMAND_ID.workspaceSearch,
+    titleKey: 'cmd.workspaceSearch',
+    shortcut: 'CmdOrCtrl+Shift+F',
+    isEnabled: () => true,
+  },
+  {
+    id: COMMAND_ID.settings,
+    titleKey: 'cmd.settings',
+    shortcut: 'CmdOrCtrl+,',
+    isEnabled: () => true,
+  },
+  {
+    id: COMMAND_ID.shortcuts,
+    titleKey: 'cmd.shortcuts',
+    shortcut: 'F1',
+    isEnabled: () => true,
   },
 ];
 

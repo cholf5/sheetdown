@@ -68,6 +68,10 @@ export const en = {
   'cmd.deleteColumns': 'Delete Columns',
   'cmd.freezePanes': 'Freeze Panes',
   'cmd.unfreezePanes': 'Unfreeze Panes',
+  'cmd.quickOpen': 'Quick Open',
+  'cmd.workspaceSearch': 'Search in Workspace',
+  'cmd.settings': 'Settings…',
+  'cmd.shortcuts': 'Keyboard Shortcuts',
 
   // ------------------------------------------------------------------ find / replace
   'find.aria': 'Find and Replace',
@@ -101,6 +105,30 @@ export const en = {
   'menu.autoSave': 'Auto Save',
   'menu.autoSaveOn': 'Auto Save on: unsaved changes are written after 2s of quiet.',
   'menu.autoSaveOff': 'Auto Save off.',
+
+  // ------------------------------------------------------------------ settings
+  'settings.title': 'Settings',
+  'settings.aria': 'Settings',
+  'settings.autoSave': 'Auto Save',
+  'settings.autoSaveHint': 'Write unsaved changes after 2 seconds of quiet.',
+  'settings.language': 'Language',
+  'settings.version': 'Version',
+  'settings.workspace': 'Workspace',
+  'settings.workspaceNone': '(No workspace is open)',
+  'settings.shortcuts': 'Keyboard shortcuts…',
+  'settings.close': 'Close',
+
+  // ------------------------------------------------------------------ keyboard shortcuts
+  'shortcuts.title': 'Keyboard Shortcuts',
+  'shortcuts.aria': 'Keyboard shortcuts',
+  'shortcuts.searchPlaceholder': 'Filter commands or keys',
+  'shortcuts.empty': 'No matching commands',
+  'shortcuts.close': 'Close',
+  'shortcuts.group.file': 'File',
+  'shortcuts.group.edit': 'Edit',
+  'shortcuts.group.view': 'View',
+  'shortcuts.group.format': 'Format',
+  'shortcuts.group.data': 'Data',
 
   // ------------------------------------------------------------------ dialogs
   'dialog.workbook.openTitle': 'Open Workbook',

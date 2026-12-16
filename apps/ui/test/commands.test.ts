@@ -64,6 +64,10 @@ describe('命令注册表', () => {
       COMMAND_ID.deleteColumns,
       COMMAND_ID.freezePanes,
       COMMAND_ID.unfreezePanes,
+      COMMAND_ID.quickOpen,
+      COMMAND_ID.workspaceSearch,
+      COMMAND_ID.settings,
+      COMMAND_ID.shortcuts,
     ]);
     expect(new Set(COMMANDS.map((command) => command.id)).size).toBe(COMMANDS.length);
     expect(commandById(COMMAND_ID.newWorkbook).shortcut).toBe('CmdOrCtrl+N');
@@ -87,6 +91,11 @@ describe('命令注册表', () => {
     expect(commandById(COMMAND_ID.sortDescending).shortcut).toBeNull();
     expect(commandById(COMMAND_ID.freezePanes).shortcut).toBeNull();
     expect(commandById(COMMAND_ID.unfreezePanes).shortcut).toBeNull();
+    // 应用级入口也登记在同一份元数据里，快捷键一览不会漏掉它们。
+    expect(commandById(COMMAND_ID.quickOpen).shortcut).toBe('CmdOrCtrl+P');
+    expect(commandById(COMMAND_ID.workspaceSearch).shortcut).toBe('CmdOrCtrl+Shift+F');
+    expect(commandById(COMMAND_ID.settings).shortcut).toBe('CmdOrCtrl+,');
+    expect(commandById(COMMAND_ID.shortcuts).shortcut).toBe('F1');
     const shortcuts = COMMANDS.flatMap((command) =>
       command.shortcut === null ? [] : [command.shortcut],
     );

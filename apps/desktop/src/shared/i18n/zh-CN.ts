@@ -67,6 +67,10 @@ export const zhCN = {
   'cmd.deleteColumns': '删除列',
   'cmd.freezePanes': '冻结窗格',
   'cmd.unfreezePanes': '取消冻结',
+  'cmd.quickOpen': '快速打开',
+  'cmd.workspaceSearch': '在工作区中搜索',
+  'cmd.settings': '设置…',
+  'cmd.shortcuts': '键盘快捷键',
 
   // ------------------------------------------------------------------ find / replace
   'find.aria': '查找与替换',
@@ -100,6 +104,30 @@ export const zhCN = {
   'menu.autoSave': '自动保存',
   'menu.autoSaveOn': '已开启自动保存：手停下来 2 秒后写盘。',
   'menu.autoSaveOff': '已关闭自动保存。',
+
+  // ------------------------------------------------------------------ settings
+  'settings.title': '设置',
+  'settings.aria': '设置',
+  'settings.autoSave': '自动保存',
+  'settings.autoSaveHint': '手停下来 2 秒后自动写盘。',
+  'settings.language': '语言',
+  'settings.version': '版本',
+  'settings.workspace': '工作区',
+  'settings.workspaceNone': '（还没有打开工作区）',
+  'settings.shortcuts': '键盘快捷键一览…',
+  'settings.close': '关闭',
+
+  // ------------------------------------------------------------------ keyboard shortcuts
+  'shortcuts.title': '键盘快捷键',
+  'shortcuts.aria': '键盘快捷键一览',
+  'shortcuts.searchPlaceholder': '搜索命令或按键',
+  'shortcuts.empty': '没有匹配的命令',
+  'shortcuts.close': '关闭',
+  'shortcuts.group.file': '文件',
+  'shortcuts.group.edit': '编辑',
+  'shortcuts.group.view': '视图',
+  'shortcuts.group.format': '格式',
+  'shortcuts.group.data': '数据',
 
   // ------------------------------------------------------------------ dialogs
   'dialog.workbook.openTitle': '打开 workbook',

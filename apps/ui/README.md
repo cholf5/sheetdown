@@ -28,6 +28,9 @@ apps/ui/
   src/find-replace.ts    # 查找 / 替换：命中、绕回、替换计划（纯函数；公式格跳过、空模式串不发事务）
   src/FilterDialog.tsx   # 筛选面板：列 / 去重值 / 搜索 / 全选反选（纯展示，回调只交条件）
   src/commands.ts        # 命令注册表（run 的渲染层实现 + 快捷键匹配）
+  src/shortcuts.ts       # 命令元数据 → 快捷键一览的分组 / 显示 / 搜索（纯函数）
+  src/SettingsDialog.tsx # 设置页：自动保存 / 语言 / 只读版本与工作区（写盘在主进程）
+  src/ShortcutsDialog.tsx# 快捷键一览：搜索 + 分组列表，条目来自 commands.ts
   src/ConflictDialog.tsx # 冲突面板：纯展示（三元 / 选边）
   src/conflict-panel.ts  # 冲突投影：ExternalChange → 面板条目 + 选边状态机（纯函数）
   src/formula-bar.ts     # 公式栏状态机：显示 / 编辑 / 提交 / 取消 / 选区变化放弃（纯函数）
@@ -641,8 +644,9 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 ## 命令注册表
 
 `id / title / shortcut / enabled` 只有一份，在 `apps/desktop/src/shared/commands.ts`
-（主进程建菜单也用它）。`run` 按端注册：主进程跑原生动作，渲染层跑状态切换。本轮九个外壳命令
-（外加清除内容、三个 sheet 结构命令、十个样式命令、四个隐藏行列、一个筛选与两个末尾扩展）：
+（主进程建菜单也用它）。`run` 按端注册：主进程跑原生动作，渲染层跑状态切换。外壳命令之外还有
+清除内容、三个 sheet 结构命令、十个样式命令、四个隐藏行列、一个筛选、两个末尾扩展，以及
+四个应用级入口（快速打开 / 工作区搜索 / 设置 / 快捷键一览）：
 
 | id | 标题 | 快捷键 | 渲染层做什么 |
 | --- | --- | --- | --- |
@@ -669,6 +673,10 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 | `view.show-rows` | 取消隐藏行 | CmdOrCtrl+Shift+9 | `style.set` … `{ hidden: false }` |
 | `view.show-columns` | 取消隐藏列 | CmdOrCtrl+Shift+0 | `style.set` … `{ hidden: false }` |
 | `view.filter` | 筛选… | CmdOrCtrl+Shift+L | 打开筛选面板；只改 `Grid.filterHiddenRows`（零事务、不写盘） |
+| `view.quick-open` | 快速打开 | CmdOrCtrl+P | 打开工作区路径索引浮层，选中即按目录去重打开 |
+| `view.workspace-search` | 在工作区中搜索 | CmdOrCtrl+Shift+F | 跨 workbook 内容搜索（主进程读盘；纯视图面板） |
+| `view.settings` | 设置… | CmdOrCtrl+, | 打开设置页：自动保存 / 语言 / 只读的版本号与工作区路径 |
+| `view.shortcuts` | 键盘快捷键 | F1 | 打开从命令元数据生成的快捷键一览（设置页里也有链接） |
 | `sheet.append-rows` | 在末尾加行 | — | `rows.append`（空行会存盘，它是一行真的数据） |
 | `sheet.append-columns` | 在末尾加列 | — | 只把 `draftColumns` 调大；空列写不进 `data.tsv` |
 | `sheet.insert-rows-above` | 在上方插入行 | — | 按选区行数发 `rows.insert`（`at = selection.row`） |
@@ -685,6 +693,22 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 
 快捷键监听挂在 **window 的捕获阶段**并 `stopImmediatePropagation()`：网格引擎自己也有一批同名键位
 （`Ctrl+R` 在表格里是"向右填充"），落在冒泡阶段就已经被它先吃掉了。应用级命令优先。
+
+## 设置页与快捷键一览
+
+两个都是渲染层的模态浮层：`Esc` 关闭，关闭后把焦点还给网格（弹窗不会抢了焦点不还）。
+
+- **设置页**（文件 →「设置…」，`Ctrl/Cmd+,`）v1 只有：自动保存开关（接 `settings.json` 的
+  `autoSave`）、界面语言（与原生菜单同一份状态，走主进程的 `switchLocale`）、只读的版本号与
+  工作区路径。两个可改项当场生效，由主进程原子写 `settings.json`；渲染层不自己存一份。
+- **快捷键一览**（`F1`；视图菜单与设置页里也有入口）从 `commands.ts` 的
+  `id / titleKey / shortcut` 生成，**界面里没有第二份快捷键表**。分组按 id 前缀：
+  `workbook.*` → 文件，`edit.*` → 编辑，`view.*` → 视图，`style.*` → 格式，其余 → 数据；
+  `shortcut === null` 的命令不出现。搜索框按标题（当前语言）/ 按键写法 / 命令 id 过滤。
+  `CmdOrCtrl` 显示成 `Ctrl`（macOS 上 `⌘`）。纯函数在 [`src/shortcuts.ts`](src/shortcuts.ts)，
+  单测在 `test/shortcuts.test.ts`。
+- 主进程只提供设置事实与两个写入口（`getSettings` / `setAutoSave` / `setLocale`）；
+  工作区路径沿用现成的 `getWorkspace()`。
 
 ## 可编辑是怎么放开的
 

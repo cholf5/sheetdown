@@ -38,7 +38,14 @@ import {
   type CommandMeta,
   commandById,
 } from '../shared/commands.js';
-import { getLocale, type Locale, resolveLocale, setLocale, t } from '../shared/i18n/index.js';
+import {
+  getLocale,
+  isLocale,
+  type Locale,
+  resolveLocale,
+  setLocale,
+  t,
+} from '../shared/i18n/index.js';
 import {
   type ApplyOutcome,
   type CloseTabOutcome,
@@ -63,6 +70,7 @@ import {
   type SaveConflict,
   type SaveOutcome,
   type SaveSummary,
+  type SettingsSnapshot,
   type TabId,
   type TabInfo,
   type TabList,
@@ -1590,7 +1598,7 @@ function menuTemplate(): MenuItemConstructorOptions[] {
     { role: 'quit', label: t('menu.quit') },
   ];
 
-  // 自动保存开关（设置页下一单做；本轮先给一个菜单勾选项）＋语言单选。
+  // 自动保存开关（设置页也改同一份）＋语言单选＋设置页入口。
   fileMenu.splice(
     fileMenu.length - 1,
     0,
@@ -1622,6 +1630,9 @@ function menuTemplate(): MenuItemConstructorOptions[] {
         },
       ],
     },
+    { type: 'separator' },
+    // 设置页是渲染层浮层：与视图菜单里的命令一样，把 id 交回同一份命令注册表。
+    rendererCommandItem(commandById(COMMAND_ID.settings)),
   );
   const undo = commandById(COMMAND_ID.undo);
   const redo = commandById(COMMAND_ID.redo);
@@ -1659,6 +1670,9 @@ function menuTemplate(): MenuItemConstructorOptions[] {
     rendererCommandItem(commandById(COMMAND_ID.sortDescending)),
   ];
   const viewMenu: MenuItemConstructorOptions[] = [
+    // 快捷键一览从命令元数据生成，入口本身也登记成一个命令（F1）。
+    rendererCommandItem(commandById(COMMAND_ID.shortcuts)),
+    { type: 'separator' },
     // 筛选是渲染层的视图动作（打开面板、按列值临时隐藏行），与冻结同属「视图」菜单。
     rendererCommandItem(commandById(COMMAND_ID.filter)),
     { type: 'separator' },
@@ -1687,14 +1701,23 @@ function exportNoticePair(outcome: ExportOutcome): [Notice['level'], string] {
 }
 
 /**
- * 菜单里的「自动保存」勾选项：当场生效、写 `settings.json`（失败只记日志），
- * 重建菜单让勾选状态由设置决定（不依赖 Electron 自己 toggle 出来的那一份）。
+ * 自动保存开关的**唯一**入口：菜单勾选项与设置页都走这里。
  *
+ * 当场生效、原子写 `settings.json`（失败只记日志）；先写内存再重建菜单，
+ * 勾选状态永远由设置决定（不依赖 Electron 自己 toggle 出来的那一份）。
  * 开启时给所有**现在就是脏**的会话各排一个 2s 窗口，不用等到下一次编辑。
  */
-function toggleAutoSave(): void {
-  const next = settings.current().autoSave !== true;
+function applyAutoSaveSetting(next: boolean): void {
+  if (settings.current().autoSave === next) {
+    // 设置页点了一下但值没变（例如双击）：不重排窗口、不重复提示。
+    installApplicationMenu();
+    return;
+  }
   autoSave.setEnabled(next);
+  // `setAutoSave` 在第一个 await 之前就更新内存，所以紧接着重建菜单读到的是新值。
+  void settings.setAutoSave(next).catch((error: unknown) => {
+    console.error(`Failed to persist settings: ${messageOf(error)}`);
+  });
   installApplicationMenu();
   for (const [tabId, session] of sessions) {
     if (next && session.payload.dirty.length > 0) autoSave.changed(tabId);
@@ -1703,10 +1726,34 @@ function toggleAutoSave(): void {
   if (win !== null && !win.isDestroyed()) {
     notice(win, 'info', t(next ? 'menu.autoSaveOn' : 'menu.autoSaveOff'));
   }
-  void settings.setAutoSave(next).catch((error: unknown) => {
-    console.error(`Failed to persist settings: ${messageOf(error)}`);
-  });
 }
+
+/** 菜单里的「自动保存」勾选项：翻转当前值再走上面那条入口。 */
+function toggleAutoSave(): void {
+  applyAutoSaveSetting(settings.current().autoSave !== true);
+}
+
+/** 设置页的只读事实（也是两个写入口的返回值）。工作区路径由 `getWorkspace()` 提供。 */
+function settingsSnapshot(): SettingsSnapshot {
+  return {
+    autoSave: settings.current().autoSave === true,
+    locale: getLocale(),
+    version: app.getVersion(),
+  };
+}
+
+ipcMain.handle(IPC.settingsGet, (): SettingsSnapshot => settingsSnapshot());
+
+ipcMain.handle(IPC.settingsSetAutoSave, (_event, value: unknown): SettingsSnapshot => {
+  if (typeof value === 'boolean') applyAutoSaveSetting(value);
+  return settingsSnapshot();
+});
+
+ipcMain.handle(IPC.settingsSetLocale, (_event, value: unknown): SettingsSnapshot => {
+  // 只认词表里的两种语言；认不出来就当没点，界面保持原样。
+  if (isLocale(value)) switchLocale(value);
+  return settingsSnapshot();
+});
 
 /**
  * 菜单里切换界面语言：当场换词表、重建原生菜单，并把新语言推给所有窗口。

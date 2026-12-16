@@ -134,6 +134,8 @@ import {
 } from './grid-zoom';
 import { QuickOpen } from './QuickOpen';
 import { ReviewDialog } from './ReviewDialog';
+import { SettingsDialog } from './SettingsDialog';
+import { ShortcutsDialog } from './ShortcutsDialog';
 import { StyleToolbar } from './StyleToolbar';
 import { nextSheetDir } from './sheet-names';
 import { UpdatePanel } from './UpdatePanel';
@@ -487,11 +489,14 @@ export function App(): JSX.Element {
    * `true` = 浮层开着；组件自己拉索引、匹配、打开（与目录树点击同一条 IPC）。
    */
   const [quickOpen, setQuickOpen] = useState(false);
-  /**
-   * 跨 workbook 内容搜索（`Ctrl/Cmd+Shift+F`）：纯视图状态，搜索在主进程。
+  /** 跨 workbook 内容搜索（`Ctrl/Cmd+Shift+F`）：纯视图状态，搜索在主进程。
    * `true` = 面板开着；关面板 / 换关键字由面板自己取消还在跑的搜索。
    */
   const [searchOpen, setSearchOpen] = useState(false);
+  /** 设置页（`Ctrl/Cmd+,`）：纯视图浮层；两个可改项写主进程的设置文件。 */
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  /** 键盘快捷键一览（`F1`）：条目从命令元数据生成，不在这里手写表。 */
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   /** 搜索命中之后要落的那一格：等目标标签与快照都就位再切表、选格。 */
   const pendingSearchJumpRef = useRef<{
     readonly tabId: TabId;
@@ -569,6 +574,11 @@ export function App(): JSX.Element {
   /** 内容搜索面板开没开：同上，键盘处理器要同步读。 */
   const searchOpenRef = useRef(false);
   searchOpenRef.current = searchOpen;
+  /** 设置页 / 快捷键一览开没开：键盘处理器只在挂载时绑一次，得留一份 ref 同步读。 */
+  const settingsOpenRef = useRef(false);
+  settingsOpenRef.current = settingsOpen;
+  const shortcutsOpenRef = useRef(false);
+  shortcutsOpenRef.current = shortcutsOpen;
 
   /**
    * 打开快速打开浮层。没有工作区时**不弹空面板**：在状态栏说一句"先打开工作区"。
@@ -606,6 +616,38 @@ export function App(): JSX.Element {
   const closeWorkspaceSearch = useCallback((): void => {
     setSearchOpen(false);
     window.setTimeout(() => adapterRef.current?.focusGrid(), 0);
+  }, []);
+
+  /* ------------------------------------------------------------ 设置 / 快捷键一览 */
+
+  /**
+   * 设置页与快捷键一览都是模态浮层：打开时让浮层自己收键盘焦点，
+   * 关闭（Esc / 关闭按钮）后把焦点还给网格——弹窗不能抢了焦点不还。
+   */
+  const closeSettings = useCallback((): void => {
+    setSettingsOpen(false);
+    window.setTimeout(() => adapterRef.current?.focusGrid(), 0);
+  }, []);
+
+  const openSettings = useCallback((): void => {
+    setShortcutsOpen(false);
+    setSettingsOpen(true);
+  }, []);
+
+  const closeShortcuts = useCallback((): void => {
+    setShortcutsOpen(false);
+    window.setTimeout(() => adapterRef.current?.focusGrid(), 0);
+  }, []);
+
+  const openShortcuts = useCallback((): void => {
+    setSettingsOpen(false);
+    setShortcutsOpen(true);
+  }, []);
+
+  /** 设置页里的链接：收起设置、打开快捷键一览（不经过"先还焦点给网格"那一步）。 */
+  const openShortcutsFromSettings = useCallback((): void => {
+    setSettingsOpen(false);
+    setShortcutsOpen(true);
   }, []);
 
   /**
@@ -2346,6 +2388,11 @@ export function App(): JSX.Element {
     registry.register(COMMAND_ID.deleteColumns, (arg) => runColumnOp('delete', arg));
     registry.register(COMMAND_ID.freezePanes, () => runFreeze('freeze'));
     registry.register(COMMAND_ID.unfreezePanes, () => runFreeze('unfreeze'));
+    // 应用级入口：快捷键与菜单项都只是命令的另一种按法。
+    registry.register(COMMAND_ID.quickOpen, () => void openQuickOpen());
+    registry.register(COMMAND_ID.workspaceSearch, () => void openWorkspaceSearch());
+    registry.register(COMMAND_ID.settings, openSettings);
+    registry.register(COMMAND_ID.shortcuts, openShortcuts);
   }, [
     registry,
     reportOutcome,
@@ -2368,6 +2415,10 @@ export function App(): JSX.Element {
     beginRename,
     beginDelete,
     openFind,
+    openQuickOpen,
+    openWorkspaceSearch,
+    openSettings,
+    openShortcuts,
   ]);
 
   // 挂载时拉一次 + 订阅推送：推送与拉取谁先到都不会把界面留空。
@@ -2469,31 +2520,21 @@ export function App(): JSX.Element {
         }
         return;
       }
-      // `Ctrl/Cmd+Shift+F`：跨 workbook 内容搜索；没有工作区就只在状态栏说明。
-      if (matchesAccelerator('CmdOrCtrl+Shift+F', event)) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        if (
-          conflictRef.current === null &&
-          reviewRef.current === null &&
-          filterRef.current === null &&
-          sortRef.current === null
-        ) {
-          void openWorkspaceSearch();
+      // 设置页 / 快捷键一览是模态浮层：这里只接 Esc，其它键留给浮层自己的输入框与控件
+      // （不吞键，也不让应用级快捷键在浮层背后偷偷跑）。
+      if (settingsOpenRef.current) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          closeSettings();
         }
         return;
       }
-      // `Ctrl/Cmd+P`：先确认有工作区（没有就在状态栏说明，不弹空面板）；模态面板开着时不抢键。
-      if (matchesAccelerator('CmdOrCtrl+P', event)) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        if (
-          conflictRef.current === null &&
-          reviewRef.current === null &&
-          filterRef.current === null &&
-          sortRef.current === null
-        ) {
-          void openQuickOpen();
+      if (shortcutsOpenRef.current) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          closeShortcuts();
         }
         return;
       }
@@ -2631,10 +2672,10 @@ export function App(): JSX.Element {
     updateFindUi,
     cancelSort,
     runZoom,
-    openQuickOpen,
     closeQuickOpen,
-    openWorkspaceSearch,
     closeWorkspaceSearch,
+    closeSettings,
+    closeShortcuts,
   ]);
 
   // Univer 只在"真的有事要画"的时候初始化：空状态不该先付一遍网格引擎的启动成本，
@@ -4101,6 +4142,10 @@ export function App(): JSX.Element {
 
       {quickOpen && <QuickOpen onClose={closeQuickOpen} />}
       {searchOpen && <WorkspaceSearch onClose={closeWorkspaceSearch} onOpenHit={openSearchHit} />}
+      {settingsOpen && (
+        <SettingsDialog onClose={closeSettings} onOpenShortcuts={openShortcutsFromSettings} />
+      )}
+      {shortcutsOpen && <ShortcutsDialog onClose={closeShortcuts} />}
     </div>
   );
 }
