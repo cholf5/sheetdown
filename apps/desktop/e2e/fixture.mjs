@@ -1618,3 +1618,24 @@ export async function createWorkspaceSearchBulkFixture() {
     },
   };
 }
+
+/**
+ * `Ctrl+G` 定位 e2e 的夹具：一张够长的 `items` 表（80 行），用来证明跳转会把目标格滚进视口。
+ */
+export async function createGoToFixtureWorkbook(name = 'go-to-book') {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-go-to-e2e-'));
+  const dir = path.join(root, name);
+  const rows = [row('id', 'name', 'hp', 'note')];
+  for (let index = 1; index <= 80; index += 1) {
+    rows.push(row(index, `name-${index}`, index * 10, `note-${index}`));
+  }
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [{ name: 'items', rows }],
+  });
+  return {
+    dir,
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}

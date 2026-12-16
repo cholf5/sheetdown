@@ -17,6 +17,7 @@ import {
   type CommandId,
   commandById,
 } from '../../desktop/src/shared/commands';
+import type { GoToSheet, GoToTarget } from '../../desktop/src/shared/go-to';
 import {
   getLocale,
   type Locale,
@@ -40,6 +41,7 @@ import type {
   WorkbookSnapshot,
   WorkspaceSearchHit,
 } from '../../desktop/src/shared/ipc';
+import type { TabCloseScope } from '../../desktop/src/shared/tab-close';
 import { type ConflictConfirmation, ConflictDialog } from './ConflictDialog';
 import { CommandRegistry, matchesAccelerator } from './commands';
 import {
@@ -74,6 +76,7 @@ import {
   insertReference,
   isUnchangedCommit,
 } from './formula-bar';
+import { GoTo } from './GoTo';
 import {
   columnCountArgument,
   columnTargetFromSelection,
@@ -368,11 +371,13 @@ export function App(): JSX.Element {
   const tabViewsRef = useRef(new Map<TabId, TabViewState>());
   /** 已经问过丢弃报告的标签（每个标签只问一次）。 */
   const importFetchedRef = useRef(new Set<TabId>());
-  /** 切标签后要在下一轮投影里落下的选区。 */
+  /** 切标签后要在下一轮投影里落下的选区（`rows` / `cols` 缺省为 1 = 单格）。 */
   const pendingSelectionRef = useRef<{
     readonly tabId: TabId;
     readonly row: number;
     readonly col: number;
+    readonly rows?: number;
+    readonly cols?: number;
   } | null>(null);
   /** 最近打开（空状态才显示；主进程已经 stat 过，`exists` 是这一刻的事实） */
   const [recentItems, setRecentItems] = useState<readonly RecentItem[]>([]);
@@ -402,6 +407,12 @@ export function App(): JSX.Element {
     readonly x: number;
     readonly y: number;
     readonly dir: string;
+  } | null>(null);
+  /** 标签的右键菜单：关闭其他 / 右侧 / 已保存 / 全部（同一套菜单样式；目标 = 右键点中的标签） */
+  const [tabMenu, setTabMenu] = useState<{
+    readonly x: number;
+    readonly y: number;
+    readonly tabId: TabId;
   } | null>(null);
   /** 行内重命名：只编辑一张表；`error` 来自 Document 的拒单（原样显示） */
   const [renaming, setRenaming] = useState<{
@@ -493,6 +504,8 @@ export function App(): JSX.Element {
    * `true` = 浮层开着；组件自己拉索引、匹配、打开（与目录树点击同一条 IPC）。
    */
   const [quickOpen, setQuickOpen] = useState(false);
+  /** 定位浮层（`Ctrl/Cmd+G`）：纯视图状态，不产生事务、不改 dirty、不进撤销栈。 */
+  const [goToOpen, setGoToOpen] = useState(false);
   /** 跨 workbook 内容搜索（`Ctrl/Cmd+Shift+F`）：纯视图状态，搜索在主进程。
    * `true` = 面板开着；关面板 / 换关键字由面板自己取消还在跑的搜索。
    */
@@ -650,6 +663,8 @@ export function App(): JSX.Element {
   /** 快速打开浮层开没开：键盘处理器只在挂载时绑一次，得留一份 ref 同步读。 */
   const quickOpenRef = useRef(false);
   quickOpenRef.current = quickOpen;
+  const goToRef = useRef(false);
+  goToRef.current = goToOpen;
   /** 内容搜索面板开没开：同上，键盘处理器要同步读。 */
   const searchOpenRef = useRef(false);
   searchOpenRef.current = searchOpen;
@@ -676,6 +691,49 @@ export function App(): JSX.Element {
   const closeQuickOpen = useCallback((): void => {
     setQuickOpen(false);
     window.setTimeout(() => adapterRef.current?.focusGrid(), 0);
+  }, []);
+
+  /** 打开定位浮层：没有 doc 时什么都不做（命令本身也要求已有 workbook）。 */
+  const openGoTo = useCallback((): void => {
+    if (stateRef.current.snapshot === null) return;
+    setGoToOpen(true);
+  }, []);
+
+  /** 关定位浮层并把焦点还给网格（Esc / 跳转完成都走这里）。 */
+  const closeGoTo = useCallback((): void => {
+    setGoToOpen(false);
+    window.setTimeout(() => adapterRef.current?.focusGrid(), 0);
+  }, []);
+
+  /**
+   * 落一次定位跳转：只改视图（切表 / 选区 / 滚动），不产生事务、不改 dirty、不进撤销栈。
+   * 换表时等投影重建完再落选区（与搜索跳转同一条 pendingSelection 路径）。
+   */
+  const applyGoTo = useCallback((target: GoToTarget): void => {
+    const current = stateRef.current;
+    const snapshot = current.snapshot;
+    if (snapshot === null) return;
+    if (target.kind === 'sheet') {
+      if (snapshot.sheets.some((sheet) => sheet.dir === target.sheet)) setActiveSheet(target.sheet);
+      return;
+    }
+    const tabId = activeTabIdRef.current;
+    if (tabId === null) return;
+    const sheetDir = target.sheet ?? current.activeSheet;
+    if (sheetDir === null) return;
+    if (!snapshot.sheets.some((sheet) => sheet.dir === sheetDir)) return;
+    if (sheetDir === current.activeSheet) {
+      adapterRef.current?.selectRange(target.row, target.col, target.rows, target.cols);
+      return;
+    }
+    setActiveSheet(sheetDir);
+    pendingSelectionRef.current = {
+      tabId,
+      row: target.row,
+      col: target.col,
+      rows: target.rows,
+      cols: target.cols,
+    };
   }, []);
 
   /**
@@ -950,6 +1008,46 @@ export function App(): JSX.Element {
       if (outcome.status === 'ok' || outcome.status === 'canceled') applyTabs(outcome.tabs);
       if (outcome.status === 'canceled') setStatus(keyText('tab.closeCanceled'));
       else if (outcome.status === 'error') setStatus(rawText(outcome.message));
+    },
+    [applyTabs],
+  );
+
+  /**
+   * 批量关闭标签：主进程一次处理完（一次状态变更）；脏标签不静默丢——`others`/`right`/`saved`
+   * 只关干净的并在状态栏点名保留的未保存标签，`all` 由主进程弹一次总确认。
+   */
+  const closeTabs = useCallback(
+    async (tabId: TabId, scope: TabCloseScope): Promise<void> => {
+      setTabMenu(null);
+      const outcome = await window.sheetdown.closeTabs({ tabId, scope });
+      if (outcome.status === 'ok' || outcome.status === 'canceled') applyTabs(outcome.tabs);
+      if (outcome.status === 'canceled') {
+        setStatus(keyText('tab.closeCanceled'));
+        return;
+      }
+      if (outcome.status === 'error') {
+        setStatus(rawText(outcome.message));
+        return;
+      }
+      const kept = outcome.keptDirty;
+      if (kept.length > 0) {
+        const titles = kept.map((tab) => tab.title).join(t('common.listSep'));
+        setStatus(
+          outcome.closed > 0
+            ? keyText('tab.batchClosedKeptDirty', {
+                closed: outcome.closed,
+                count: kept.length,
+                titles,
+              })
+            : keyText('tab.batchKeptDirty', { count: kept.length, titles }),
+        );
+        return;
+      }
+      setStatus(
+        outcome.closed > 0
+          ? keyText('tab.batchClosed', { count: outcome.closed })
+          : keyText('tab.batchNothing'),
+      );
     },
     [applyTabs],
   );
@@ -2236,6 +2334,21 @@ export function App(): JSX.Element {
     [],
   );
 
+  /** 标签的右键菜单：与 sheet 菜单同一套关闭 / 拦截口径。 */
+  const openTabMenu = useCallback(
+    (
+      event: { clientX: number; clientY: number; preventDefault(): void; stopPropagation(): void },
+      tabId: TabId,
+    ): void => {
+      event.preventDefault();
+      event.stopPropagation();
+      setGridMenu(null);
+      setSheetMenu(null);
+      setTabMenu({ x: event.clientX, y: event.clientY, tabId });
+    },
+    [],
+  );
+
   /** 右键菜单：Univer 的 contextMenu 是关着的，这里开自己的（不拦就什么都弹不出来）。 */
   const openGridMenu = useCallback((event: MouseEvent): void => {
     event.preventDefault();
@@ -2495,6 +2608,7 @@ export function App(): JSX.Element {
     registry.register(COMMAND_ID.unfreezePanes, () => runFreeze('unfreeze'));
     // 应用级入口：快捷键与菜单项都只是命令的另一种按法。
     registry.register(COMMAND_ID.quickOpen, () => void openQuickOpen());
+    registry.register(COMMAND_ID.goTo, openGoTo);
     registry.register(COMMAND_ID.workspaceSearch, () => void openWorkspaceSearch());
     registry.register(COMMAND_ID.settings, openSettings);
     registry.register(COMMAND_ID.shortcuts, openShortcuts);
@@ -2521,6 +2635,7 @@ export function App(): JSX.Element {
     beginDelete,
     openFind,
     openQuickOpen,
+    openGoTo,
     openWorkspaceSearch,
     openSettings,
     openShortcuts,
@@ -2567,6 +2682,8 @@ export function App(): JSX.Element {
       }
       // 筛选面板开着时，原生菜单发来的命令也不跑（模态口径，与审阅面板一致）。
       if (filterRef.current !== null) return;
+      // 定位浮层开着时同理：键盘与菜单命令都先归浮层。
+      if (goToRef.current) return;
       // 公式栏聚焦时，原生菜单的快捷键（Ctrl+F / Ctrl+H 等）也不进网格命令：
       // 键盘归输入框自己，正在敲的草稿不能被一条查找 / 冻结命令打断。
       if (barInputRef.current !== null && document.activeElement === barInputRef.current) return;
@@ -2620,6 +2737,15 @@ export function App(): JSX.Element {
           event.preventDefault();
           event.stopImmediatePropagation();
           closeQuickOpen();
+        }
+        return;
+      }
+      // 定位浮层开着时同理：键盘归输入框（Enter / Esc 由它处理），这里只兜 Esc 关闭。
+      if (goToRef.current) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          closeGoTo();
         }
         return;
       }
@@ -2806,6 +2932,7 @@ export function App(): JSX.Element {
     cancelSort,
     runZoom,
     closeQuickOpen,
+    closeGoTo,
     closeWorkspaceSearch,
     closeSettings,
     closeShortcuts,
@@ -2965,7 +3092,12 @@ export function App(): JSX.Element {
       projectGrid.sheet === activeSheet
     ) {
       pendingSelectionRef.current = null;
-      adapter.selectCellAfterRebuild(pending.row, pending.col);
+      adapter.selectRangeAfterRebuild(
+        pending.row,
+        pending.col,
+        pending.rows ?? 1,
+        pending.cols ?? 1,
+      );
     }
     adapter.project(projectGrid);
     // 当前选中行被筛选藏起来时，选区落到第一个可见的**数据行**，不能悬空
@@ -3067,6 +3199,23 @@ export function App(): JSX.Element {
     };
   }, [sheetMenu]);
 
+  // 标签菜单：与 sheet 菜单同样在点别处 / Esc / 窗口变化时收起。
+  useEffect(() => {
+    if (tabMenu === null) return;
+    const close = (): void => setTabMenu(null);
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') close();
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('resize', close);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [tabMenu]);
+
   // 行内重命名：输入框一出现就聚焦。用 effect 而不是 `autoFocus`——焦点是"用户刚点了重命名"
   // 的直接后果，不是页面加载时自己抢的。
   useEffect(() => {
@@ -3084,6 +3233,10 @@ export function App(): JSX.Element {
   }, [deleting]);
 
   const sheets = snapshot?.sheets ?? [];
+  const goToSheets: readonly GoToSheet[] = sheets.map((sheet) => ({
+    dir: sheet.dir,
+    title: sheetTitle(sheet),
+  }));
   const menuActiveSheet = sheets.find((sheet) => sheet.dir === activeSheet);
   const gridMenuContext = {
     hasWorkbook: snapshot !== null,
@@ -3353,6 +3506,7 @@ export function App(): JSX.Element {
                   title={t('tab.switchTitle', { title: tab.title })}
                   aria-current={tab.id === activeTabId ? 'page' : undefined}
                   onClick={() => void selectTab(tab.id)}
+                  onContextMenu={(event) => openTabMenu(event, tab.id)}
                 >
                   <span className="tab-title">{tab.title}</span>
                   {tab.externalChange && (
@@ -4025,6 +4179,67 @@ export function App(): JSX.Element {
         </div>
       )}
 
+      {tabMenu !== null && (
+        <div
+          className="grid-menu"
+          data-testid="tab-context-menu"
+          role="menu"
+          aria-label={t('tabMenu.aria')}
+          style={{ left: tabMenu.x, top: tabMenu.y }}
+          onContextMenu={(event) => event.preventDefault()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="grid-menu-item"
+            data-testid="tab-menu-close-others"
+            onMouseDown={(event) => {
+              event.preventDefault();
+              void closeTabs(tabMenu.tabId, 'others');
+            }}
+          >
+            <span>{t('tabMenu.closeOthers')}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="grid-menu-item"
+            data-testid="tab-menu-close-right"
+            onMouseDown={(event) => {
+              event.preventDefault();
+              void closeTabs(tabMenu.tabId, 'right');
+            }}
+          >
+            <span>{t('tabMenu.closeRight')}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="grid-menu-item"
+            data-testid="tab-menu-close-saved"
+            onMouseDown={(event) => {
+              event.preventDefault();
+              void closeTabs(tabMenu.tabId, 'saved');
+            }}
+          >
+            <span>{t('tabMenu.closeSaved')}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="grid-menu-item"
+            data-testid="tab-menu-close-all"
+            onMouseDown={(event) => {
+              event.preventDefault();
+              void closeTabs(tabMenu.tabId, 'all');
+            }}
+          >
+            <span>{t('tabMenu.closeAll')}</span>
+          </button>
+          <p className="grid-menu-hint">{t('tabMenu.hint')}</p>
+        </div>
+      )}
+
       {pendingSort !== null && (
         <div
           className="modal"
@@ -4312,6 +4527,7 @@ export function App(): JSX.Element {
       )}
 
       {quickOpen && <QuickOpen onClose={closeQuickOpen} />}
+      {goToOpen && <GoTo sheets={goToSheets} onJump={applyGoTo} onClose={closeGoTo} />}
       {searchOpen && <WorkspaceSearch onClose={closeWorkspaceSearch} onOpenHit={openSearchHit} />}
       {settingsOpen && (
         <SettingsDialog onClose={closeSettings} onOpenShortcuts={openShortcutsFromSettings} />

@@ -24,6 +24,7 @@ import type {
 } from '@sheetdown/model';
 import type { CommandId } from './commands.js';
 import type { Locale } from './i18n/index.js';
+import type { TabCloseScope } from './tab-close.js';
 import type { UpdateState } from './updater.js';
 
 /**
@@ -61,6 +62,8 @@ export const IPC = {
   switchTab: 'sheetdown:switch-tab',
   /** 渲染层请求关掉某个标签（脏守卫在主进程；取消则什么都不变） */
   closeTab: 'sheetdown:close-tab',
+  /** 渲染层请求批量关闭标签（关闭其他 / 右侧 / 已保存 / 全部；主进程一次状态变更） */
+  closeTabs: 'sheetdown:close-tabs',
   /** 渲染层请求新建 workbook（弹"另存为"式目录框），返回 NewWorkbookOutcome */
   newWorkbook: 'sheetdown:new-workbook',
   /** 渲染层请求打开（弹目录选择框），返回 OpenOutcome */
@@ -694,6 +697,34 @@ export type CloseTabOutcome =
   | { readonly status: 'canceled'; readonly tabs: TabList }
   | { readonly status: 'error'; readonly message: string };
 
+/** 批量关闭：`tabId` 是右键点中的目标标签，`scope` 决定关闭范围。 */
+export interface CloseTabsRequest {
+  readonly tabId: TabId;
+  readonly scope: TabCloseScope;
+}
+
+/** 批量关闭后仍在的脏标签（提示里要点名）。 */
+export interface KeptDirtyTab {
+  readonly id: TabId;
+  readonly title: string;
+  readonly count: number;
+}
+
+/**
+ * 批量关闭结果：
+ * - `ok`：`closed` 是这次关掉的标签数；`keptDirty` 是因未保存而保留的标签（点名用）；
+ * - `canceled`：`all` 的总确认里选了取消，一个标签都没关。
+ */
+export type CloseTabsOutcome =
+  | {
+      readonly status: 'ok';
+      readonly tabs: TabList;
+      readonly closed: number;
+      readonly keptDirty: readonly KeptDirtyTab[];
+    }
+  | { readonly status: 'canceled'; readonly tabs: TabList }
+  | { readonly status: 'error'; readonly message: string };
+
 /**
  * 设置页要展示的事实：两个可改项（自动保存 / 语言）与一个只读版本号。
  *
@@ -715,6 +746,8 @@ export interface SheetdownApi {
   switchTab(tabId: TabId): Promise<OpenOutcome>;
   /** 关掉某个标签（脏守卫在主进程；取消则什么都不变） */
   closeTab(tabId: TabId): Promise<CloseTabOutcome>;
+  /** 批量关闭标签（脏守卫在主进程；一次状态变更，不逐个刷新） */
+  closeTabs(request: CloseTabsRequest): Promise<CloseTabsOutcome>;
   getSnapshot(tabId: TabId): Promise<WorkbookSnapshot | null>;
   /** 新建 workbook：选位置（默认 `untitled`）→ 写 index.sd → 在**当前窗口**开成新标签 */
   newWorkbook(): Promise<NewWorkbookOutcome>;

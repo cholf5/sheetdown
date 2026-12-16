@@ -65,6 +65,7 @@ describe('命令注册表', () => {
       COMMAND_ID.freezePanes,
       COMMAND_ID.unfreezePanes,
       COMMAND_ID.quickOpen,
+      COMMAND_ID.goTo,
       COMMAND_ID.workspaceSearch,
       COMMAND_ID.settings,
       COMMAND_ID.shortcuts,
@@ -93,6 +94,7 @@ describe('命令注册表', () => {
     expect(commandById(COMMAND_ID.unfreezePanes).shortcut).toBeNull();
     // 应用级入口也登记在同一份元数据里，快捷键一览不会漏掉它们。
     expect(commandById(COMMAND_ID.quickOpen).shortcut).toBe('CmdOrCtrl+P');
+    expect(commandById(COMMAND_ID.goTo).shortcut).toBe('CmdOrCtrl+G');
     expect(commandById(COMMAND_ID.workspaceSearch).shortcut).toBe('CmdOrCtrl+Shift+F');
     expect(commandById(COMMAND_ID.settings).shortcut).toBe('CmdOrCtrl+,');
     expect(commandById(COMMAND_ID.shortcuts).shortcut).toBe('F1');
@@ -169,6 +171,8 @@ describe('命令注册表', () => {
     expect(commandById(COMMAND_ID.undo).isEnabled(idle)).toBe(false);
     expect(commandById(COMMAND_ID.find).isEnabled(idle)).toBe(false);
     expect(commandById(COMMAND_ID.find).isEnabled(ready)).toBe(true);
+    expect(commandById(COMMAND_ID.goTo).isEnabled(ready)).toBe(true);
+    expect(commandById(COMMAND_ID.goTo).isEnabled(idle)).toBe(false);
     expect(commandById(COMMAND_ID.replace).isEnabled(idle)).toBe(false);
     expect(commandById(COMMAND_ID.replace).isEnabled(ready)).toBe(true);
     expect(commandById(COMMAND_ID.selectSheet).isEnabled(idle)).toBe(false);

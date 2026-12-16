@@ -49,6 +49,8 @@ import {
 import {
   type ApplyOutcome,
   type CloseTabOutcome,
+  type CloseTabsOutcome,
+  type CloseTabsRequest,
   type DraftOutcome,
   type DroppedOpenOutcome,
   type ExportOutcome,
@@ -61,6 +63,7 @@ import {
   type ImportUpdateConfirmRequest,
   type ImportUpdateOutcome,
   IPC,
+  type KeptDirtyTab,
   type MergeOutcome,
   type NewWorkbookOutcome,
   type Notice,
@@ -89,6 +92,7 @@ import {
   type WorkspaceSearchResult,
   type WorkspaceState,
 } from '../shared/ipc.js';
+import { isTabCloseScope, planTabClose, type TabCloseScope } from '../shared/tab-close.js';
 import { AUTO_SAVE_DELAY_MS, AutoSave } from './autosave.js';
 import { createDialogs, type Dialogs } from './dialogs.js';
 import { createDraftService, DRAFT_DIR_NAME, type DraftFailure } from './drafts.js';
@@ -554,6 +558,106 @@ function closeTab(tabId: TabId): CloseTabOutcome {
   sendTabs(win, true);
   if (order.active !== null) publish(order.active);
   return { status: 'ok', tabs: tabList(win) };
+}
+
+/**
+ * 批量关闭标签（关闭其他 / 右侧 / 已保存 / 全部）。**一次状态变更**：所有要关的标签在同一轮里
+ * 清理完，最后只推一次 tabsChanged（以及必要时一次新活动标签的快照），不逐个刷。
+ *
+ * 脏标签口径：`others` / `right` / `saved` 只关干净的，脏标签保留并在结果里点名；
+ * `all` 把全部脏标签列进**同一个**确认框（每项带各自的改动数），取消则一个都不关。
+ */
+function closeTabs(win: BrowserWindow, targetId: TabId, scope: TabCloseScope): CloseTabsOutcome {
+  const order = orderOf(win);
+  if (
+    !order.order.includes(targetId) ||
+    tabWindow.get(targetId) !== win.id ||
+    sessions.get(targetId) === undefined
+  ) {
+    return { status: 'error', message: t('error.noWorkbook') };
+  }
+  const candidates = order.order.flatMap((id) => {
+    const session = sessions.get(id);
+    return session === undefined ? [] : [{ id, dirty: session.payload.dirty.length > 0 }];
+  });
+  const plan = planTabClose(candidates, targetId, scope);
+
+  if (scope === 'all' && plan.confirmDirty.length > 0) {
+    const dirtySessions = plan.confirmDirty
+      .map((id) => sessions.get(id))
+      .filter((session): session is WorkbookSession => session !== undefined);
+    const list = dirtySessions
+      .map((session) =>
+        t('dialog.dirtyTabList', {
+          title: session.payload.title,
+          count: session.payload.dirty.length,
+        }),
+      )
+      .join(t('common.listSep'));
+    const discard = dialogs.confirmDiscard(win, t('dialog.dirtyCloseAll', { list }));
+    if (!discard) return { status: 'canceled', tabs: tabList(win) };
+    // 用户明确放弃这些改动：草稿也一起删（只删草稿）。
+    for (const session of dirtySessions) drafts.forget(session);
+  }
+
+  const collectKeptDirty = (remaining: readonly TabId[]): KeptDirtyTab[] =>
+    remaining.flatMap((id) => {
+      const session = sessions.get(id);
+      if (session === undefined || session.payload.dirty.length === 0) return [];
+      return [{ id, title: session.payload.title, count: session.payload.dirty.length }];
+    });
+
+  const closeSet = new Set(plan.close);
+  if (closeSet.size === 0) {
+    return {
+      status: 'ok',
+      tabs: tabList(win),
+      closed: 0,
+      keptDirty: collectKeptDirty(order.order),
+    };
+  }
+
+  const oldActive = order.active;
+  const nextOrder = order.order.filter((id) => !closeSet.has(id));
+  let nextActive = oldActive;
+  if (oldActive !== null && closeSet.has(oldActive)) {
+    const oldIndex = order.order.indexOf(oldActive);
+    // 关掉活动标签：取右邻，没有右邻取左邻（与单独关标签同口径）。
+    nextActive =
+      order.order.slice(oldIndex + 1).find((id) => !closeSet.has(id)) ??
+      order.order
+        .slice(0, oldIndex)
+        .reverse()
+        .find((id) => !closeSet.has(id)) ??
+      null;
+  }
+
+  for (const id of plan.close) {
+    const session = sessions.get(id);
+    if (session !== undefined) {
+      session.live.unbind();
+      drafts.retire(session);
+      autoSave.cancel(id);
+      externalWatch.unwatch(id);
+      if (tabByDir.get(dirKey(session.dir)) === id) tabByDir.delete(dirKey(session.dir));
+    }
+    sessions.delete(id);
+    tabWindow.delete(id);
+    viewStates.delete(id);
+  }
+  order.order.splice(0, order.order.length, ...nextOrder);
+  order.active = nextActive;
+  updateWindowTitle(win);
+  sendTabs(win, true);
+  if (nextActive !== null && nextActive !== oldActive) publish(nextActive);
+  else refreshMenuState();
+
+  return {
+    status: 'ok',
+    tabs: tabList(win),
+    closed: plan.close.length,
+    keptDirty: collectKeptDirty(nextOrder),
+  };
 }
 
 /* ------------------------------------------------------------ 最近打开的列表 */
@@ -2085,6 +2189,7 @@ function menuTemplate(): MenuItemConstructorOptions[] {
   const viewMenu: MenuItemConstructorOptions[] = [
     // 快捷键一览从命令元数据生成，入口本身也登记成一个命令（F1）。
     rendererCommandItem(commandById(COMMAND_ID.shortcuts)),
+    rendererCommandItem(commandById(COMMAND_ID.goTo)),
     { type: 'separator' },
     // 筛选是渲染层的视图动作（打开面板、按列值临时隐藏行），与冻结同属「视图」菜单。
     rendererCommandItem(commandById(COMMAND_ID.filter)),
@@ -2280,6 +2385,23 @@ ipcMain.handle(IPC.closeTab, (_event, tab: unknown): CloseTabOutcome => {
   const tabId = tabIdOf(tab);
   if (tabId === null) return { status: 'error', message: t('error.noWorkbook') };
   return closeTab(tabId);
+});
+
+function isCloseTabsRequest(value: unknown): value is CloseTabsRequest {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.tabId === 'string' && record.tabId !== '' && isTabCloseScope(record.scope);
+}
+
+ipcMain.handle(IPC.closeTabs, (event, request: unknown): CloseTabsOutcome => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (win === null || !isCloseTabsRequest(request)) {
+    return { status: 'error', message: t('error.noWorkbook') };
+  }
+  if (tabWindow.get(request.tabId) !== win.id) {
+    return { status: 'error', message: t('error.noWorkbook') };
+  }
+  return closeTabs(win, request.tabId, request.scope);
 });
 
 /* ------------------------------------------------------------------ 工作簿 */

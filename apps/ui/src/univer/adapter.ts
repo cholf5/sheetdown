@@ -389,6 +389,8 @@ export interface GridAdapter {
    * 形状重建是异步的（下一次 `project`），所以这里记一个"待生效的选区"，重建完再落。
    */
   selectCell(row: number, col: number): void;
+  /** 选中矩形区域（0 起算）并把左上格滚到可见；`rows` / `cols` 从 1 起算 */
+  selectRange(row: number, col: number, rows: number, cols: number): void;
   onResize(handler: ResizeHandler): void;
   /** 引擎插行 / 删行 / 插列 / 删列的接管回调（一次动作 = 一笔 Document 事务）。重复注册替换旧的 */
   onLineCommand(handler: LineCommandHandler): void;
@@ -415,6 +417,8 @@ export interface GridAdapter {
   pasteClipboard(): Promise<boolean>;
   /** 形状重建之后才落的选区（与 selectCell 一样记待生效，但不抢在旧形状上落） */
   selectCellAfterRebuild(row: number, col: number): void;
+  /** 形状重建之后才落的矩形选区（0 起算；`rows` / `cols` 从 1 起算） */
+  selectRangeAfterRebuild(row: number, col: number, rows: number, cols: number): void;
   /**
    * 把键盘焦点还给网格（查找 / 替换浮条按 Esc 关闭时用）。
    *
@@ -2907,8 +2911,25 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       pendingSelection = { row, col, rows: 1, cols: 1 };
       applyPendingSelection();
     },
+    selectRange(row: number, col: number, rows: number, cols: number): void {
+      pendingSelection = {
+        row,
+        col,
+        rows: Math.max(1, Math.trunc(rows)),
+        cols: Math.max(1, Math.trunc(cols)),
+      };
+      applyPendingSelection();
+    },
     selectCellAfterRebuild(row: number, col: number): void {
       pendingSelection = { row, col, rows: 1, cols: 1 };
+    },
+    selectRangeAfterRebuild(row: number, col: number, rows: number, cols: number): void {
+      pendingSelection = {
+        row,
+        col,
+        rows: Math.max(1, Math.trunc(rows)),
+        cols: Math.max(1, Math.trunc(cols)),
+      };
     },
     clearSelectionContents: () => executeSheetCommand(CLEAR_SELECTION_CONTENT_COMMAND),
     copySelection: () => executeSheetCommand(COPY_COMMAND),

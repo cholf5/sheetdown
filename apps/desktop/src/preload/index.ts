@@ -13,6 +13,8 @@ import type { Locale } from '../shared/i18n/index.js';
 import {
   type ApplyOutcome,
   type CloseTabOutcome,
+  type CloseTabsOutcome,
+  type CloseTabsRequest,
   type DraftOutcome,
   type DroppedOpenOutcome,
   type ExportOutcome,
@@ -60,6 +62,8 @@ const api: SheetdownApi = {
   getTabs: () => ipcRenderer.invoke(IPC.getTabs) as Promise<TabList>,
   switchTab: (tabId: TabId) => ipcRenderer.invoke(IPC.switchTab, tabId) as Promise<OpenOutcome>,
   closeTab: (tabId: TabId) => ipcRenderer.invoke(IPC.closeTab, tabId) as Promise<CloseTabOutcome>,
+  closeTabs: (request: CloseTabsRequest) =>
+    ipcRenderer.invoke(IPC.closeTabs, request) as Promise<CloseTabsOutcome>,
   getSnapshot: (tabId: TabId) =>
     ipcRenderer.invoke(IPC.getSnapshot, tabId) as Promise<WorkbookSnapshot | null>,
   newWorkbook: () => ipcRenderer.invoke(IPC.newWorkbook) as Promise<NewWorkbookOutcome>,
