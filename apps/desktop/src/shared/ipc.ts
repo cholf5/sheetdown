@@ -26,6 +26,7 @@ import type { CommandId } from './commands.js';
 import type { Locale } from './i18n/index.js';
 import type { StatusMessage } from './status-message.js';
 import type { TabCloseScope } from './tab-close.js';
+import type { ThemePreference } from './theme.js';
 import type { UpdateState } from './updater.js';
 
 /**
@@ -181,12 +182,18 @@ export const IPC = {
   localeGet: 'sheetdown:locale-get',
   /** 主进程推送界面语言变化（菜单切换之后，渲染层就地重渲染） */
   localeChanged: 'sheetdown:locale-changed',
-  /** 渲染层拉设置页需要的只读事实（自动保存 / 语言 / 版本） */
+  /** 渲染层同步取当前主题偏好（preload 挂载时一次） */
+  themeGet: 'sheetdown:theme-get',
+  /** 主进程推送主题偏好变化（菜单 / 设置页切换之后，渲染层只换外壳 CSS 变量） */
+  themeChanged: 'sheetdown:theme-changed',
+  /** 渲染层拉设置页需要的只读事实（自动保存 / 主题 / 语言 / 版本） */
   settingsGet: 'sheetdown:settings-get',
   /** 渲染层切换自动保存：立即生效，并原子写 userData/settings.json */
   settingsSetAutoSave: 'sheetdown:settings-set-auto-save',
   /** 渲染层切换界面语言：与菜单同一条路径（重建菜单 + 推给所有窗口 + 落盘） */
   settingsSetLocale: 'sheetdown:settings-set-locale',
+  /** 渲染层切换主题：与菜单同一条路径（重建菜单 + 推给所有窗口 + 落盘） */
+  settingsSetTheme: 'sheetdown:settings-set-theme',
   /** 渲染层把当前视图状态（选区左上格 / 当前表冻结值）同步给主进程：原生菜单可用判据用 */
   viewState: 'sheetdown:view-state',
   /** 主进程把原生菜单触发的命令 id 交给渲染层的命令注册表执行 */
@@ -729,12 +736,13 @@ export type CloseTabsOutcome =
   | { readonly status: 'error'; readonly message: string };
 
 /**
- * 设置页要展示的事实：两个可改项（自动保存 / 语言）与一个只读版本号。
+ * 设置页要展示的事实：三个可改项（自动保存 / 主题 / 语言）与一个只读版本号。
  *
  * 工作区路径不在这里：它已经有 `getWorkspace()`，不需要第二份。
  */
 export interface SettingsSnapshot {
   readonly autoSave: boolean;
+  readonly theme: ThemePreference;
   readonly locale: Locale;
   readonly version: string;
 }
@@ -743,6 +751,8 @@ export interface SettingsSnapshot {
 export interface SheetdownApi {
   /** 当前界面语言（preload 同步取一次；之后靠 `onLocaleChanged`） */
   readonly locale: Locale;
+  /** 当前主题偏好（preload 同步取一次；之后靠 `onThemeChanged`） */
+  readonly theme: ThemePreference;
   /** 标签栏状态（挂载时拉一次；之后靠 `onTabsChanged`） */
   getTabs(): Promise<TabList>;
   /** 切到某个标签；结果里带着新活动标签的快照 */
@@ -850,12 +860,16 @@ export interface SheetdownApi {
   onUpdateStateChanged(listener: (state: UpdateState) => void): () => void;
   /** 界面语言切换（菜单里改了语言）；返回取消订阅的函数 */
   onLocaleChanged(listener: (locale: Locale) => void): () => void;
-  /** 设置页的当前事实（自动保存 / 语言 / 版本） */
+  /** 主题切换（菜单 / 设置页改了主题偏好）；返回取消订阅的函数 */
+  onThemeChanged(listener: (theme: ThemePreference) => void): () => void;
+  /** 设置页的当前事实（自动保存 / 主题 / 语言 / 版本） */
   getSettings(): Promise<SettingsSnapshot>;
   /** 切换自动保存：立即生效、重建菜单、原子写 settings.json；返回新事实 */
   setAutoSave(enabled: boolean): Promise<SettingsSnapshot>;
   /** 切换界面语言：与菜单同一条路径（重建菜单 + 推给所有窗口 + 落盘）；返回新事实 */
   setLocale(locale: Locale): Promise<SettingsSnapshot>;
+  /** 切换主题：与菜单同一条路径（重建菜单 + 推给所有窗口 + 落盘）；返回新事实 */
+  setTheme(theme: ThemePreference): Promise<SettingsSnapshot>;
   /** 返回取消订阅的函数 */
   onSnapshotChanged(
     listener: (payload: { tabId: TabId; snapshot: WorkbookSnapshot }) => void,

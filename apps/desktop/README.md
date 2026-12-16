@@ -71,8 +71,9 @@ preload 只暴露下面这些方法（`window.sheetdown`）与订阅，没有 `i
 | `downloadUpdate()` | invoke | 下载已发现的更新（只有 Windows / Linux 的 auto 路有） |
 | `installUpdate()` | invoke | 重启并安装（**用户点才走**，不自动重启） |
 | `openUpdateReleasePage()` | invoke | 打开 Release 页（macOS 手动路） |
-| `getSettings()` | invoke | 设置页的事实：`{ autoSave, locale, version }`（工作区仍走 `getWorkspace()`） |
+| `getSettings()` | invoke | 设置页的事实：`{ autoSave, theme, locale, version }`（工作区仍走 `getWorkspace()`） |
 | `setAutoSave(enabled)` | invoke | 自动保存立即生效、重建菜单、原子写 `settings.json`；返回新事实 |
+| `setTheme(theme)` | invoke | 与菜单同一条路径（重建菜单 + 推给所有窗口 + 落盘）；返回新事实 |
 | `setLocale(locale)` | invoke | 与菜单同一条路径（重建菜单 + 推给所有窗口 + 落盘）；返回新事实 |
 | `onTabsChanged(cb)` | 推送 | 标签栏变化（打开 / 关闭 / 切换 / 脏标记变化） |
 | `onSnapshotChanged(cb)` | 推送 | **活动标签**的新快照，载荷是 `{ tabId, snapshot }`（后台标签不推，切回来时再发） |

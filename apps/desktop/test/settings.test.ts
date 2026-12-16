@@ -158,4 +158,49 @@ describe('createSettingsStore', () => {
     await store.load();
     expect(store.current()).toEqual({ version: 1 });
   });
+
+  it('setTheme 原子写盘，重读保持；非法 theme 回落到默认（不写进设置）', async () => {
+    const store = createSettingsStore(file);
+    await store.load();
+    expect(store.current().theme).toBeUndefined();
+
+    await store.setTheme('dark');
+    expect(store.current().theme).toBe('dark');
+    expect(await readdir(path.dirname(file))).toEqual([SETTINGS_FILE_NAME]);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ version: 1, theme: 'dark' });
+
+    const reopened = createSettingsStore(file);
+    await reopened.load();
+    expect(reopened.current().theme).toBe('dark');
+
+    await reopened.setTheme('system');
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ version: 1, theme: 'system' });
+
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify({ version: 1, theme: 'neon' }), 'utf8');
+    await reopened.load();
+    expect(reopened.current()).toEqual({ version: 1 });
+  });
+
+  it('theme 与其它设置互不覆盖：setAutoSave / setLocale 不丢主题', async () => {
+    const store = createSettingsStore(file);
+    await store.load();
+
+    await store.setTheme('dark');
+    await store.setAutoSave(true);
+    await store.setLocale('en');
+    expect(store.current()).toEqual({
+      version: 1,
+      locale: 'en',
+      autoSave: true,
+      theme: 'dark',
+    });
+
+    await store.setAutoSave(false);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({
+      version: 1,
+      locale: 'en',
+      theme: 'dark',
+    });
+  });
 });

@@ -54,11 +54,14 @@ import {
   type WorkspaceSearchResult,
   type WorkspaceState,
 } from '../shared/ipc.js';
+import type { ThemePreference } from '../shared/theme.js';
 import type { UpdateState } from '../shared/updater.js';
 
 const api: SheetdownApi = {
   // 主进程在建窗口之前已经解析好启动语言（env > 设置 > app.getLocale()），这里同步取一次。
   locale: ipcRenderer.sendSync(IPC.localeGet) as Locale,
+  // 主题偏好同样在窗口创建前已从 settings.json 读好；渲染层自己按系统深浅色解析。
+  theme: ipcRenderer.sendSync(IPC.themeGet) as ThemePreference,
   getTabs: () => ipcRenderer.invoke(IPC.getTabs) as Promise<TabList>,
   switchTab: (tabId: TabId) => ipcRenderer.invoke(IPC.switchTab, tabId) as Promise<OpenOutcome>,
   closeTab: (tabId: TabId) => ipcRenderer.invoke(IPC.closeTab, tabId) as Promise<CloseTabOutcome>,
@@ -222,11 +225,20 @@ const api: SheetdownApi = {
       ipcRenderer.removeListener(IPC.localeChanged, handler);
     };
   },
+  onThemeChanged: (listener) => {
+    const handler = (_event: unknown, theme: ThemePreference): void => listener(theme);
+    ipcRenderer.on(IPC.themeChanged, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.themeChanged, handler);
+    };
+  },
   getSettings: () => ipcRenderer.invoke(IPC.settingsGet) as Promise<SettingsSnapshot>,
   setAutoSave: (enabled: boolean) =>
     ipcRenderer.invoke(IPC.settingsSetAutoSave, enabled) as Promise<SettingsSnapshot>,
   setLocale: (locale: Locale) =>
     ipcRenderer.invoke(IPC.settingsSetLocale, locale) as Promise<SettingsSnapshot>,
+  setTheme: (theme: ThemePreference) =>
+    ipcRenderer.invoke(IPC.settingsSetTheme, theme) as Promise<SettingsSnapshot>,
   onUpdateStateChanged: (listener) => {
     const handler = (_event: unknown, state: UpdateState): void => listener(state);
     ipcRenderer.on(IPC.updateStateChanged, handler);

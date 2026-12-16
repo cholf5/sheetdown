@@ -1,18 +1,20 @@
 /**
  * 设置页（v1）。
  *
- * 只放三件事：自动保存开关、界面语言（与原生菜单同一份状态）、只读的版本号与工作区路径。
- * 两个可改项都**当场生效**：主进程写内存 + 原子写 `userData/settings.json`，再返回最新事实；
+ * 只放三件事：自动保存开关、主题（跟随系统 / 浅色 / 深色）、界面语言（与原生菜单同一份状态），
+ * 以及只读的版本号与工作区路径。
+ * 可改项都**当场生效**：主进程写内存 + 原子写 `userData/settings.json`，再返回最新事实；
  * 这里不自己推断"另存一份设置"，也不缓存与主进程不一致的值。
  *
- * 语言走 `switchLocale` 的同一条路径：重建原生菜单的勾选、推给所有窗口、写 `settings.json`，
- * 所以菜单与设置页不会出现两套状态。
+ * 语言 / 主题走与原生菜单同一条路径：重建原生菜单的勾选、推给所有窗口、写 `settings.json`，
+ * 所以菜单与设置页不会出现两套状态。主题只作用于外壳——深色模式不改表格颜色，屏幕色就是文件色。
  *
  * 纯视图：不碰文件、不 import `node:*`。关闭由调用方负责把焦点还给网格。
  */
 import { type JSX, useCallback, useEffect, useRef, useState } from 'react';
 import { type Locale, t } from '../../desktop/src/shared/i18n';
 import type { SettingsSnapshot } from '../../desktop/src/shared/ipc';
+import type { ThemePreference } from '../../desktop/src/shared/theme';
 
 export interface SettingsDialogProps {
   /** 关闭设置页；调用方负责把焦点还给网格 */
@@ -54,6 +56,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: SettingsDialogProps
     cardRef.current?.focus();
   }, []);
 
+  // 原生菜单里改了主题而设置页还开着：单选跟着主进程事实走，不出现两套状态。
+  useEffect(() => {
+    return window.sheetdown.onThemeChanged((theme) => {
+      setPrefs((current) => (current === null ? current : { ...current, theme }));
+    });
+  }, []);
+
   const changeAutoSave = useCallback(
     async (enabled: boolean): Promise<void> => {
       if (busy) return;
@@ -61,6 +70,22 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: SettingsDialogProps
       setError(null);
       try {
         setPrefs(await window.sheetdown.setAutoSave(enabled));
+      } catch (reason) {
+        setError(messageOf(reason));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy],
+  );
+
+  const changeTheme = useCallback(
+    async (theme: ThemePreference): Promise<void> => {
+      if (busy) return;
+      setBusy(true);
+      setError(null);
+      try {
+        setPrefs(await window.sheetdown.setTheme(theme));
       } catch (reason) {
         setError(messageOf(reason));
       } finally {
@@ -113,6 +138,51 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: SettingsDialogProps
               />
               <span className="settings-hint">{t('settings.autoSaveHint')}</span>
             </label>
+
+            <div
+              className="settings-row settings-row-wrap"
+              role="radiogroup"
+              aria-label={t('settings.theme')}
+              data-testid="settings-theme"
+            >
+              <span className="settings-label">{t('settings.theme')}</span>
+              <label className="settings-radio">
+                <input
+                  type="radio"
+                  name="settings-theme"
+                  data-testid="settings-theme-system"
+                  checked={prefs.theme === 'system'}
+                  disabled={busy}
+                  onChange={() => void changeTheme('system')}
+                />
+                <span>{t('menu.themeSystem')}</span>
+              </label>
+              <label className="settings-radio">
+                <input
+                  type="radio"
+                  name="settings-theme"
+                  data-testid="settings-theme-light"
+                  checked={prefs.theme === 'light'}
+                  disabled={busy}
+                  onChange={() => void changeTheme('light')}
+                />
+                <span>{t('menu.themeLight')}</span>
+              </label>
+              <label className="settings-radio">
+                <input
+                  type="radio"
+                  name="settings-theme"
+                  data-testid="settings-theme-dark"
+                  checked={prefs.theme === 'dark'}
+                  disabled={busy}
+                  onChange={() => void changeTheme('dark')}
+                />
+                <span>{t('menu.themeDark')}</span>
+              </label>
+              <span className="settings-hint" data-testid="settings-theme-hint">
+                {t('settings.themeHint')}
+              </span>
+            </div>
 
             <div
               className="settings-row"

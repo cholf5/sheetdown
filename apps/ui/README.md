@@ -699,15 +699,18 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 两个都是渲染层的模态浮层：`Esc` 关闭，关闭后把焦点还给网格（弹窗不会抢了焦点不还）。
 
 - **设置页**（文件 →「设置…」，`Ctrl/Cmd+,`）v1 只有：自动保存开关（接 `settings.json` 的
-  `autoSave`）、界面语言（与原生菜单同一份状态，走主进程的 `switchLocale`）、只读的版本号与
-  工作区路径。两个可改项当场生效，由主进程原子写 `settings.json`；渲染层不自己存一份。
+  `autoSave`）、主题（`theme: system | light | dark`，与原生菜单同一份状态，走主进程
+  `switchTheme`）、界面语言（与原生菜单同一份状态，走主进程的 `switchLocale`）、只读的版本号与
+  工作区路径。可改项当场生效，由主进程原子写 `settings.json`；渲染层不自己存一份。
+  主题只作用于外壳（`--sd-*` CSS 变量 + `<html data-theme>`），网格画布保持文件真实颜色：
+  **深色模式不改表格颜色，屏幕色就是文件色**。详见 [`docs/design/theme.md`](../../docs/design/theme.md)。
 - **快捷键一览**（`F1`；视图菜单与设置页里也有入口）从 `commands.ts` 的
   `id / titleKey / shortcut` 生成，**界面里没有第二份快捷键表**。分组按 id 前缀：
   `workbook.*` → 文件，`edit.*` → 编辑，`view.*` → 视图，`style.*` → 格式，其余 → 数据；
   `shortcut === null` 的命令不出现。搜索框按标题（当前语言）/ 按键写法 / 命令 id 过滤。
   `CmdOrCtrl` 显示成 `Ctrl`（macOS 上 `⌘`）。纯函数在 [`src/shortcuts.ts`](src/shortcuts.ts)，
   单测在 `test/shortcuts.test.ts`。
-- 主进程只提供设置事实与两个写入口（`getSettings` / `setAutoSave` / `setLocale`）；
+- 主进程只提供设置事实与写入口（`getSettings` / `setAutoSave` / `setTheme` / `setLocale`）；
   工作区路径沿用现成的 `getWorkspace()`。
 
 ## 可编辑是怎么放开的

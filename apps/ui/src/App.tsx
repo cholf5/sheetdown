@@ -159,6 +159,7 @@ import { SettingsDialog } from './SettingsDialog';
 import { ShortcutsDialog } from './ShortcutsDialog';
 import { StyleToolbar } from './StyleToolbar';
 import { nextSheetDir } from './sheet-names';
+import { applyThemePreference, disposeTheme } from './theme';
 import { UpdatePanel } from './UpdatePanel';
 import {
   createGridAdapter,
@@ -619,6 +620,18 @@ export function App(): JSX.Element {
       }
     });
     return unsubscribe;
+  }, []);
+
+  // 主题只换 <html data-theme> 上的外壳 CSS 变量：不触发网格重建、不碰选区 / dirty / 撤销栈。
+  useEffect(() => {
+    applyThemePreference(window.sheetdown.theme);
+    const unsubscribe = window.sheetdown.onThemeChanged((next) => {
+      applyThemePreference(next);
+    });
+    return () => {
+      unsubscribe();
+      disposeTheme();
+    };
   }, []);
 
   // 拖放打开：只接管"从外部拖文件进来"（dataTransfer 带 Files）。树内 / 网格内的拖拽

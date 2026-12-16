@@ -11,6 +11,7 @@
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isLocale, type Locale } from '../shared/i18n/index.js';
+import { isThemePreference, type ThemePreference } from '../shared/theme.js';
 import { type PathCaseMode, pathCaseModeFor, recentKey } from './recent.js';
 
 export const SETTINGS_FILE_NAME = 'settings.json';
@@ -26,6 +27,8 @@ export interface AppSettings {
   readonly recentWorkspaces?: readonly string[];
   /** 自动保存（默认关；缺省 / 读坏都当关） */
   readonly autoSave?: boolean;
+  /** 界面主题（缺省 / 读坏都当 `system`，不写进文件） */
+  readonly theme?: ThemePreference;
 }
 
 export interface SettingsStore {
@@ -41,6 +44,8 @@ export interface SettingsStore {
   setWorkspace(dir: string): Promise<AppSettings>;
   /** 写入自动保存开关并落盘，返回新设置。 */
   setAutoSave(enabled: boolean): Promise<AppSettings>;
+  /** 写入界面主题偏好并落盘，返回新设置。 */
+  setTheme(theme: ThemePreference): Promise<AppSettings>;
 }
 
 export interface SettingsStoreOptions {
@@ -85,18 +90,22 @@ function sanitize(raw: unknown, mode: PathCaseMode): AppSettings {
     readonly workspace?: unknown;
     readonly recentWorkspaces?: unknown;
     readonly autoSave?: unknown;
+    readonly theme?: unknown;
   };
   const locale = isLocale(record.locale) ? record.locale : null;
   const workspace = sanitizeWorkspace(record.workspace);
   const recentWorkspaces = sanitizeRecentWorkspaces(record.recentWorkspaces, workspace, mode);
   // 默认关：只有显式 true 才算开；读坏了（不是布尔）当关。
   const autoSave = record.autoSave === true;
+  // 默认 system：认不出来的值当作没写，回落默认。
+  const theme = isThemePreference(record.theme) ? record.theme : null;
   return {
     version: 1,
     ...(locale === null ? {} : { locale }),
     ...(workspace === null ? {} : { workspace }),
     ...(recentWorkspaces.length === 0 ? {} : { recentWorkspaces }),
     ...(autoSave ? { autoSave: true } : {}),
+    ...(theme === null ? {} : { theme }),
   };
 }
 
@@ -173,15 +182,15 @@ export function createSettingsStore(
     },
 
     async setAutoSave(enabled: boolean): Promise<AppSettings> {
-      // 关掉时把键删掉，回到"设置里没有这一项"的默认形态；开就写 true。
-      const { locale, workspace, recentWorkspaces } = settings;
-      const rest: AppSettings = {
-        version: 1,
-        ...(locale === undefined ? {} : { locale }),
-        ...(workspace === undefined ? {} : { workspace }),
-        ...(recentWorkspaces === undefined ? {} : { recentWorkspaces }),
-      };
+      // 关掉时把键删掉，回到"设置里没有这一项"的默认形态；开就写 true。其它键原样保留。
+      const { autoSave: _autoSave, ...rest } = settings;
       settings = enabled ? { ...rest, autoSave: true } : rest;
+      await persist(settings);
+      return settings;
+    },
+
+    async setTheme(theme: ThemePreference): Promise<AppSettings> {
+      settings = { ...settings, theme };
       await persist(settings);
       return settings;
     },

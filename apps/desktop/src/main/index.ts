@@ -30,6 +30,7 @@ import {
   ipcMain,
   Menu,
   type MenuItemConstructorOptions,
+  nativeTheme,
 } from 'electron';
 import {
   COMMAND_ID,
@@ -101,6 +102,12 @@ import {
   saveStatusDescriptor,
 } from '../shared/status-message.js';
 import { isTabCloseScope, planTabClose, type TabCloseScope } from '../shared/tab-close.js';
+import {
+  DEFAULT_THEME,
+  isThemePreference,
+  normalizeThemePreference,
+  type ThemePreference,
+} from '../shared/theme.js';
 import { AUTO_SAVE_DELAY_MS, AutoSave } from './autosave.js';
 import { createDialogs, type Dialogs } from './dialogs.js';
 import { createDraftService, DRAFT_DIR_NAME, type DraftFailure } from './drafts.js';
@@ -2192,6 +2199,32 @@ function menuTemplate(): MenuItemConstructorOptions[] {
         },
       ],
     },
+    {
+      label: t('menu.theme'),
+      submenu: [
+        {
+          id: 'theme-system',
+          label: t('menu.themeSystem'),
+          type: 'radio',
+          checked: currentThemePreference() === 'system',
+          click: () => switchTheme('system'),
+        },
+        {
+          id: 'theme-light',
+          label: t('menu.themeLight'),
+          type: 'radio',
+          checked: currentThemePreference() === 'light',
+          click: () => switchTheme('light'),
+        },
+        {
+          id: 'theme-dark',
+          label: t('menu.themeDark'),
+          type: 'radio',
+          checked: currentThemePreference() === 'dark',
+          click: () => switchTheme('dark'),
+        },
+      ],
+    },
     { type: 'separator' },
     // 设置页是渲染层浮层：与视图菜单里的命令一样，把 id 交回同一份命令注册表。
     rendererCommandItem(commandById(COMMAND_ID.settings)),
@@ -2290,10 +2323,16 @@ function toggleAutoSave(): void {
   applyAutoSaveSetting(settings.current().autoSave !== true);
 }
 
-/** 设置页的只读事实（也是两个写入口的返回值）。工作区路径由 `getWorkspace()` 提供。 */
+/** 当前主题偏好（读坏 / 缺省都回落 `system`）。 */
+function currentThemePreference(): ThemePreference {
+  return normalizeThemePreference(settings.current().theme ?? DEFAULT_THEME);
+}
+
+/** 设置页的只读事实（也是三个写入口的返回值）。工作区路径由 `getWorkspace()` 提供。 */
 function settingsSnapshot(): SettingsSnapshot {
   return {
     autoSave: settings.current().autoSave === true,
+    theme: currentThemePreference(),
     locale: getLocale(),
     version: app.getVersion(),
   };
@@ -2311,6 +2350,33 @@ ipcMain.handle(IPC.settingsSetLocale, (_event, value: unknown): SettingsSnapshot
   if (isLocale(value)) switchLocale(value);
   return settingsSnapshot();
 });
+
+ipcMain.handle(IPC.settingsSetTheme, (_event, value: unknown): SettingsSnapshot => {
+  // 只认三种偏好；认不出来就当没点，界面保持原样。
+  if (isThemePreference(value)) switchTheme(value);
+  return settingsSnapshot();
+});
+
+/**
+ * 切换主题偏好的**唯一**入口：菜单单选与设置页都走这里。
+ *
+ * 只改外壳：nativeTheme（系统原生菜单 / 窗口）与推给所有窗口的主题偏好；渲染层换
+ * `<html data-theme>` 上的 CSS 变量，不重建网格、不碰选区 / dirty / 撤销栈。
+ * 写入 userData/settings.json（失败只记日志，本次会话的切换仍然生效）。
+ */
+function switchTheme(next: ThemePreference): void {
+  if (currentThemePreference() === next) return;
+  // setTheme 在第一个 await 之前就更新内存，所以紧接着重建菜单读到的是新值。
+  const persisted = settings.setTheme(next);
+  nativeTheme.themeSource = next;
+  installApplicationMenu();
+  for (const win of windows) {
+    if (!win.isDestroyed()) win.webContents.send(IPC.themeChanged, next);
+  }
+  void persisted.catch((error: unknown) => {
+    console.error(`Failed to persist settings: ${messageOf(error)}`);
+  });
+}
 
 /**
  * 菜单里切换界面语言：当场换词表、重建原生菜单，并把新语言推给所有窗口。
@@ -2875,8 +2941,12 @@ void app.whenReady().then(async () => {
       system: app.getLocale(),
     }),
   );
+  nativeTheme.themeSource = currentThemePreference();
   ipcMain.on(IPC.localeGet, (event) => {
     event.returnValue = getLocale();
+  });
+  ipcMain.on(IPC.themeGet, (event) => {
+    event.returnValue = currentThemePreference();
   });
   // preload 用它决定要不要挂 e2e 专用的拖放钩子；产品模式恒为 false。
   ipcMain.on(IPC.e2eMode, (event) => {
