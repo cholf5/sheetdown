@@ -63,7 +63,7 @@ describe('视图缩放纯函数', () => {
     expect(zoomLabel(100)).toBe('100%');
   });
 
-  it('快捷键：Ctrl/Cmd += 放大、-= 缩小、0 = 重置；Alt 与另一侧修饰键不认', () => {
+  it('快捷键：Ctrl/Cmd += 放大、-= 缩小、Alt+0 = 重置；Ctrl+0 留给隐藏列', () => {
     const key = (value: string, extra: Record<string, boolean> = {}) => ({
       key: value,
       ctrlKey: false,
@@ -76,9 +76,12 @@ describe('视图缩放纯函数', () => {
     expect(zoomActionForShortcut(key('+', { ctrlKey: true, shiftKey: true }))).toBe('in');
     expect(zoomActionForShortcut(key('-', { ctrlKey: true }))).toBe('out');
     expect(zoomActionForShortcut(key('_', { ctrlKey: true }))).toBe('out');
-    expect(zoomActionForShortcut(key('0', { ctrlKey: true }))).toBe('reset');
-    // 隐藏列让位到 Ctrl+Alt+0：带 Alt 的组合不是缩放。
-    expect(zoomActionForShortcut(key('0', { ctrlKey: true, altKey: true }))).toBeNull();
+    expect(zoomActionForShortcut(key('0', { ctrlKey: true, altKey: true }))).toBe('reset');
+    // 不带 Alt 的 Ctrl+0 是「隐藏列」（Excel 口径），不是缩放。
+    expect(zoomActionForShortcut(key('0', { ctrlKey: true }))).toBeNull();
+    // 放大 / 缩小也不认 Alt，免得和别的组合抢键。
+    expect(zoomActionForShortcut(key('=', { ctrlKey: true, altKey: true }))).toBeNull();
+    expect(zoomActionForShortcut(key('-', { ctrlKey: true, altKey: true }))).toBeNull();
     expect(zoomActionForShortcut(key('=', {}))).toBeNull();
     expect(zoomActionForShortcut(key('=', { metaKey: true }))).toBeNull();
     expect(zoomActionForShortcut(key('a', { ctrlKey: true }))).toBeNull();

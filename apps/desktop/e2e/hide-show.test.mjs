@@ -135,8 +135,8 @@ test('隐藏列：坐标不漂、连按两次幂等、磁盘只多一条 B:B 规
     '选区是整列类型',
   );
 
-  // 隐藏列的键位是 `Ctrl+Alt+0`：`Ctrl+0` 已经让位给视图缩放的重置（见 `zoom.test.mjs`）。
-  await pressShortcut(page, 'Alt+0');
+  // 隐藏列的键位就是 Excel 的 `Ctrl+0`（缩放重置用的是 `Ctrl+Alt+0`，见 `zoom.test.mjs`）。
+  await pressShortcut(page, '0');
   await page.waitForFunction(() => window.sheetdownProbe.columnHidden(1) === true, null, {
     timeout: 15_000,
   });
@@ -163,7 +163,7 @@ test('隐藏列：坐标不漂、连按两次幂等、磁盘只多一条 B:B 规
   );
 
   // 坑 2：再按一次是幂等的——不产生第二笔事务，状态栏说明白“已经是隐藏的”。
-  await pressShortcut(page, 'Alt+0');
+  await pressShortcut(page, '0');
   await page.waitForFunction(
     () => document.querySelector('[data-testid="status"]')?.textContent?.includes('已经是隐藏'),
     null,

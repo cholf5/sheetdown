@@ -77,11 +77,10 @@ describe('命令注册表', () => {
     expect(commandById(COMMAND_ID.replace).shortcut).toBe('CmdOrCtrl+H');
     expect(commandById(COMMAND_ID.styleBold).shortcut).toBe('CmdOrCtrl+B');
     expect(commandById(COMMAND_ID.styleStrike).shortcut).toBe('CmdOrCtrl+Shift+X');
-    // 隐藏行列：行沿用 Excel 的键位；列让位给缩放重置（Ctrl+0），改用 Ctrl+Alt+0。
-    // 四个键位两两不同，不会互相抢活。
+    // 隐藏行列沿用 Excel 的键位（Ctrl+0 是隐藏列，缩放重置改用 Ctrl+Alt+0）；四个键位两两不同。
     expect(commandById(COMMAND_ID.hideRows).shortcut).toBe('CmdOrCtrl+9');
     expect(commandById(COMMAND_ID.showRows).shortcut).toBe('CmdOrCtrl+Shift+9');
-    expect(commandById(COMMAND_ID.hideColumns).shortcut).toBe('CmdOrCtrl+Alt+0');
+    expect(commandById(COMMAND_ID.hideColumns).shortcut).toBe('CmdOrCtrl+0');
     expect(commandById(COMMAND_ID.showColumns).shortcut).toBe('CmdOrCtrl+Shift+0');
     // 冻结窗格没有合适的通用键位：不给快捷键，免得抢占常用键。
     expect(commandById(COMMAND_ID.sortAscending).shortcut).toBeNull();

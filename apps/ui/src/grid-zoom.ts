@@ -8,6 +8,8 @@
  * - 百分比取整存在渲染层：0.1 的浮点累加会漂（`1.1 + 0.1 = 1.2000000000000002`），
  *   所以状态是整数百分比，交给引擎时才除以 100。
  * - 每个标签一份（见 `App` 的说明）：切标签切回来仍是自己的比例。
+ * - 键位不抢已有含义：`Ctrl+=` / `Ctrl+-` 与引擎同名同义（只是步进统一成 10%），
+ *   `Ctrl+0` 留给 Excel 的「隐藏列」，缩放重置用 `Ctrl+Alt+0`。
  */
 import { IS_MAC } from './commands';
 
@@ -60,10 +62,14 @@ export function zoomPercentOf(ratio: number): number {
 }
 
 /**
- * 快捷键 → 动作。`Ctrl/Cmd` + `=` / `+` 放大，`Ctrl/Cmd` + `-` 缩小，`Ctrl/Cmd` + `0` 回到 100%。
+ * 快捷键 → 动作。`Ctrl/Cmd` + `=` / `+` 放大，`Ctrl/Cmd` + `-` 缩小，`Ctrl/Cmd+Alt+0` 回到 100%。
  *
- * `+` 本身要按 Shift，所以这里**放行 Shift**；`Alt` 与另一侧的主修饰键一律不认，
- * 免得和 `Ctrl+Alt+0` 这类组合打架。
+ * 键位跟谁都不抢：
+ * - `Ctrl+=` / `Ctrl+-` 引擎自己也绑着（`ChangeZoomRatioCommand`，±20%），**含义相同**；
+ *   我们接过来只为把步进统一成 10% 并让状态栏与画面用同一份比例。
+ * - `Ctrl+0` 是 Excel 的「隐藏列」，原样留给它（见 `commands.ts`）；缩放重置因此带 `Alt`，
+ *   那条组合引擎与命令表都没有人用。
+ * - `+` 本身要按 Shift，所以这里放行 Shift；`Alt` 只对 `0` 有意义。
  */
 export function zoomActionForShortcut(event: {
   readonly key: string;
@@ -73,17 +79,17 @@ export function zoomActionForShortcut(event: {
 }): ZoomAction | null {
   if (!IS_MAC && !event.ctrlKey) return null;
   if (IS_MAC && !event.metaKey) return null;
-  if (event.altKey) return null;
   if (IS_MAC ? event.ctrlKey : event.metaKey) return null;
   switch (event.key) {
     case '=':
     case '+':
-      return 'in';
+      return event.altKey ? null : 'in';
     case '-':
     case '_':
-      return 'out';
+      return event.altKey ? null : 'out';
     case '0':
-      return 'reset';
+      // 不带 Alt 的 Ctrl+0 归「隐藏列」；带 Alt 才是缩放重置。
+      return event.altKey ? 'reset' : null;
     default:
       return null;
   }
@@ -93,7 +99,7 @@ export function zoomActionForShortcut(event: {
 export const ZOOM_SHORTCUT_TEXT = {
   in: IS_MAC ? 'Cmd+=' : 'Ctrl+=',
   out: IS_MAC ? 'Cmd+-' : 'Ctrl+-',
-  reset: IS_MAC ? 'Cmd+0' : 'Ctrl+0',
+  reset: IS_MAC ? 'Cmd+Alt+0' : 'Ctrl+Alt+0',
 } as const;
 
 /** 每个标签一份的缩放表；键是标签 id。缺省 = 100%。 */

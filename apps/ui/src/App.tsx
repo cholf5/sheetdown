@@ -2183,9 +2183,18 @@ export function App(): JSX.Element {
     // Ctrl+S 在某些编辑器里是保存），落在冒泡阶段就已经被它先吃掉了。应用级命令优先，
     // 命中就 stopPropagation，让网格看不到这个按键。
     const onKeyDown = (event: KeyboardEvent): void => {
+      // 缩放键不算"输入"：公式栏聚焦时也要接住——否则它会落到引擎自己的缩放快捷键上，
+      // 引擎的比例被改掉、状态栏却还写着旧数字。`Ctrl+=` / `Ctrl+-` / `Ctrl+Alt+0` 都不是可输入字符。
+      const zoomAction = zoomActionForShortcut(event);
       // 公式栏聚焦时，键盘归输入框自己：Enter / Esc 由它处理，Ctrl+Z / Ctrl+F 等不进网格命令
       // （否则在栏里按 Ctrl+Z 撤销的是网格上的上一笔，而不是输入框里的字）。
-      if (barInputRef.current !== null && event.target === barInputRef.current) return;
+      if (
+        barInputRef.current !== null &&
+        event.target === barInputRef.current &&
+        zoomAction === null
+      ) {
+        return;
+      }
       // Esc 在拖拽中 = “这次不算”：宽度 / 高度回到起始值，不发事务。
       // 不进命令表：它还有“取消编辑”等引擎语义，这里只标一旗，不吞键。
       if (event.key === 'Escape') adapterRef.current?.cancelPendingResize();
@@ -2284,11 +2293,10 @@ export function App(): JSX.Element {
         void runHistory(historyDirection);
         return;
       }
-      // 视图缩放：`Ctrl/Cmd` + `=` / `+` 放大、`-` 缩小、`0` 回到 100%。
-      // 先于命令表判断：`Ctrl+0` 原先归「隐藏列」，缩放接走它之后隐藏列改到 `Ctrl+Alt+0`
-      // （`zoomActionForShortcut` 只认不带 Alt 的组合，所以两条键互不遮挡）。
+      // 视图缩放：`Ctrl/Cmd` + `=` / `+` 放大、`-` 缩小、`Alt+0` 回到 100%。
+      // 先于命令表判断：`Ctrl+=` / `Ctrl+-` 引擎自己也绑着（同义，只是步进 20%），我们接过来把步进
+      // 统一成 10%；`Ctrl+0`（不带 Alt）不是缩放，留给命令表里的「隐藏列」。
       // 面板开着时与其它快捷键同口径：吞掉键，但不动缩放。
-      const zoomAction = zoomActionForShortcut(event);
       if (zoomAction !== null) {
         event.preventDefault();
         event.stopImmediatePropagation();

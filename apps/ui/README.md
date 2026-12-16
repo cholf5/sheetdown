@@ -655,7 +655,7 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 | `workbook.export` | 导出 xlsx… | — | `window.sheetdown.exportXlsx()`，结论写进状态栏 |
 | `style.*` | 十个样式命令 | 部分有 | 工具栏按钮 → `style.set`（见上） |
 | `view.hide-rows` | 隐藏行 | CmdOrCtrl+9 | `style.set` `2:4 { hidden }` |
-| `view.hide-columns` | 隐藏列 | CmdOrCtrl+Alt+0 | `style.set` `B:C { hidden }`（`CmdOrCtrl+0` 归视图缩放重置） |
+| `view.hide-columns` | 隐藏列 | CmdOrCtrl+0 | `style.set` `B:C { hidden }`（缩放重置是 `CmdOrCtrl+Alt+0`） |
 | `view.show-rows` | 取消隐藏行 | CmdOrCtrl+Shift+9 | `style.set` … `{ hidden: false }` |
 | `view.show-columns` | 取消隐藏列 | CmdOrCtrl+Shift+0 | `style.set` … `{ hidden: false }` |
 | `view.filter` | 筛选… | CmdOrCtrl+Shift+L | 打开筛选面板；只改 `Grid.filterHiddenRows`（零事务、不写盘） |
@@ -720,9 +720,12 @@ Univer 自带的公式栏（那是**这次不做**的编辑面，不是"只读"�
 
 ## 视图缩放
 
-入口是**状态栏右侧**那个控件：`−` / 当前百分比 / `＋`，点百分比本身回到 100%。
-快捷键：`Ctrl/Cmd+=` 放大、`Ctrl/Cmd+-` 缩小、`Ctrl/Cmd+0` 回到 100%
-（`Ctrl+0` 原先归「隐藏列」，隐藏列因此让位到 `Ctrl+Alt+0`）。
+入口是**状态栏右侧**那个控件：`−` / 当前百分比 / `＋`。点百分比本身回到 100%——这是主要入口，
+快捷键只是补充：`Ctrl/Cmd+=` 放大、`Ctrl/Cmd+-` 缩小、`Ctrl/Cmd+Alt+0` 回到 100%。
+
+**键位不抢已有含义**：`Ctrl+0` 仍然是 Excel 的「隐藏列」（`view.hide-columns`），缩放重置因此加了 `Alt`；
+`Ctrl+=` / `Ctrl+-` 引擎自己也绑着（`ChangeZoomRatioCommand`，±20%）且含义相同，我们接过来只是把步进
+统一成 10%，并让状态栏与画面共用同一份比例。
 
 - **范围 50%–200%，步进 10 个百分点**；到 50% / 200% 时对应按钮置灰，快捷键按了也不动。
 - **用引擎自己的缩放**（worksheet 的 `zoomRatio` 配置 + `SetZoomRatioCommand`），不叠 CSS transform。

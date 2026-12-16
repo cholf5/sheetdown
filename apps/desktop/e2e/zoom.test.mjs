@@ -9,7 +9,8 @@
  * 2. 150% 下点 C4：选区落在 C4（命中不偏移）；
  * 3. 150% 下拖填充柄：填充结果正确（拖拽命中的是填充手柄，不是隔壁格）；
  * 4. 切 sheet / 切标签后缩放保持（每个标签一份，缺省 100%）；
- * 5. `Ctrl+0` 回到 100%，`Ctrl+=` / `Ctrl+-` 逐级放大缩小；50% / 200% 到边界按钮置灰。
+ * 5. `Ctrl+Alt+0` 回到 100%，`Ctrl+=` / `Ctrl+-` 逐级放大缩小，`Ctrl+0` 仍是隐藏列；
+ *    50% / 200% 到边界按钮置灰。
  */
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -379,7 +380,7 @@ test('150% 下冻结的行照样点得准；列宽拖拽按场景像素增长', 
   assert.deepEqual(pageErrors, []);
 });
 
-test('快捷键：Ctrl+= 放大、Ctrl+- 缩小、Ctrl+0 回到 100%；50% / 200% 到边界置灰', async (t) => {
+test('快捷键：Ctrl+= 放大、Ctrl+- 缩小、Ctrl+Alt+0 重置；Ctrl+0 仍是隐藏列；50% / 200% 到边界置灰', async (t) => {
   const fixture = await createZoomFixtureWorkbook();
   t.after(async () => fixture.cleanup());
   const { app, page, pageErrors } = await launch(t);
@@ -388,6 +389,7 @@ test('快捷键：Ctrl+= 放大、Ctrl+- 缩小、Ctrl+0 回到 100%；50% / 200
   // 焦点给网格：快捷键走应用的捕获阶段，但别让指针停在某个按钮上。
   await page.getByTestId('grid').click({ position: { x: 40, y: 40 } });
   const beforeTx = await probe(page, 'transactions');
+  const beforeApplies = await probe(page, 'applies');
   await pressShortcut(page, '=');
   await waitFor(page, () => window.sheetdownProbe.zoom() === 1.1);
   await pressShortcut(page, '=');
@@ -395,8 +397,17 @@ test('快捷键：Ctrl+= 放大、Ctrl+- 缩小、Ctrl+0 回到 100%；50% / 200
   await pressShortcut(page, '-');
   await waitFor(page, () => window.sheetdownProbe.zoom() === 1.1);
 
-  // Ctrl+0 回到 100%（原先这个键是「隐藏列」，现在让位给缩放重置）。
+  // `Ctrl+0`（不带 Alt）仍然是 Excel 的「隐藏列」：选整列按一下，列藏起来、缩放一点不动。
+  // 这条钉住"以后谁也别再把 Ctrl+0 改成缩放重置"。
+  assert.equal(await probe(page, 'selectColumns', 0, 1), true);
   await pressShortcut(page, '0');
+  await page.waitForFunction(() => window.sheetdownProbe.columnHidden(0) === true, null, {
+    timeout: 15_000,
+  });
+  assert.equal(await probe(page, 'zoom'), 1.1, 'Ctrl+0 是隐藏列，不该改缩放');
+
+  // 缩放重置是 `Ctrl+Alt+0`（状态栏点百分比是同一个动作）。
+  await pressShortcut(page, 'Alt+0');
   await waitFor(page, () => window.sheetdownProbe.zoom() === 1);
   assert.equal(await page.getByTestId('zoom-value').innerText(), '100%');
 
@@ -421,6 +432,17 @@ test('快捷键：Ctrl+= 放大、Ctrl+- 缩小、Ctrl+0 回到 100%；50% / 200
   await page.getByTestId('zoom-value').click();
   await waitFor(page, () => window.sheetdownProbe.zoom() === 1);
   assert.equal(await page.getByTestId('zoom-value').innerText(), '100%');
-  assert.equal(await probe(page, 'transactions'), beforeTx, '整条用例一笔事务都不该有');
+
+  // 公式栏聚焦时缩放键也不落到引擎自己的缩放上：否则引擎比例被改掉、状态栏还写着旧数字。
+  await page.getByTestId('formula-bar-input').click();
+  await pressShortcut(page, '=');
+  await waitFor(page, () => window.sheetdownProbe.zoom() === 1.1);
+  assert.equal(await page.getByTestId('zoom-value').innerText(), '110%');
+  await page.keyboard.press('Escape');
+  await pressShortcut(page, 'Alt+0');
+  await waitFor(page, () => window.sheetdownProbe.zoom() === 1);
+  // 整条用例里唯一一笔事务来自 Ctrl+0 的「隐藏列」；缩放本身一笔都不该有。
+  assert.equal(await probe(page, 'applies'), beforeApplies + 1, '只有隐藏列那一笔');
+  assert.equal(await probe(page, 'transactions'), beforeTx, '缩放不产生值事务');
   assert.deepEqual(pageErrors, []);
 });

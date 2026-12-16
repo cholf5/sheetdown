@@ -985,13 +985,14 @@ body {
   background: #f2f4f7;
 }
 
+/* 百分比本身是「回到 100%」的主入口：默认就带边框，别只在 hover 时才看得出能点。 */
 .zoom-value {
   min-width: 46px;
   height: 20px;
   padding: 0 4px;
-  border: 1px solid transparent;
+  border: 1px solid #d0d5dc;
   border-radius: 4px;
-  background: transparent;
+  background: #ffffff;
   color: #374151;
   font: inherit;
   font-size: 12px;
@@ -1000,8 +1001,7 @@ body {
 }
 
 .zoom-value:hover {
-  border-color: #d0d5dc;
-  background: #ffffff;
+  background: #f2f4f7;
 }
 
 .diagnostics {
