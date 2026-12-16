@@ -27,6 +27,9 @@ export interface KeyEventLike {
 
 const IS_MAC = typeof navigator !== 'undefined' && navigator.userAgent.includes('Mac');
 
+/** 平台事实只留一处：缩放的键盘处理器（`grid-zoom.ts`）也要判断主修饰键。 */
+export { IS_MAC };
+
 function modifiersOf(accelerator: string): { mods: readonly string[]; key: string } {
   const parts = accelerator.split('+').map((part) => part.trim().toLowerCase());
   const key = parts.pop() ?? '';

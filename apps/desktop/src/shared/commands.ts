@@ -292,7 +292,9 @@ export const COMMANDS: readonly CommandMeta[] = [
     shortcut: null,
     isEnabled: (context) => context.hasWorkbook,
   },
-  // 隐藏 / 取消隐藏：快捷键沿用 Excel 的那一套（Ctrl+9 / Ctrl+Shift+9 / Ctrl+0 / Ctrl+Shift+0）。
+  // 隐藏 / 取消隐藏：行沿用 Excel 的 Ctrl+9 / Ctrl+Shift+9。
+  // 列原本是 Ctrl+0 / Ctrl+Shift+0；`Ctrl+0` 现在归**视图缩放重置**（状态栏那个控件与快捷键同义，
+  // 见 `apps/ui/src/grid-zoom.ts`），隐藏列让位到 `Ctrl+Alt+0`，取消隐藏列仍是 `Ctrl+Shift+0`。
   // 只作用于整行 / 整列选区，走的是同一个 `style.set`——不是 Univer 自己的隐藏命令。
   {
     id: COMMAND_ID.hideRows,
@@ -303,7 +305,7 @@ export const COMMANDS: readonly CommandMeta[] = [
   {
     id: COMMAND_ID.hideColumns,
     titleKey: 'cmd.hideColumns',
-    shortcut: 'CmdOrCtrl+0',
+    shortcut: 'CmdOrCtrl+Alt+0',
     isEnabled: (context) => context.hasWorkbook,
   },
   {

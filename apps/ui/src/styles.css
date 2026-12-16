@@ -934,14 +934,74 @@ body {
 
 .statusbar {
   flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
   padding: 5px 12px;
   border-top: 1px solid #e4e7eb;
   background: #f7f8fa;
   color: #374151;
   font-size: 12px;
   overflow: hidden;
+}
+
+/* 状态文字让出右边的缩放控件；太长时自己省略，不把控件挤出窗口。 */
+.statusbar-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 视图缩放：只缩网格。控件本身尺寸固定，不跟着百分比变大变小。 */
+.zoom-control {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.zoom-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid #d0d5dc;
+  border-radius: 4px;
+  background: #ffffff;
+  color: #374151;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.zoom-btn:disabled {
+  color: #b0b7c0;
+  cursor: default;
+}
+
+.zoom-btn:hover:not(:disabled) {
+  background: #f2f4f7;
+}
+
+.zoom-value {
+  min-width: 46px;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: #374151;
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.zoom-value:hover {
+  border-color: #d0d5dc;
+  background: #ffffff;
 }
 
 .diagnostics {

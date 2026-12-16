@@ -655,7 +655,7 @@ Document 的拒绝原因（含公式坐标与原文），网格与磁盘都不�
 | `workbook.export` | 导出 xlsx… | — | `window.sheetdown.exportXlsx()`，结论写进状态栏 |
 | `style.*` | 十个样式命令 | 部分有 | 工具栏按钮 → `style.set`（见上） |
 | `view.hide-rows` | 隐藏行 | CmdOrCtrl+9 | `style.set` `2:4 { hidden }` |
-| `view.hide-columns` | 隐藏列 | CmdOrCtrl+0 | `style.set` `B:C { hidden }` |
+| `view.hide-columns` | 隐藏列 | CmdOrCtrl+Alt+0 | `style.set` `B:C { hidden }`（`CmdOrCtrl+0` 归视图缩放重置） |
 | `view.show-rows` | 取消隐藏行 | CmdOrCtrl+Shift+9 | `style.set` … `{ hidden: false }` |
 | `view.show-columns` | 取消隐藏列 | CmdOrCtrl+Shift+0 | `style.set` … `{ hidden: false }` |
 | `view.filter` | 筛选… | CmdOrCtrl+Shift+L | 打开筛选面板；只改 `Grid.filterHiddenRows`（零事务、不写盘） |
@@ -717,6 +717,28 @@ Univer 自带的公式栏（那是**这次不做**的编辑面，不是"只读"�
 
 状态栏说人话：写了哪些文件、`absorbedExternal` 非空时“已吸收外部改动 N 处”、`save()` 的错误是一句
 人话加一个 code。冲突不在这里说，它开面板（见下一节）。
+
+## 视图缩放
+
+入口是**状态栏右侧**那个控件：`−` / 当前百分比 / `＋`，点百分比本身回到 100%。
+快捷键：`Ctrl/Cmd+=` 放大、`Ctrl/Cmd+-` 缩小、`Ctrl/Cmd+0` 回到 100%
+（`Ctrl+0` 原先归「隐藏列」，隐藏列因此让位到 `Ctrl+Alt+0`）。
+
+- **范围 50%–200%，步进 10 个百分点**；到 50% / 200% 时对应按钮置灰，快捷键按了也不动。
+- **用引擎自己的缩放**（worksheet 的 `zoomRatio` 配置 + `SetZoomRatioCommand`），不叠 CSS transform。
+  建表时把比例直接写进 worksheet 数据（重建第一帧就对），运行中改比例才发那条命令。
+  它缩的是整块 `scene.scale`：行列头、冻结、滚动条、拉伸手柄与命中判定一起按比例算，
+  所以"看得清也点得准"由引擎保证，我们一行坐标校正都不写。工具栏 / 公式栏 / 状态栏不跟着缩。
+- **纯视图状态**：不写盘、不进 dirty、不进撤销栈、不进快照，关窗口就回到 100%。
+  单测在 `test/grid-zoom.test.ts`，e2e 在 `apps/desktop/e2e/zoom.test.mjs`（两端都钉住"三件套字节不变"）。
+- **每个标签一份**：一个窗口里能开几份 workbook，列宽与密度各不相同，缩放读的是"这一份文档有多挤"；
+  切标签切回来还是自己那份，新开的标签从 100% 开始。同一标签里切 sheet 仍用同一个比例。
+- **重建不丢**：换表 / 换形状会 dispose 整个工作簿，适配器把比例记在自己身上，重建之后重新贴上去
+  （`adapter.ts` 的 `applyZoom`）；跨表点选临时挂出来的表也按当前比例建。
+- `Ctrl/Cmd + 滚轮` 不缩放：引擎自带的滚轮缩放只改引擎里的比例、不经过这份状态，状态栏会与画面打架；
+  Chromium 还可能把整个界面一起缩了。入口只有上面两个，比例永远只有一份。
+- 命中精度的证据链（e2e）：150% 下读 `probe.zoom()`、量两条列边界间距（×1.5）、
+  点 C4 看选区落在 C4、拖填充柄 C2→C5 看逐行公式与落盘结果。
 
 ## 审阅改动（保存前 diff 审阅）
 

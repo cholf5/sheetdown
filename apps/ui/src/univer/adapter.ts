@@ -72,6 +72,7 @@ import {
 import type { Grid } from '../grid-projection';
 import type { ResizeAxis, ResizeRequest } from '../grid-resize';
 import type { StyleSelection } from '../grid-style';
+import { ZOOM_MAX_RATIO, ZOOM_MIN_RATIO } from '../grid-zoom';
 
 const SHEET_ID = 'sheetdown-sheet';
 /** 直接执行 Univer 的 mutation（不进 undo 栈）——样式同步只替代“投影”，不把样式塞进值撤销。 */
@@ -305,6 +306,19 @@ export interface SheetdownProbe {
   rendered(): boolean;
   /** 引擎自带 undo 栈的深度（应当始终为 0：唯一栈在主进程） */
   engineUndoDepth(): number;
+  /**
+   * 引擎上实际生效的缩放比例（`1.5` = 150%）。
+   *
+   * 与 `columnBoundary` / `cellCorner` 一起构成缩放的证据：比例变了、坐标也按比例变了，
+   * 才说明画面真的缩了，而不是只改了一个数字。
+   */
+  zoom(): number;
+  /**
+   * 主视口的滚动状态（`FWorksheet.getScrollState()`）。
+   *
+   * e2e 用它证明"缩放之后照样滚得动"：滚轮一滚 `offsetY` 就变大，而缩放比例不变。
+   */
+  scroll(): { readonly offsetX: number; readonly offsetY: number } | null;
 }
 
 export interface SheetdownSelection extends StyleSelection {
@@ -328,6 +342,22 @@ export interface GridAdapter {
   pickSheetForFormula(grid: Grid): boolean;
   /** 当前选区；没有选区或还没挂表返回 `null` */
   selection(): StyleSelection | null;
+  /**
+   * 视图缩放：交给**引擎自己的** `worksheet.zoom`（`SetZoomRatioCommand`），不叠 CSS transform。
+   *
+   * 只改画布的显示比例（值、样式、行宽列高、选区、冻结、命中判定都仍由引擎算），
+   * 不产生 `Transaction`、不进 dirty、不进撤销栈、不写盘。比例在适配器里记一份，
+   * 工作簿重建（换表 / 换形状）之后自己重新贴上去——否则一次重投影就把缩放丢回 100%。
+   *
+   * 调用方负责把值钳在 50%–200%（见 `grid-zoom.ts`）；引擎自己还会再钳到 0.1–4。
+   * 返回 `false` = 还没挂工作簿（下一次重建时仍会带上这个比例）。
+   */
+  setZoom(ratio: number): boolean;
+  /**
+   * 引擎上**实际生效**的缩放比例（`1.5` = 150%）。状态栏显示的是我们的意图；
+   * e2e 用这一条证明"网格真的变了"，而不是只改了一个 React state。
+   */
+  getZoom(): number;
   /**
    * 选中整列 / 整行（0 起算），选成行 / 列类型的选区。
    *
@@ -520,7 +550,7 @@ function dataPart(grid: Grid, matrix: readonly (readonly string[])[]): string[][
  * 表名必须是 **sheet 目录名**（spec 05 的跨表引用按目录名匹配，`@sheetdown/check` 也按目录名归一）；
  * 带空格等字符时引擎自己会写成 `'My Sheet'!A1`。
  */
-function toPickSheetData(grid: Grid): Partial<IWorksheetData> {
+function toPickSheetData(grid: Grid, zoomRatio: number): Partial<IWorksheetData> {
   const rowCount = renderedRows(grid);
   const columnCount = renderedColumns(grid);
   const cellData: Record<number, Record<number, WritableCell>> = {};
@@ -567,10 +597,12 @@ function toPickSheetData(grid: Grid): Partial<IWorksheetData> {
     columnData,
     defaultColumnWidth: DEFAULT_COLUMN_WIDTH,
     defaultRowHeight: DEFAULT_ROW_HEIGHT,
+    // 缩放是 worksheet 的视图配置：跟着表一起建出来，切过去的第一帧就是对的。
+    zoomRatio,
   };
 }
 
-function toWorkbookData(grid: Grid, index: number): Partial<IWorkbookData> {
+function toWorkbookData(grid: Grid, index: number, zoomRatio: number): Partial<IWorkbookData> {
   const styles: Record<string, IStyleData> = {};
   const styleIds = new Map<string, string>();
   let styleCount = 0;
@@ -685,6 +717,8 @@ function toWorkbookData(grid: Grid, index: number): Partial<IWorkbookData> {
         },
         defaultColumnWidth: DEFAULT_COLUMN_WIDTH,
         defaultRowHeight: DEFAULT_ROW_HEIGHT,
+        // 视图缩放在建工作簿时一次写对：重建之后不用再发一条缩放命令。
+        zoomRatio,
       },
     },
   };
@@ -827,6 +861,13 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   /** 我们最后一次认可的文本矩阵（改前的样子）；每次动作结束后前进。 */
   let baseline: string[][] = [];
   let counter = 0;
+  /**
+   * 视图缩放比例（`1.5` = 150%）。**不是数据**：只交给引擎的画布，不产生事务、不写盘。
+   *
+   * 记在适配器里是为了"重建之后还在"：换表 / 换形状会 dispose 整个工作簿，
+   * 新工作簿的缩放要从这里重新贴回去，否则一次重投影就回到 100%。
+   */
+  let zoomRatio = 1;
   let transactionCount = 0;
   let applyCount = 0;
   let muted = false;
@@ -872,6 +913,19 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     }
   };
   container.addEventListener('focusin', onFocusIn);
+  /**
+   * `Ctrl/Cmd + 滚轮` 不给任何人：引擎自带一条滚轮缩放（`scene.onMouseWheel$`），它只改引擎里的比例、
+   * 不经过我们的状态，状态栏就会和画面打架；Chromium 还可能把整个界面（工具栏 / 公式栏 / 状态栏）一起缩了。
+   *
+   * 用**捕获阶段**并 `stopPropagation`：引擎的监听挂在画布上，冒泡阶段才拦就已经让它先缩过一轮了。
+   * 缩放的入口只有状态栏控件与快捷键，比例只留一份。
+   */
+  const onWheel = (event: WheelEvent): void => {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  container.addEventListener('wheel', onWheel, { capture: true, passive: false });
 
   /* ---------------------------------------------------------------- 重算收尾 */
 
@@ -1032,6 +1086,13 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     nativeCancelFrozen: () => requestNativeFreeze('cancel'),
     transactions: () => transactionCount,
     engineUndoDepth: () => currentUndoCount(),
+    zoom: () => univerAPI.getActiveWorkbook()?.getActiveSheet()?.getZoom() ?? 1,
+    scroll() {
+      const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+      if (sheet === undefined) return null;
+      const state = sheet.getScrollState();
+      return { offsetX: state.offsetX, offsetY: state.offsetY };
+    },
   };
   window.sheetdownProbe = probe;
 
@@ -1300,6 +1361,36 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         intentRange(range as Record<string, unknown>);
       }
     }
+  }
+
+  /**
+   * 让引擎的当前活动表按 `zoomRatio` 显示。
+   *
+   * 两条路径：
+   * - **建表时**把 `zoomRatio` 写进 worksheet 数据（`toWorkbookData` / `toPickSheetData`），
+   *   第一帧就是对的比例；换表 / 换形状的重建因此不需要额外命令，也不会撞上"渲染单元还没好"。
+   * - **运行中改比例**才走引擎命令 `sheet.command.set-zoom-ratio`
+   *   （`SetZoomRatioCommand` → `SetZoomRatioOperation` → `SheetsZoomRenderController.updateZoom`：
+   *   改 worksheet 配置 + `scene.scale`，行列头、冻结、滚动条与命中判定一起按比例算）。
+   *
+   * 命令是异步的，靠渲染单元里的 controller 干活；还没注册的那一瞬 `catch` 掉就好——
+   * 比例本身记在适配器上，下一次重建会按它建表。
+   */
+  function applyZoom(): boolean {
+    const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    if (fWorksheet === undefined) return false;
+    // 已经是这个比例（新工作簿就是按它建的）就不再发命令：命令会让引擎重画一遍画布。
+    if (Math.abs(fWorksheet.getZoom() - zoomRatio) < 1e-9) return true;
+    const worksheet = fWorksheet.getSheet();
+    const commands = fWorksheet.getInject().get(ICommandService);
+    void commands
+      .executeCommand('sheet.command.set-zoom-ratio', {
+        unitId: worksheet.getUnitId(),
+        subUnitId: worksheet.getSheetId(),
+        zoomRatio,
+      })
+      .catch(() => false);
+    return true;
   }
 
   /** 当前工作簿的引擎撤销栈深度（唯一栈在主进程，这里应当始终是 0）。 */
@@ -2145,12 +2236,16 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
    *
    * 算的是引擎自己的布局：行的 `getOffsetByRow` 与列一样把行头 / 列头算进偏移，
    * 所以 `边界 = 容器原点 + 表头尺寸 + 前面各行/列的尺寸`。
+   *
+   * 缩放是整块画布的 `scene.scale`（表头一起缩），所以偏移整体乘 `getZoomRatio()`：
+   * e2e 在 150% 下抓手柄，抓的才是屏幕上真正画出来的那根线。
    */
   function boundaryOf(kind: ResizeAxis, index: number): { x: number; y: number } | null {
     const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
     if (fWorksheet === undefined) return null;
     const worksheet = fWorksheet.getSheet();
     const config = worksheet.getConfig();
+    const zoom = worksheet.getZoomRatio() || 1;
     // 与引擎一致：行头宽度至少放得下行号（`_dynamicallyUpdateRowHeaderWidth`）。
     const rowHeaderWidth = Math.max(
       config.rowHeader.width,
@@ -2162,19 +2257,26 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       let offset = rowHeaderWidth;
       // 右边界：把这一列自己也算进去（拖的是它的右边）。
       for (let column = 0; column <= index; column += 1) offset += worksheet.getColumnWidth(column);
-      return { x: rect.left + offset, y: rect.top + columnHeaderHeight / 2 };
+      return {
+        x: rect.left + offset * zoom,
+        y: rect.top + (columnHeaderHeight / 2) * zoom,
+      };
     }
     let offset = columnHeaderHeight;
     for (let row = 0; row <= index; row += 1) offset += worksheet.getRowHeight(row);
-    return { x: rect.left + rowHeaderWidth / 2, y: rect.top + offset };
+    return {
+      x: rect.left + (rowHeaderWidth / 2) * zoom,
+      y: rect.top + offset * zoom,
+    };
   }
 
-  /** 某格右下角的页面坐标（填充手柄就画在这个角上）。 */
+  /** 某格右下角的页面坐标（填充手柄就画在这个角上）。同样按引擎的缩放比例换算。 */
   function cellCornerOf(row: number, col: number): { x: number; y: number } | null {
     const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
     if (fWorksheet === undefined) return null;
     const worksheet = fWorksheet.getSheet();
     const config = worksheet.getConfig();
+    const zoom = worksheet.getZoomRatio() || 1;
     const rowHeaderWidth = Math.max(
       config.rowHeader.width,
       `${worksheet.getRowCount()}`.length * 8,
@@ -2185,7 +2287,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     for (let column = 0; column <= col; column += 1) offsetX += worksheet.getColumnWidth(column);
     let offsetY = columnHeaderHeight;
     for (let index = 0; index <= row; index += 1) offsetY += worksheet.getRowHeight(index);
-    return { x: rect.left + offsetX, y: rect.top + offsetY };
+    return { x: rect.left + offsetX * zoom, y: rect.top + offsetY * zoom };
   }
 
   /** 一条行 / 列区间的 mutation 参数（宽高与隐藏都只认一个轴）。 */
@@ -2597,7 +2699,8 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
         sheetId = SHEET_ID;
       } else {
         const created = workbook.create(grid.sheet, renderedRows(grid), renderedColumns(grid), {
-          sheet: toPickSheetData(grid),
+          // 缩放是"每个工作表一份"的引擎状态：临时挂的表也按当前比例建，否则公式点选时画面会跳回 100%。
+          sheet: toPickSheetData(grid, zoomRatio),
         });
         sheetId = created.getSheetId();
         clearEngineUndoStack();
@@ -2807,6 +2910,16 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       selectionHandler = next;
       selectionHandler?.(activeSelectionInfo());
     },
+    setZoom(ratio: number): boolean {
+      // 调用方已经钳过 50%–200%；这里再钳一次，防止将来有别的调用方绕过 `grid-zoom.ts`。
+      zoomRatio = Math.min(ZOOM_MAX_RATIO, Math.max(ZOOM_MIN_RATIO, ratio));
+      return applyZoom();
+    },
+    getZoom(): number {
+      const fWorksheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+      if (fWorksheet === undefined) return zoomRatio;
+      return fWorksheet.getZoom();
+    },
     dispose(): void {
       if (flushTimer !== null) clearTimeout(flushTimer);
       flushTimer = null;
@@ -2818,6 +2931,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
       clearInterval(selectionPoller);
       window.removeEventListener('pointerdown', onPointerDown, { capture: true });
       container.removeEventListener('focusin', onFocusIn);
+      container.removeEventListener('wheel', onWheel);
       for (const dispose of listeners.splice(0)) dispose();
       univerAPI.getActiveWorkbook()?.dispose();
       shown = null;
@@ -2847,7 +2961,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
   /** 换表 / 换形状：整份重建。重建之后这一份网格就是基线。 */
   function rebuild(grid: Grid, key: string): void {
     univerAPI.getActiveWorkbook()?.dispose();
-    const workbook = univerAPI.createWorkbook(toWorkbookData(grid, ++counter));
+    const workbook = univerAPI.createWorkbook(toWorkbookData(grid, ++counter, zoomRatio));
     workbook.setEditable(true);
     disableNativeVisibilityCommands();
     takeOverResizeCommands();
@@ -2859,6 +2973,7 @@ export function createGridAdapter(container: HTMLElement): GridAdapter {
     pickSheetIds.set(grid.sheet, SHEET_ID);
     baseline = sized(matrixOf(grid), renderedRows(grid), renderedColumns(grid));
     clearEngineUndoStack();
+    // 缩放不用再贴一遍：`toWorkbookData` 已经按 `zoomRatio` 把新工作表建出来了。
 
     for (const dispose of listeners.splice(0)) dispose();
     // 值变事件只负责“把这次动作标成有事发生”，真正的 diff 排到栈退完之后算一次。

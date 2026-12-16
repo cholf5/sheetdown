@@ -116,6 +116,19 @@ import {
   type VisibilityCommand,
   visibilityTransactionForCommand,
 } from './grid-visibility';
+import {
+  applyZoomAction,
+  canZoomIn,
+  canZoomOut,
+  pruneTabZooms,
+  withTabZoom,
+  ZOOM_SHORTCUT_TEXT,
+  type ZoomAction,
+  zoomActionForShortcut,
+  zoomLabel,
+  zoomPercentOfTab,
+  zoomRatioOf,
+} from './grid-zoom';
 import { ReviewDialog } from './ReviewDialog';
 import { StyleToolbar } from './StyleToolbar';
 import { nextSheetDir } from './sheet-names';
@@ -388,6 +401,14 @@ export function App(): JSX.Element {
   const draftColumnsRef = useRef(draftColumns);
   draftColumnsRef.current = draftColumns;
   /**
+   * 每个标签一份的视图缩放（整数百分比，50–200，步进 10）。
+   *
+   * **纯视图状态**：不进快照、不进 dirty、不进撤销栈、不写盘；重开窗口回到 100%。
+   * 为什么按标签而不是按窗口：一个窗口里能开好几个 workbook，列宽与密度各不相同，
+   * 缩放读的是"这一份文档有多挤"；同一标签里切 sheet 仍用同一个比例（缩放只缩网格，不缩工具栏）。
+   */
+  const [zoomByTab, setZoomByTab] = useState<Readonly<Record<string, number>>>({});
+  /**
    * 每张表的筛选条件（key = sheet 目录名；每张表一份，切表不串）。
    *
    * **纯视图状态**：不进快照、不进 dirty、不进撤销栈、不写盘。它只被 `grid-filter.ts` 变成
@@ -557,6 +578,8 @@ export function App(): JSX.Element {
       for (const id of [...tabViewsRef.current.keys()]) {
         if (!alive.has(id)) tabViewsRef.current.delete(id);
       }
+      // 缩放也按标签存，已关标签那份一起丢掉；没有要丢的会原样返回（不触发重渲染）。
+      setZoomByTab((current) => pruneTabZooms(current, alive));
 
       activeTabIdRef.current = nextActive;
       setActiveTabId(nextActive);
@@ -587,6 +610,20 @@ export function App(): JSX.Element {
     },
     [captureTabView, restoreTabView],
   );
+
+  /**
+   * 缩放：**只改这一份视图状态**。不产生事务、不动 dirty、不进撤销栈；
+   * 真正的画面变化由 `project` 那一轮把比例交给引擎（见那里的说明）。
+   * 到边界（50% / 200%）时状态不变，按钮与快捷键都什么也不做。
+   */
+  const runZoom = useCallback((action: ZoomAction): void => {
+    const tabId = activeTabIdRef.current;
+    if (tabId === null) return;
+    setZoomByTab((current) => {
+      const after = applyZoomAction(zoomPercentOfTab(current, tabId), action);
+      return withTabZoom(current, tabId, after);
+    });
+  }, []);
 
   // e2e 需要拿活动标签 id 去调 `getSnapshot(tabId)`（主进程不接受省略 tabId）。
   // 业务代码不读它；与 `sheetdownProbe` 同属只读测试面。
@@ -2247,6 +2284,18 @@ export function App(): JSX.Element {
         void runHistory(historyDirection);
         return;
       }
+      // 视图缩放：`Ctrl/Cmd` + `=` / `+` 放大、`-` 缩小、`0` 回到 100%。
+      // 先于命令表判断：`Ctrl+0` 原先归「隐藏列」，缩放接走它之后隐藏列改到 `Ctrl+Alt+0`
+      // （`zoomActionForShortcut` 只认不带 Alt 的组合，所以两条键互不遮挡）。
+      // 面板开着时与其它快捷键同口径：吞掉键，但不动缩放。
+      const zoomAction = zoomActionForShortcut(event);
+      if (zoomAction !== null) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (conflictRef.current !== null || reviewRef.current !== null) return;
+        runZoom(zoomAction);
+        return;
+      }
       const id = registry.matchShortcut(event);
       if (id !== null) {
         event.preventDefault();
@@ -2264,7 +2313,7 @@ export function App(): JSX.Element {
     };
     window.addEventListener('keydown', onKeyDown, { capture: true });
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
-  }, [registry, runHistory, closeFind, navigateFind, updateFindUi, cancelSort]);
+  }, [registry, runHistory, closeFind, navigateFind, updateFindUi, cancelSort, runZoom]);
 
   // Univer 只在"真的有事要画"的时候初始化：空状态不该先付一遍网格引擎的启动成本，
   // 也不该让它的骨架屏盖在欢迎面板上抢点击。
@@ -2330,6 +2379,8 @@ export function App(): JSX.Element {
   ]);
 
   const draftOfActive = activeSheet === null ? 0 : (draftColumns[activeSheet] ?? 0);
+  /** 当前标签的缩放百分比（缺省 100%）；切标签就是换一份自己的比例。 */
+  const activeZoom = zoomPercentOfTab(zoomByTab, activeTabId);
   // 投影只吃 sheets / styles：诊断刷新（`check` / `checkSource` 变了）复用这两份引用，
   // 所以不会重算 toGrid、也不会对引擎 `project` 一次。5000 行的表上这是必须的。
   // 先取成局部变量，memo 的依赖就是它真正读的那两份引用，不是整个 snapshot 对象。
@@ -2404,6 +2455,9 @@ export function App(): JSX.Element {
   useEffect(() => {
     const adapter = adapterRef.current;
     if (adapter === null || projectGrid === null) return;
+    // 缩放**先**交给适配器，再投影：这一轮若重建工作簿，重建内部用的就是刚贴过去的比例；
+    // 同形状的同步路径则当场把比例贴到现有画布上。缩放变了也走这个 effect（`activeZoom` 是依赖）。
+    adapter.setZoom(zoomRatioOf(activeZoom));
     // 切标签之后要落的那一格：**先**交给适配器，再投影——重建 / 同步路径会在收尾时应用它。
     // 放在投影之后调用的话，这一轮投影已经用旧的待生效选区跑完了，得等下一次推送才落。
     const pending = pendingSelectionRef.current;
@@ -2424,7 +2478,7 @@ export function App(): JSX.Element {
     const first = firstVisibleDataRow(projectGrid);
     if (first === null) return;
     adapter.selectCell(first, Math.min(current.col, Math.max(projectGrid.columnCount - 1, 0)));
-  }, [projectGrid, activeSheet]);
+  }, [projectGrid, activeSheet, activeZoom]);
 
   // 查找防抖：输入停顿 120ms 后再重算命中，5000 行的表不会每敲一个字符就扫一遍。
   // Enter / Shift+Enter / 替换动作会同步重算一次（见 syncFind / replaceOne / replaceAll），不依赖这个定时器。
@@ -3146,13 +3200,58 @@ export function App(): JSX.Element {
           )}
         </div>
         <div className="statusbar" data-testid="statusbar" role="status">
-          <span data-testid="status">
+          <span className="statusbar-text" data-testid="status">
             {status !== null
               ? textOf(status)
               : dirtyCount > 0
                 ? t('status.dirtyBar', { count: dirtyCount })
                 : t('status.saved')}
           </span>
+          {grid !== null && (
+            <div
+              className="zoom-control"
+              data-testid="zoom-control"
+              role="toolbar"
+              aria-label={t('zoom.aria')}
+            >
+              <button
+                type="button"
+                className="zoom-btn"
+                data-testid="zoom-out"
+                title={t('zoom.outTitle', { shortcut: ZOOM_SHORTCUT_TEXT.out })}
+                aria-label={t('zoom.out')}
+                disabled={!canZoomOut(activeZoom)}
+                // 不拿焦点：点完缩放还要接着用键盘在网格里走（与工具栏按钮同口径）。
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => runZoom('out')}
+              >
+                −
+              </button>
+              <button
+                type="button"
+                className="zoom-value"
+                data-testid="zoom-value"
+                title={t('zoom.resetTitle', { shortcut: ZOOM_SHORTCUT_TEXT.reset })}
+                aria-label={t('zoom.reset')}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => runZoom('reset')}
+              >
+                {zoomLabel(activeZoom)}
+              </button>
+              <button
+                type="button"
+                className="zoom-btn"
+                data-testid="zoom-in"
+                title={t('zoom.inTitle', { shortcut: ZOOM_SHORTCUT_TEXT.in })}
+                aria-label={t('zoom.in')}
+                disabled={!canZoomIn(activeZoom)}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => runZoom('in')}
+              >
+                +
+              </button>
+            </div>
+          )}
         </div>
         <section
           className="diagnostics"

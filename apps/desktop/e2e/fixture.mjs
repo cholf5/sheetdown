@@ -1403,3 +1403,66 @@ export async function createContextMenuFixtureWorkbook() {
     },
   };
 }
+
+/**
+ * 视图缩放 e2e 的夹具：两张表 `grid`（4×5，C2 一条公式，用来在缩放后拖填充柄）
+ * 与 `other`（3×3，用来验证切表之后缩放还在）。
+ *
+ * 缩放是纯视图状态：夹具只提供"能证明磁盘没动"的三件套字节。
+ */
+export async function createZoomFixtureWorkbook(name = 'zoom-book') {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-zoom-e2e-'));
+  const dir = path.join(root, name);
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [
+      {
+        name: 'grid',
+        rows: [
+          row('a', 'b', 'double', 'x'),
+          [numberCell('10'), numberCell('2'), numberCell('20')],
+          [numberCell('20'), numberCell('3')],
+          [numberCell('30'), numberCell('4')],
+          [numberCell('40'), numberCell('5')],
+          // 够长才滚得动：e2e 在 150% 下滚一次滚轮，证明缩放之后照样能滚。
+          ...Array.from({ length: 25 }, (_, index) => [
+            numberCell(String((index + 5) * 10)),
+            numberCell(String(index + 6)),
+          ]),
+        ],
+        formulas: [{ coordinate: { row: 2, col: 3 }, source: '=A2*2' }],
+      },
+      {
+        name: 'other',
+        rows: [row('x', 'y', 'z'), row(1, 2, 3), row(4, 5, 6)],
+      },
+    ],
+  });
+  await writeFile(path.join(dir, 'grid', 'style.css'), 'A1:D1 { bold }\n', 'utf8');
+
+  const files = {
+    data: path.join(dir, 'grid', 'data.tsv'),
+    style: path.join(dir, 'grid', 'style.css'),
+    formula: path.join(dir, 'grid', 'formula.tsv'),
+  };
+  return {
+    dir,
+    files,
+    async bytes() {
+      return {
+        data: await readFile(files.data),
+        style: await readFile(files.style),
+        formula: await readFile(files.formula).catch(() => null),
+      };
+    },
+    async formulaText() {
+      return readFile(files.formula, 'utf8').catch(() => null);
+    },
+    async dataText() {
+      return readFile(files.data, 'utf8');
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
