@@ -15,6 +15,7 @@ import {
   type CloseTabOutcome,
   type DraftOutcome,
   type ExportOutcome,
+  type ExternalDiffOutcome,
   type HistoryOutcome,
   type ImportOutcome,
   type ImportPlanOutcome,
@@ -95,6 +96,8 @@ const api: SheetdownApi = {
   redo: (tabId: TabId) => ipcRenderer.invoke(IPC.redo, tabId) as Promise<HistoryOutcome>,
   save: (tabId: TabId) => ipcRenderer.invoke(IPC.save, tabId) as Promise<SaveOutcome>,
   review: (tabId: TabId) => ipcRenderer.invoke(IPC.review, tabId) as Promise<ReviewOutcome>,
+  externalDiff: (tabId: TabId) =>
+    ipcRenderer.invoke(IPC.externalDiff, tabId) as Promise<ExternalDiffOutcome>,
   restoreDraft: (tabId: TabId) =>
     ipcRenderer.invoke(IPC.draftRestore, tabId) as Promise<DraftOutcome>,
   reviewDraft: (tabId: TabId) =>

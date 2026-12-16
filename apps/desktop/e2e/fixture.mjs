@@ -635,6 +635,41 @@ export async function createConflictFixtureWorkbook() {
 }
 
 /**
+ * 外部改动主动检测 e2e 的夹具：一张 `items` 表，表头 + 9 行数据（10 个物理行）。
+ *
+ * 行数够多是为了验"变更块上下各 3 行上下文"：改第 6 个物理行（第 5 行数据）时，
+ * 上下文应包含它上面 3 行（slime-2..4）与下面 3 行（slime-6..8），首行与末行不出现。
+ */
+export async function createExternalWatchFixtureWorkbook(options = {}) {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-external-watch-e2e-'));
+  const dir = path.join(root, options.name ?? 'external-book');
+  const rows = [row('id', 'name', 'hp')];
+  for (let id = 1; id <= 9; id += 1) rows.push(row(id, `slime-${id}`, 10 + id));
+
+  await writeWorkbook(createFileSystemStorage(), dir, {
+    sheets: [{ name: 'items', rows }],
+  });
+
+  const dataPath = path.join(dir, 'items', 'data.tsv');
+  return {
+    dir,
+    dataPath,
+    async data() {
+      return readFile(dataPath);
+    },
+    async dataText() {
+      return readFile(dataPath, 'utf8');
+    },
+    async writeDataText(text) {
+      await writeFile(dataPath, text, 'utf8');
+    },
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
  * 行插入 / 删除 e2e 的夹具：一张 4 行 × 4 列（最后一行才有 D 列值）的 `items` 表，
  * 带 style.css（列宽 / 行高 / 单元格 / 矩形 / 隐藏）与 formula.tsv（自引用、随行移动、跨行引用）。
  *

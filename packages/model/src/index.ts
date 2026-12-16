@@ -68,6 +68,16 @@ export type {
   Transaction,
   TransactionProblem,
 } from './document.js';
+export {
+  EXTERNAL_DIFF_CONTEXT_LINES,
+  type ExternalDiffHunk,
+  type ExternalDiffModel,
+  type ExternalDiffRowHunk,
+  type ExternalDiffRowLine,
+  type ExternalDiffSheet,
+  type ExternalDiffSide,
+  type ExternalDiffUnitHunk,
+} from './external-diff.js';
 export { CURRENT_FORMAT_VERSION } from './format.js';
 export type { FormulaCell, FormulaLine, ParsedFormula } from './formula.js';
 export type { IndexFile, ParsedIndexFile } from './index-file.js';

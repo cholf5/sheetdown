@@ -75,6 +75,13 @@ export interface WorkbookSession {
    * 用户开始新编辑时清掉。它只是**横幅的输入**，不是文档状态——不会自己改快照、不写盘。
    */
   draftNotice: DraftInfo | null;
+  /**
+   * 主动检测到的外部改动标记：磁盘受管文件与当前 baseline 语义不同（只读检测的结果）。
+   *
+   * 前台干净标签会自动重新加载（不置标记）；后台标签与脏标签只置标记并展示横幅 / 标签标记。
+   * 保存成功、重载 / 调和成功或磁盘改回与 baseline 一致时清掉；不清除 dirty、不改文档。
+   */
+  externalChange: boolean;
   /** 每次事务 / 保存 / 重载之后重建；主进程是唯一写它的人 */
   payload: WorkbookSnapshot;
 }
@@ -116,6 +123,7 @@ function payloadOf(
   liveIssues: readonly WorkbookIssue[],
   history: HistoryCounts,
   draft: DraftInfo | null,
+  externalChange: boolean,
 ): WorkbookSnapshot {
   const snapshot = document.snapshot();
   const sheets = sortedSheets(snapshot);
@@ -148,6 +156,7 @@ function payloadOf(
     reservedSheetDirs: [...reserved].sort(),
     history,
     draft,
+    externalChange,
   };
 }
 
@@ -218,6 +227,7 @@ export async function loadSession(dir: string): Promise<WorkbookSession> {
     liveCheck: createSnapshotCheckCache(schemaSource),
     liveBase: null,
     draftNotice: null,
+    externalChange: false,
     payload: undefined as unknown as WorkbookSnapshot,
   };
   session.liveCheck = rebuildLiveCheck(session);
@@ -229,6 +239,7 @@ export async function loadSession(dir: string): Promise<WorkbookSession> {
     currentLiveIssues(session),
     history.counts(),
     null,
+    false,
   );
   return session;
 }
@@ -268,6 +279,7 @@ export function applyTransaction(session: WorkbookSession, transaction: Transact
       currentLiveIssues(session),
       session.history.counts(),
       session.draftNotice,
+      session.externalChange,
     );
   }
   return result;
@@ -285,6 +297,7 @@ export function undoSession(session: WorkbookSession): WorkbookSnapshot | null {
     currentLiveIssues(session),
     session.history.counts(),
     session.draftNotice,
+    session.externalChange,
   );
   return session.payload;
 }
@@ -301,6 +314,7 @@ export function redoSession(session: WorkbookSession): WorkbookSnapshot | null {
     currentLiveIssues(session),
     session.history.counts(),
     session.draftNotice,
+    session.externalChange,
   );
   return session.payload;
 }
@@ -319,7 +333,21 @@ export function rebuildPayload(session: WorkbookSession): void {
     currentLiveIssues(session),
     session.history.counts(),
     session.draftNotice,
+    session.externalChange,
   );
+}
+
+/**
+ * 置 / 清外部改动标记（只改载荷里的一个字，不写盘、不动 dirty / 撤销栈）。
+ *
+ * 返回 `true` 表示标记真的变了（调用方据此推送快照与标签栏）。只复制 payload 外壳：
+ * `sheets` / `styles` 的引用保持不变，渲染层不会因为"打了个标记"重算整张网格。
+ */
+export function markExternalChange(session: WorkbookSession, marked: boolean): boolean {
+  if (session.externalChange === marked) return false;
+  session.externalChange = marked;
+  session.payload = { ...session.payload, externalChange: marked };
+  return true;
 }
 
 /**
@@ -375,6 +403,7 @@ export async function refreshSession(session: WorkbookSession): Promise<Workbook
     currentLiveIssues(session),
     session.history.counts(),
     session.draftNotice,
+    session.externalChange,
   );
   return session.payload;
 }
@@ -399,8 +428,12 @@ export async function saveSession(
       : await session.document.save();
   // 历史不因普通保存清空：保存只把 baseline 推到刚写下的字节，旧快照仍能套回去。
   // 只有"保存时吸收了语义外部改动"或"保留本地跳过冲突闸门"才让旧快照不再安全 → 清空。
-  if (result.ok && (result.absorbedExternal.length > 0 || options.force === true)) {
-    session.history.clear();
+  if (result.ok) {
+    // 盘上字节已经与我们刚写下的一致：之前的"磁盘变了"标记到此为止。
+    session.externalChange = false;
+    if (result.absorbedExternal.length > 0 || options.force === true) {
+      session.history.clear();
+    }
   }
   await refreshSession(session);
   return {
@@ -425,6 +458,7 @@ export async function mergeSession(
   session.live.cancel();
   const merged = await session.document.resolveMerge(choices);
   session.history.clear();
+  session.externalChange = false;
   await refreshSession(session);
   return merged;
 }
@@ -434,6 +468,7 @@ export async function reloadSession(session: WorkbookSession): Promise<{ revisio
   session.live.cancel();
   const result = await session.document.resolveReload();
   session.history.clear();
+  session.externalChange = false;
   await refreshSession(session);
   return result;
 }

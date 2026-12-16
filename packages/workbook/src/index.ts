@@ -27,6 +27,7 @@ export {
   unitKey,
   type Verdict,
 } from './external-diff.js';
+export { buildExternalDiffModel, type ExternalDiffInput } from './external-diff-view.js';
 export { createFileSystemStorage } from './filesystem.js';
 export {
   applyFormat,

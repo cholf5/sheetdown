@@ -401,6 +401,37 @@ export const en = {
   'review.meta.change': '{key}: {old} → {new}',
   'review.absent': '(none)',
 
+  // ------------------------------------------------------------------ external changes
+  'external.tabMarkTitle': 'Files on disk changed externally',
+  'external.bannerClean':
+    'The files on disk also changed: this tab was in the background, so it was not reloaded automatically.',
+  'external.bannerDirty':
+    'The files on disk also changed: there are unsaved local changes, so it was not reloaded automatically. Saving will go through conflict handling.',
+  'external.viewDiff': 'View differences',
+  'external.reload': 'Reload',
+  'external.reloaded': 'External changes on disk detected; reloaded automatically.',
+  'external.dirtyNotice':
+    'The files on disk also changed: unsaved local changes will not be reloaded automatically.',
+  'external.reloadFailed': 'External changes on disk detected, but reloading failed: {detail}',
+  'external.diffAria': 'External disk changes',
+  'external.diffTitle': 'External Disk Changes',
+  'external.diffSummary': '{count} external change(s) (left: current, right: disk)',
+  'external.diffOurs': 'Current',
+  'external.diffTheirs': 'Disk',
+  'external.diffRowNo': 'Row',
+  'external.diffClose': 'Close',
+  'external.diffAbsentLine': '(row does not exist)',
+  'external.diffEmptyRow': '(empty row)',
+  'external.diffAbsent': '(none)',
+  'external.diffDirPresent': 'Sheet exists',
+  'external.diffConflictBadge': 'Conflict',
+  'external.diffUntouchedBadge': 'Disk only',
+  'external.diffKindStyle': 'Style rule',
+  'external.diffKindFormula': 'Formula',
+  'external.diffKindMeta': 'meta',
+  'external.diffKindDir': 'Whole sheet',
+  'external.diffUnitLabel': '{kind}: {key}',
+
   // ------------------------------------------------------------------ update panel
   'update.unsupportedNotPackaged': 'Development builds do not check for updates.',
   'update.unsupportedLinuxNotAppImage': 'Automatic updates are supported only for AppImage.',

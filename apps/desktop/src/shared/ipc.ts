@@ -13,6 +13,7 @@ import type {
   DiscardFeature,
   DiscardItem,
   ExternalChange,
+  ExternalDiffModel,
   MergeSide,
   ResolvedSheetStyle,
   ReviewModel,
@@ -40,6 +41,8 @@ export interface TabInfo {
   /** 目录名（与窗口标题同口径） */
   readonly title: string;
   readonly dirty: boolean;
+  /** 主动检测到了磁盘上的外部改动（后台 / 脏标签只打标记，不自动加载） */
+  readonly externalChange: boolean;
 }
 
 /** 一个窗口的标签栏状态：顺序 + 活动标签。 */
@@ -106,6 +109,8 @@ export const IPC = {
   save: 'sheetdown:save',
   /** 渲染层请求保存前审阅模型（只比较内存快照与 baseline，不读盘不写盘） */
   review: 'sheetdown:review',
+  /** 渲染层请求磁盘外部改动的行级 diff 模型（只读、不写盘、不改状态） */
+  externalDiff: 'sheetdown:external-diff',
   /** 渲染层请求把磁盘上的崩溃草稿注入为未保存改动（不写盘），返回 DraftOutcome */
   draftRestore: 'sheetdown:draft-restore',
   /** 渲染层请求草稿 vs 磁盘的差异模型（临时注入取模型后换回），返回 ReviewOutcome */
@@ -445,6 +450,11 @@ export interface WorkbookSnapshot {
   readonly history: HistoryCounts;
   /** 磁盘上"比磁盘新"的崩溃草稿；`null` = 没有可提示的草稿 */
   readonly draft: DraftInfo | null;
+  /**
+   * 主动检测到磁盘受管文件语义变了（后台未加载 / 脏标签不自动加载）。
+   * 干净的标签在前台会自动重新加载，不会带着这个标记出现。
+   */
+  readonly externalChange: boolean;
 }
 
 /** 一次撤销 / 重做请求的结果：`empty` = 对应栈是空的（状态不变）。 */
@@ -490,6 +500,11 @@ export type ApplyOutcome =
 /** 一次审阅请求的结果：成功给纯值模型；没有 workbook 等失败给一句人话。 */
 export type ReviewOutcome =
   | { readonly status: 'ok'; readonly model: ReviewModel }
+  | { readonly status: 'error'; readonly message: string };
+
+/** 一次外部改动差异请求的结果：成功给行级 diff 模型；没有 workbook 等失败给一句人话。 */
+export type ExternalDiffOutcome =
+  | { readonly status: 'ok'; readonly model: ExternalDiffModel }
   | { readonly status: 'error'; readonly message: string };
 
 /**
@@ -678,6 +693,8 @@ export interface SheetdownApi {
   save(tabId: TabId): Promise<SaveOutcome>;
   /** 保存前审阅（只读内存快照与 baseline 的比较，不读盘、不写盘、不改状态） */
   review(tabId: TabId): Promise<ReviewOutcome>;
+  /** 磁盘外部改动的行级 diff（只读、不写盘、不改状态、不产生事务） */
+  externalDiff(tabId: TabId): Promise<ExternalDiffOutcome>;
   /** 把磁盘上的崩溃草稿注入为未保存改动（只动内存，不写盘）；失败给一句人话 */
   restoreDraft(tabId: TabId): Promise<DraftOutcome>;
   /** 草稿 vs 磁盘的差异（临时注入取审阅模型后立刻换回；不留下注入状态） */

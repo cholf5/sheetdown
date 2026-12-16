@@ -64,6 +64,7 @@ import type {
   DocumentOp,
   DocumentSnapshot,
   ExternalChange,
+  ExternalDiffModel,
   ExternalReport,
   FileWrite,
   FormulaCell,
@@ -107,6 +108,7 @@ import {
 import { checkWorkbook } from './check-workbook.js';
 import { cellsEqual, dirtyRows, planDataPatch, rowsEqual, trimRow } from './data-patch.js';
 import { conflictsOf, diffSnapshots } from './external-diff.js';
+import { buildExternalDiffModel } from './external-diff-view.js';
 import {
   coordKey,
   coordName,
@@ -138,7 +140,7 @@ import {
   STYLE_FILE,
   TRASH_DIR,
 } from './sheets.js';
-import { joinPath, type Storage } from './storage.js';
+import { baseName, joinPath, type Storage } from './storage.js';
 import {
   actionLabel,
   actionPaths,
@@ -2464,6 +2466,19 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
 
   const checkExternal = async (): Promise<ExternalReport> => reportOf(await readDisk());
 
+  /** 外部改动的行级 diff 模型：与 `checkExternal()` 同一次读盘、同一份 `reportOf()`。 */
+  const externalDiff = async (): Promise<ExternalDiffModel> => {
+    const disk = await readDisk();
+    const report = reportOf(disk);
+    return buildExternalDiffModel({
+      dir,
+      title: baseName(dir),
+      changes: report.changes,
+      ours: sheets,
+      theirs: disk.sheets,
+    });
+  };
+
   /**
    * 结构单元的吸收：外部新建 / 删除了**整张表**时，baseline 与快照一起跟着走。
    *
@@ -2808,6 +2823,7 @@ export async function openDocument(storage: Storage, dir: string): Promise<Docum
     buildSavePlan,
     save,
     checkExternal,
+    externalDiff,
     resolveReload,
     resolveKeepMine,
     resolveMerge,

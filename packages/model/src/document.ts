@@ -16,6 +16,7 @@
 
 import type { Cell, SheetData } from './cell.js';
 import type { CheckIssue } from './check.js';
+import type { ExternalDiffModel } from './external-diff.js';
 import type { FormulaCell } from './formula.js';
 import type { MetaTable, MetaValue, SheetMeta } from './meta.js';
 import type { ReviewModel } from './review.js';
@@ -708,6 +709,13 @@ export interface Document {
    * 语义相等只是字节不同（外部跑过 `sd fmt`）→ 既不是冲突也不是吸收，只出现在 `byteChanged` 里。
    */
   checkExternal(): Promise<ExternalReport>;
+  /**
+   * 外部改动的行级 diff 模型（只读、不写盘、不改状态）。
+   *
+   * 复用 `checkExternal()` 同一份 `diffSnapshots` 结果，只在外面补上变更块上下
+   * `EXTERNAL_DIFF_CONTEXT_LINES` 行上下文；左右两侧是当前快照（ours）与磁盘（theirs）。
+   */
+  externalDiff(): Promise<ExternalDiffModel>;
   /** 丢弃本地改动，整份重读磁盘 → `Ready(clean)`。唯一的"什么都不保留"的出口。 */
   resolveReload(): Promise<{ readonly revision: number }>;
   /** 本地覆盖磁盘：走正常保存路径（只覆盖我们脏的区间），但**跳过冲突闸门**。 */

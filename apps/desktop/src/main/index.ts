@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { MergeSide, SaveResult, Transaction } from '@sheetdown/model';
+import type { ExternalReport, MergeSide, SaveResult, Transaction } from '@sheetdown/model';
 import { XlsxExportError } from '@sheetdown/model';
 import {
   checkWorkbook,
@@ -51,6 +51,7 @@ import {
   type CloseTabOutcome,
   type DraftOutcome,
   type ExportOutcome,
+  type ExternalDiffOutcome,
   type HistoryOutcome,
   type ImportOutcome,
   type ImportPlanOutcome,
@@ -90,6 +91,7 @@ import { createDialogs, type Dialogs } from './dialogs.js';
 import { createDraftService, DRAFT_DIR_NAME, type DraftFailure } from './drafts.js';
 import { isE2E } from './e2e-mode.js';
 import { checkBlockedMessage, exportBytesFromSnapshot, suggestedXlsxPath } from './export-xlsx.js';
+import { createExternalWatchManager, externalBranchFor } from './external-watch.js';
 import { confirmImportUpdate, previewImportUpdate, targetHasIndex } from './import-update.js';
 import { defaultDirectoryName, directoryNameProblem, importXlsxToWorkbook } from './import-xlsx.js';
 import { CreateWorkbookError, createWorkbookDir, DEFAULT_WORKBOOK_NAME } from './new-workbook.js';
@@ -97,6 +99,7 @@ import { createRecentStore, directoryExists, probeRecent, RECENT_FILE_NAME } fro
 import {
   applyTransaction,
   loadSession,
+  markExternalChange,
   mergeSession,
   redoSession,
   refreshLiveDiagnostics,
@@ -178,6 +181,15 @@ const workspace = createWorkspaceService({
  * 只读 `data.tsv` / `formula.tsv`，不写任何文件。
  */
 const workspaceSearch = createWorkspaceSearchService();
+
+/**
+ * 已打开 workbook 的外部改动主动检测：只读监听 + 300ms 防抖；判定交给
+ * `Document.checkExternal()`（见 `checkExternalChange`）。写盘 / 重载路径用
+ * `withExternalWatchSuspended` 暂停监听并在写完后刷新基线指纹。
+ */
+const externalWatch = createExternalWatchManager({
+  check: (tabId) => checkExternalChange(tabId),
+});
 
 /** 工作区变了就推给所有窗口；树是懒加载的，界面收到后会重读已展开的那几层。 */
 function broadcastWorkspace(state: WorkspaceState): void {
@@ -261,6 +273,7 @@ function tabList(win: BrowserWindow): TabList {
       dir: session.dir,
       title: session.payload.title,
       dirty: session.payload.dirty.length > 0,
+      externalChange: session.payload.externalChange,
     });
   }
   return { tabs, activeId: order.active };
@@ -269,7 +282,9 @@ function tabList(win: BrowserWindow): TabList {
 /** 只有标签内容真的变了才推：编辑期间每次快照都可能触发 publish，别拿标签栏刷屏。 */
 function tabSignature(list: TabList): string {
   return `${list.activeId ?? '-'}|${list.tabs
-    .map((tab) => `${tab.id}:${tab.title}:${tab.dirty ? '1' : '0'}`)
+    .map(
+      (tab) => `${tab.id}:${tab.title}:${tab.dirty ? '1' : '0'}:${tab.externalChange ? '1' : '0'}`,
+    )
     .join(',')}`;
 }
 
@@ -328,10 +343,122 @@ function addTab(win: BrowserWindow, session: WorkbookSession): TabId {
     compute: () => refreshLiveDiagnostics(session),
     publish: () => publish(tabId),
   });
+  // 只读监听这个 workbook 的受管文件；基线指纹在 `watch()` 内记下。
+  void externalWatch.watch(tabId, session.dir);
   updateWindowTitle(win);
   sendTabs(win, true);
   publish(tabId);
   return tabId;
+}
+
+/* ------------------------------------------------------ 外部改动的主动检测 */
+
+/** 置 / 清某个标签的外部改动标记，并把载荷 / 标签栏推出去（不触发自动保存计时）。 */
+function setExternalMark(tabId: TabId, session: WorkbookSession, marked: boolean): boolean {
+  if (!markExternalChange(session, marked)) return false;
+  const win = windowOfTab(tabId);
+  if (win === null) return true;
+  if (activeTabId(win) === tabId) {
+    win.webContents.send(IPC.snapshotChanged, { tabId, snapshot: session.payload });
+  }
+  sendTabs(win);
+  return true;
+}
+
+/**
+ * 写盘 / 重载前后成对调用：暂停监听 → 执行 → 按结果决定是否刷新基线指纹并恢复监听。
+ *
+ * `refreshOn` 返回 `true`（默认）表示这次操作让磁盘与 baseline 重新一致（写盘成功 / 重载成功），
+ * 把当前指纹记为新的自写基线；返回 `false` 或抛错时保留旧基线，磁盘若偏离就补排一次比较。
+ */
+async function withExternalWatchSuspended<T>(
+  tabId: TabId,
+  run: () => Promise<T>,
+  refreshOn: (result: T) => boolean = () => true,
+): Promise<T> {
+  externalWatch.suspend(tabId);
+  let refresh = false;
+  try {
+    const result = await run();
+    refresh = refreshOn(result);
+    return result;
+  } finally {
+    await externalWatch.resume(tabId, { refresh });
+  }
+}
+
+/**
+ * 干净的前台标签遇到外部改动：整份重读磁盘并替换会话（与手动「重新加载」同一条路径，
+ * 撤销栈一并换掉），然后给一条人话提示。读不回来（例如 index.sd 被删）就只打标记并报错。
+ */
+async function autoReloadTab(
+  tabId: TabId,
+  session: WorkbookSession,
+  win: BrowserWindow,
+): Promise<void> {
+  externalWatch.suspend(tabId);
+  try {
+    let loaded: WorkbookSession;
+    try {
+      loaded = await loadSession(session.dir);
+    } catch (error) {
+      if (sessions.get(tabId) === session && !win.isDestroyed()) {
+        setExternalMark(tabId, session, true);
+        notice(win, 'error', t('external.reloadFailed', { detail: messageOf(error) }));
+      }
+      return;
+    }
+    if (sessions.get(tabId) !== session || win.isDestroyed()) return;
+    await drafts.attach(loaded);
+    if (sessions.get(tabId) !== session || win.isDestroyed()) return;
+    replaceSession(tabId, session, loaded);
+    notice(win, 'info', t('external.reloaded'));
+  } finally {
+    // 成功与失败都把当前磁盘记为基线：失败时标记已经打上，不能让它反复触发自动重载。
+    await externalWatch.resume(tabId);
+  }
+}
+
+/**
+ * 防抖窗到了（或窗口聚焦补检）：只读判定磁盘是否与 baseline 语义不同，再按三种情况处置。
+ *
+ * - 干净前台 → 自动重新加载 + 提示；
+ * - 干净后台 → 不加载，只打标签标记；
+ * - 脏标签（前台后台都一样）→ 永不自动加载，打标记并提示「磁盘内容也变了」；
+ *   保存仍走原来的冲突流程。
+ * 语义没有变化（只是字节变了 / 改回基线）时只清掉旧标记。
+ */
+async function checkExternalChange(tabId: TabId): Promise<void> {
+  const session = sessions.get(tabId);
+  const win = windowOfTab(tabId);
+  if (session === undefined || win === null || win.isDestroyed()) return;
+  if (externalWatch.isSuspended(tabId)) return;
+  let report: ExternalReport;
+  try {
+    report = await session.document.checkExternal();
+  } catch (error) {
+    console.error(`Failed to check external changes for ${session.dir}: ${messageOf(error)}`);
+    return;
+  }
+  if (sessions.get(tabId) !== session || win.isDestroyed() || externalWatch.isSuspended(tabId)) {
+    return;
+  }
+  if (report.changes.length === 0) {
+    setExternalMark(tabId, session, false);
+    return;
+  }
+  const active = activeTabId(win) === tabId;
+  const dirty = session.payload.dirty.length > 0;
+  const branch = externalBranchFor({ active, dirty });
+  if (branch === 'auto-reload') {
+    await autoReloadTab(tabId, session, win);
+    return;
+  }
+  const changed = setExternalMark(tabId, session, true);
+  // 已经标着"磁盘变了"就不再重复刷状态栏（例如保存冲突后的补检），只在第一次发现时提示。
+  if (branch === 'mark-dirty' && changed) {
+    notice(win, 'info', t('external.dirtyNotice'));
+  }
 }
 
 /** 切换活动标签（不重建会话、不动任何 Document）。 */
@@ -391,6 +518,7 @@ function closeTab(tabId: TabId): CloseTabOutcome {
   session.live.unbind();
   drafts.retire(session);
   autoSave.cancel(tabId);
+  externalWatch.unwatch(tabId);
   sessions.delete(tabId);
   tabWindow.delete(tabId);
   viewStates.delete(tabId);
@@ -512,7 +640,11 @@ function createWindow(): BrowserWindow {
   // 标题只由**活动标签**的快照决定（`workbook • — Sheetdown`）。不拦这一下的话，渲染层
   // `<title>` 会把刚设好的标题盖回“Sheetdown”——打开 / 导入 / 切标签时最明显。
   win.on('page-title-updated', (event) => event.preventDefault());
-  win.on('focus', refreshMenuState);
+  win.on('focus', () => {
+    refreshMenuState();
+    // 窗口重新聚焦时补一次比较（与文件事件共用同一条 300ms 防抖入口）。
+    for (const id of windowTabs.get(win.id)?.order ?? []) externalWatch.requestCheck(id);
+  });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.on('close', (event) => {
     // e2e：不确认、直接退（脏不脏都一样）。原因见 `e2e-mode.ts`；产品模式不受影响。
@@ -550,6 +682,7 @@ function createWindow(): BrowserWindow {
           session.live.unbind();
           drafts.retire(session);
           autoSave.cancel(id);
+          externalWatch.unwatch(id);
           if (tabByDir.get(dirKey(session.dir)) === id) tabByDir.delete(dirKey(session.dir));
         }
         sessions.delete(id);
@@ -781,15 +914,21 @@ async function reloadTab(tabId: TabId): Promise<OpenOutcome> {
     await drafts.discard(session);
   }
 
-  let loaded: WorkbookSession;
-  try {
-    loaded = await loadSession(session.dir);
-  } catch (error) {
-    return { status: 'error', message: messageOf(error) };
-  }
-  await drafts.attach(loaded);
-  replaceSession(tabId, session, loaded);
-  return { status: 'ok', tabId, snapshot: loaded.payload };
+  return withExternalWatchSuspended(
+    tabId,
+    async (): Promise<OpenOutcome> => {
+      let loaded: WorkbookSession;
+      try {
+        loaded = await loadSession(session.dir);
+      } catch (error) {
+        return { status: 'error', message: messageOf(error) };
+      }
+      await drafts.attach(loaded);
+      replaceSession(tabId, session, loaded);
+      return { status: 'ok', tabId, snapshot: loaded.payload };
+    },
+    (outcome) => outcome.status === 'ok',
+  );
 }
 
 /**
@@ -857,9 +996,14 @@ async function runSave(
   }
   // 手动 / 自动保存都从这里走：先取消待执行的自动保存窗口（保存本身马上会做同一件事）。
   autoSave.cancel(tabId);
+  // 自己写盘期间暂停外部改动监听；写完后成功则刷新基线指纹，失败 / 冲突则保留旧基线补检。
   let detail: Awaited<ReturnType<typeof saveSession>>;
   try {
-    detail = await saveSession(session);
+    detail = await withExternalWatchSuspended(
+      tabId,
+      () => saveSession(session),
+      (saved) => saved.result.ok,
+    );
   } catch (error) {
     return { status: 'error', snapshot: session.payload, message: messageOf(error), code: null };
   }
@@ -982,7 +1126,7 @@ async function runDiscardDraft(tabId: TabId): Promise<DraftOutcome> {
   autoSave.cancel(tabId);
   if (session.payload.dirty.length === 0) {
     try {
-      await reloadSession(session);
+      await withExternalWatchSuspended(tabId, () => reloadSession(session));
     } catch (error) {
       publish(tabId);
       return { status: 'error', message: messageOf(error) };
@@ -1018,7 +1162,11 @@ async function runKeepMine(tabId: TabId): Promise<SaveOutcome> {
   autoSave.cancel(tabId);
   let detail: Awaited<ReturnType<typeof saveSession>>;
   try {
-    detail = await saveSession(session, { force: true });
+    detail = await withExternalWatchSuspended(
+      tabId,
+      () => saveSession(session, { force: true }),
+      (saved) => saved.result.ok,
+    );
   } catch (error) {
     return { status: 'error', snapshot: session.payload, message: messageOf(error), code: null };
   }
@@ -1041,58 +1189,69 @@ async function runResolveMerge(
     return { status: 'error', snapshot: null, message: t('error.noWorkbook'), code: null };
   }
   autoSave.cancel(tabId);
-  let merged: Awaited<ReturnType<typeof mergeSession>>;
-  try {
-    merged = await mergeSession(session, choices);
-  } catch (error) {
-    return {
-      status: 'error',
-      snapshot: session.payload,
-      message: messageOf(error),
-      code: error instanceof ReconcileChoiceError ? 'save/conflict' : null,
-    };
-  }
-  // 调和结果同样是未保存状态：草稿跟着换（随后保存成功就会删掉）。
-  drafts.changed(session);
-  publish(tabId);
+  return withExternalWatchSuspended(
+    tabId,
+    async (): Promise<MergeOutcome> => {
+      let merged: Awaited<ReturnType<typeof mergeSession>>;
+      try {
+        merged = await mergeSession(session, choices);
+      } catch (error) {
+        return {
+          status: 'error',
+          snapshot: session.payload,
+          message: messageOf(error),
+          code: error instanceof ReconcileChoiceError ? 'save/conflict' : null,
+        };
+      }
+      // 调和结果同样是未保存状态：草稿跟着换（随后保存成功就会删掉）。
+      drafts.changed(session);
+      publish(tabId);
 
-  let detail: Awaited<ReturnType<typeof saveSession>>;
-  try {
-    detail = await saveSession(session);
-  } catch (error) {
-    return { status: 'error', snapshot: session.payload, message: messageOf(error), code: null };
-  }
-  if (detail.result.ok) await drafts.saved(session);
-  publish(tabId);
+      let detail: Awaited<ReturnType<typeof saveSession>>;
+      try {
+        detail = await saveSession(session);
+      } catch (error) {
+        return {
+          status: 'error',
+          snapshot: session.payload,
+          message: messageOf(error),
+          code: null,
+        };
+      }
+      if (detail.result.ok) await drafts.saved(session);
+      publish(tabId);
 
-  const saved = saveOutcomeOf(session, detail);
-  if (saved.status === 'ok') {
-    return {
-      status: 'ok',
-      snapshot: saved.snapshot,
-      merged: {
-        conflicts: merged.conflicts.length,
-        absorbed: merged.absorbed.length,
-        dirty: merged.dirty.length,
-      },
-      summary: saved.summary,
-    };
-  }
-  if (saved.status === 'conflict') {
-    return {
-      status: 'conflict',
-      snapshot: saved.snapshot,
-      conflict: saved.conflict,
-      message: saved.message,
-      code: saved.code,
-    };
-  }
-  return {
-    status: saved.status,
-    snapshot: saved.snapshot,
-    message: saved.message,
-    code: saved.code,
-  };
+      const saved = saveOutcomeOf(session, detail);
+      if (saved.status === 'ok') {
+        return {
+          status: 'ok',
+          snapshot: saved.snapshot,
+          merged: {
+            conflicts: merged.conflicts.length,
+            absorbed: merged.absorbed.length,
+            dirty: merged.dirty.length,
+          },
+          summary: saved.summary,
+        };
+      }
+      if (saved.status === 'conflict') {
+        return {
+          status: 'conflict',
+          snapshot: saved.snapshot,
+          conflict: saved.conflict,
+          message: saved.message,
+          code: saved.code,
+        };
+      }
+      return {
+        status: saved.status,
+        snapshot: saved.snapshot,
+        message: saved.message,
+        code: saved.code,
+      };
+    },
+    (outcome) => outcome.status === 'ok',
+  );
 }
 
 /** “重新加载（丢弃本地）”：整份重读磁盘 → Ready(clean)。 */
@@ -1105,7 +1264,7 @@ async function runResolveReload(tabId: TabId): Promise<ResolveReloadOutcome> {
   await drafts.discard(session);
   autoSave.cancel(tabId);
   try {
-    await reloadSession(session);
+    await withExternalWatchSuspended(tabId, () => reloadSession(session));
   } catch (error) {
     return {
       status: 'error',
@@ -1234,88 +1393,93 @@ async function runImportUpdate(
   const existingId = tabByDir.get(key) ?? null;
   const existing = sessionOfTab(existingId);
 
-  if (existing !== null && existing.payload.dirty.length > 0) {
-    const choice = dialogs.confirmUpdateDirty(
-      win,
-      t('importUpdate.dirtyTab', {
-        count: existing.payload.dirty.length,
-      }),
-    );
-    if (choice === 'cancel') return { status: 'canceled', reason: 'dirty' };
-    if (choice === 'save') {
-      autoSave.cancel(existingId ?? '');
-      let detail: Awaited<ReturnType<typeof saveSession>>;
+  const execute = async (): Promise<ImportUpdateOutcome> => {
+    if (existing !== null && existingId !== null && existing.payload.dirty.length > 0) {
+      const choice = dialogs.confirmUpdateDirty(
+        win,
+        t('importUpdate.dirtyTab', {
+          count: existing.payload.dirty.length,
+        }),
+      );
+      if (choice === 'cancel') return { status: 'canceled', reason: 'dirty' };
+      if (choice === 'save') {
+        autoSave.cancel(existingId);
+        let detail: Awaited<ReturnType<typeof saveSession>>;
+        try {
+          detail = await saveSession(existing);
+        } catch (error) {
+          return {
+            status: 'error',
+            code: null,
+            message: t('importUpdate.saveFailed', { detail: messageOf(error) }),
+          };
+        }
+        const saved = saveOutcomeOf(existing, detail);
+        if (saved.status !== 'ok') {
+          return {
+            status: 'error',
+            code: saved.code ?? 'save-failed',
+            message: t('importUpdate.saveFailed', { detail: saved.message }),
+          };
+        }
+        if (detail.result.ok) await drafts.saved(existing);
+        publish(existingId);
+      }
+    }
+
+    const written = await confirmImportUpdate(request);
+    if (written.status !== 'ok') return written;
+    // 整份内容被替换：草稿（不管来自本次会话还是上一次崩溃）都不再代表磁盘。
+    await drafts.remove(request.targetDir);
+
+    let tabId: TabId;
+    if (existing !== null && existingId !== null) {
+      let loaded: WorkbookSession;
       try {
-        detail = await saveSession(existing);
+        loaded = await loadSession(request.targetDir);
       } catch (error) {
         return {
           status: 'error',
-          code: null,
-          message: t('importUpdate.saveFailed', { detail: messageOf(error) }),
+          code: 'open-failed',
+          message: t('import.openFailed', {
+            dir: request.targetDir,
+            detail: messageOf(error),
+          }),
         };
       }
-      const saved = saveOutcomeOf(existing, detail);
-      if (saved.status !== 'ok') {
+      await drafts.attach(loaded);
+      replaceSession(existingId, existing, loaded);
+      tabId = existingId;
+    } else {
+      const opened = await openDir(win, request.targetDir);
+      if (opened.outcome.status !== 'ok' || opened.tabId === null) {
+        const detail =
+          opened.outcome.status === 'error' ? opened.outcome.message : t('import.unknownReason');
         return {
           status: 'error',
-          code: saved.code ?? 'save-failed',
-          message: t('importUpdate.saveFailed', { detail: saved.message }),
+          code: 'open-failed',
+          message: t('import.openFailed', { dir: request.targetDir, detail }),
         };
       }
-      if (detail.result.ok) await drafts.saved(existing);
-      if (existingId !== null) publish(existingId);
+      tabId = opened.tabId;
     }
-  }
 
-  const written = await confirmImportUpdate(request);
-  if (written.status !== 'ok') return written;
-  // 整份内容被替换：草稿（不管来自本次会话还是上一次崩溃）都不再代表磁盘。
-  await drafts.remove(request.targetDir);
-
-  let tabId: TabId;
-  if (existing !== null && existingId !== null) {
-    let loaded: WorkbookSession;
-    try {
-      loaded = await loadSession(request.targetDir);
-    } catch (error) {
-      return {
-        status: 'error',
-        code: 'open-failed',
-        message: t('import.openFailed', {
-          dir: request.targetDir,
-          detail: messageOf(error),
-        }),
-      };
-    }
-    await drafts.attach(loaded);
-    replaceSession(existingId, existing, loaded);
-    tabId = existingId;
-  } else {
-    const opened = await openDir(win, request.targetDir);
-    if (opened.outcome.status !== 'ok' || opened.tabId === null) {
-      const detail =
-        opened.outcome.status === 'error' ? opened.outcome.message : t('import.unknownReason');
-      return {
-        status: 'error',
-        code: 'open-failed',
-        message: t('import.openFailed', { dir: request.targetDir, detail }),
-      };
-    }
-    tabId = opened.tabId;
-  }
-
-  notice(
-    win,
-    'info',
-    t('importUpdate.done', { dir: request.targetDir, backup: written.backupDir }),
-  );
-  return {
-    status: 'ok',
-    tabId,
-    dir: request.targetDir,
-    backupDir: written.backupDir,
-    diff: written.diff,
+    notice(
+      win,
+      'info',
+      t('importUpdate.done', { dir: request.targetDir, backup: written.backupDir }),
+    );
+    return {
+      status: 'ok',
+      tabId,
+      dir: request.targetDir,
+      backupDir: written.backupDir,
+      diff: written.diff,
+    };
   };
+
+  if (existingId === null) return execute();
+  return withExternalWatchSuspended(existingId, execute, (outcome) => outcome.status === 'ok');
 }
 
 function isImportRequest(value: unknown): value is ImportRequest {
@@ -2127,6 +2291,22 @@ ipcMain.handle(IPC.review, (_event, tab: unknown): ReviewOutcome => {
   return { status: 'ok', model: session.document.review() };
 });
 
+/**
+ * 磁盘外部改动的行级 diff（只读）：复用 `Document.externalDiff()`（与 `checkExternal()`
+ * 同一份 `diffSnapshots` 结果 + 上下文），**不写盘、不改状态、不产生事务**。
+ */
+ipcMain.handle(IPC.externalDiff, async (_event, tab: unknown): Promise<ExternalDiffOutcome> => {
+  const session = sessionOfTab(tabIdOf(tab));
+  if (session === null) {
+    return { status: 'error', message: t('error.noWorkbook') };
+  }
+  try {
+    return { status: 'ok', model: await session.document.externalDiff() };
+  } catch (error) {
+    return { status: 'error', message: messageOf(error) };
+  }
+});
+
 /* ------------------------------------------------------------------ 崩溃草稿 */
 
 /** 恢复 / 查看差异 / 丢弃都只作用于**指定标签**；没有标签就是一句人话，不落到隐式会话上。 */
@@ -2245,4 +2425,5 @@ app.on('will-quit', () => {
   workspaceIndex.close();
   workspaceSearch.close();
   workspace.close();
+  externalWatch.close();
 });

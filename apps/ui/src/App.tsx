@@ -2,6 +2,7 @@ import {
   type CheckIssue,
   colName,
   type DiscardFeature,
+  type ExternalDiffModel,
   type MergeSide,
   type ReviewModel,
   type SheetSnapshot,
@@ -51,6 +52,7 @@ import {
   mergeChoicesOf,
 } from './conflict-panel';
 import { diagnosticCellTarget, resolveSheetDir } from './diagnostic-target';
+import { ExternalDiffDialog } from './ExternalDiffDialog';
 import { FilterDialog } from './FilterDialog';
 import {
   type FindDirection,
@@ -484,6 +486,8 @@ export function App(): JSX.Element {
   const [reviewBusy, setReviewBusy] = useState(false);
   /** 同一份面板的两种用途：保存前审阅，或"草稿 vs 磁盘"（底部按钮变成恢复草稿）。 */
   const [reviewMode, setReviewMode] = useState<'review' | 'draft'>('review');
+  /** 磁盘外部改动的行级 diff：`null` = 没打开。只读展示，关掉不产生任何事务。 */
+  const [externalDiffModel, setExternalDiffModel] = useState<ExternalDiffModel | null>(null);
   /**
    * 快速打开浮层（`Ctrl/Cmd+P`）：纯视图状态，不写盘、不动 dirty。
    * `true` = 浮层开着；组件自己拉索引、匹配、打开（与目录树点击同一条 IPC）。
@@ -568,6 +572,9 @@ export function App(): JSX.Element {
   /** 审阅面板开着时快捷键一律不跑（Esc 关面板除外），同冲突面板的模态口径。 */
   const reviewRef = useRef<{ readonly busy: boolean } | null>(null);
   reviewRef.current = reviewModel === null ? null : { busy: reviewBusy };
+  /** 外部改动差异面板开着时快捷键一律不跑（Esc 关闭），与审阅面板同口径。 */
+  const externalDiffRef = useRef<{ readonly open: true } | null>(null);
+  externalDiffRef.current = externalDiffModel === null ? null : { open: true };
   /** 快速打开浮层开没开：键盘处理器只在挂载时绑一次，得留一份 ref 同步读。 */
   const quickOpenRef = useRef(false);
   quickOpenRef.current = quickOpen;
@@ -818,11 +825,13 @@ export function App(): JSX.Element {
         pendingSelectionRef.current = null;
         setImportReport(null);
         setMessage(null);
+        setExternalDiffModel(null);
         return;
       }
       if (nextActive !== previous) {
         restoreTabView(nextActive, tabViewsRef.current.get(nextActive));
         setImportReport(null);
+        setExternalDiffModel(null);
       }
     },
     [captureTabView, restoreTabView],
@@ -1040,7 +1049,11 @@ export function App(): JSX.Element {
         ) {
           return;
         }
-        if (conflictRef.current === null && reviewRef.current === null) {
+        if (
+          conflictRef.current === null &&
+          reviewRef.current === null &&
+          externalDiffRef.current === null
+        ) {
           adapterRef.current?.focusGrid();
         }
       })();
@@ -2237,6 +2250,26 @@ export function App(): JSX.Element {
     setReviewModel(outcome.model);
   }, []);
 
+  /**
+   * 外部改动横幅 / 标签提示里的「查看差异」：只向主进程要一份行级 diff 模型
+   * （与冲突 / `checkExternal()` 同源）。不写盘、不改状态、不产生事务。
+   */
+  const openExternalDiff = useCallback(async (): Promise<void> => {
+    const tabId = activeTabIdRef.current;
+    if (tabId === null) return;
+    const outcome = await window.sheetdown.externalDiff(tabId);
+    if (tabId !== activeTabIdRef.current) return;
+    if (outcome.status !== 'ok') {
+      setStatus(rawText(outcome.message));
+      return;
+    }
+    setExternalDiffModel(outcome.model);
+  }, []);
+
+  const closeExternalDiff = useCallback((): void => {
+    setExternalDiffModel(null);
+  }, []);
+
   /** 横幅「丢弃」：删草稿；会话干净时主进程会整份重读磁盘。 */
   const discardDraftNow = useCallback(async (): Promise<void> => {
     const tabId = activeTabIdRef.current;
@@ -2452,7 +2485,14 @@ export function App(): JSX.Element {
     });
     // 原生「视图」菜单里的命令：走渲染层同一份注册表（同一套 enabled / 事务路径）。
     const unsubscribeCommand = window.sheetdown.onCommand((id) => {
-      if (!alive || conflictRef.current !== null || reviewRef.current !== null) return;
+      if (
+        !alive ||
+        conflictRef.current !== null ||
+        reviewRef.current !== null ||
+        externalDiffRef.current !== null
+      ) {
+        return;
+      }
       // 筛选面板开着时，原生菜单发来的命令也不跑（模态口径，与审阅面板一致）。
       if (filterRef.current !== null) return;
       // 公式栏聚焦时，原生菜单的快捷键（Ctrl+F / Ctrl+H 等）也不进网格命令：
@@ -2566,6 +2606,15 @@ export function App(): JSX.Element {
         }
         return;
       }
+      // 外部改动差异面板同样是模态的：Esc 关闭（只关面板，不产生事务），其它快捷键不跑。
+      if (externalDiffRef.current !== null) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          setExternalDiffModel(null);
+        }
+        return;
+      }
       // 筛选面板是模态的：Esc 收起；开着时其它快捷键一律不跑（它只是一份视图条件）。
       // 搜索框里的普通输入不受影响——这里只吞 Esc，其余键盘照常落到输入框。
       if (filterRef.current !== null) {
@@ -2643,7 +2692,13 @@ export function App(): JSX.Element {
       if (zoomAction !== null) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        if (conflictRef.current !== null || reviewRef.current !== null) return;
+        if (
+          conflictRef.current !== null ||
+          reviewRef.current !== null ||
+          externalDiffRef.current !== null
+        ) {
+          return;
+        }
         runZoom(zoomAction);
         return;
       }
@@ -2652,7 +2707,13 @@ export function App(): JSX.Element {
         event.preventDefault();
         event.stopImmediatePropagation();
         // 面板开着的时候，快捷键一律不跑：在冲突没有落定之前重存 / 重载只会把状态越绕越乱。
-        if (conflictRef.current !== null || reviewRef.current !== null) return;
+        if (
+          conflictRef.current !== null ||
+          reviewRef.current !== null ||
+          externalDiffRef.current !== null
+        ) {
+          return;
+        }
         void registry.run(id);
         return;
       }
@@ -3211,6 +3272,7 @@ export function App(): JSX.Element {
                 className={tab.id === activeTabId ? 'tab tab-active' : 'tab'}
                 data-tab-dir={tab.dir}
                 data-tab-id={tab.id}
+                data-external={tab.externalChange ? 'true' : undefined}
               >
                 <button
                   type="button"
@@ -3221,6 +3283,16 @@ export function App(): JSX.Element {
                   onClick={() => void selectTab(tab.id)}
                 >
                   <span className="tab-title">{tab.title}</span>
+                  {tab.externalChange && (
+                    <span
+                      className="tab-external"
+                      data-testid={`tab-external-${tab.title}`}
+                      title={t('external.tabMarkTitle')}
+                    >
+                      {' '}
+                      !
+                    </span>
+                  )}
                   {tab.dirty && (
                     <span className="tab-dirty" data-testid={`tab-dirty-${tab.title}`}>
                       {' '}
@@ -3283,6 +3355,29 @@ export function App(): JSX.Element {
               onClick={() => void discardDraftNow()}
             >
               {t('draft.discard')}
+            </button>
+          </div>
+        )}
+        {snapshot?.externalChange === true && (
+          <div className="external-banner" data-testid="external-banner" role="alert">
+            <span className="external-banner-text" data-testid="external-banner-text">
+              {dirtyCount > 0 ? t('external.bannerDirty') : t('external.bannerClean')}
+            </span>
+            <button
+              type="button"
+              className="external-btn"
+              data-testid="external-view-diff"
+              onClick={() => void openExternalDiff()}
+            >
+              {t('external.viewDiff')}
+            </button>
+            <button
+              type="button"
+              className="external-btn"
+              data-testid="external-reload"
+              onClick={() => void registry.run(COMMAND_ID.reload)}
+            >
+              {t('external.reload')}
             </button>
           </div>
         )}
@@ -3967,6 +4062,10 @@ export function App(): JSX.Element {
           onSave={() => void saveFromReview()}
           onClose={closeReview}
         />
+      )}
+
+      {externalDiffModel !== null && (
+        <ExternalDiffDialog model={externalDiffModel} onClose={closeExternalDiff} />
       )}
 
       {conflictPanel !== null && (
