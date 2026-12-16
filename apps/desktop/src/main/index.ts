@@ -66,6 +66,8 @@ import {
   type ViewState,
   type WorkbookSnapshot,
   type WorkspaceChildrenOutcome,
+  type WorkspaceIndexState,
+  type WorkspaceIndexSummary,
   type WorkspaceOpenBookOutcome,
   type WorkspacePickOutcome,
   type WorkspaceState,
@@ -89,6 +91,7 @@ import {
 import { createSettingsStore, SETTINGS_FILE_NAME } from './settings.js';
 import { createUpdateRuntime, registerUpdaterIpc } from './update-runtime.js';
 import { createWorkspaceService, isWorkbookDir, workspaceKey } from './workspace.js';
+import { createWorkspaceIndexService } from './workspace-index.js';
 
 const isMac = process.platform === 'darwin';
 const dialogs: Dialogs = createDialogs();
@@ -125,6 +128,15 @@ const viewStates = new Map<TabId, ViewState>();
 const windows = new Set<BrowserWindow>();
 
 /**
+ * 快速打开（`Ctrl/Cmd+P`）的索引：工作区里所有 workbook 的相对路径。
+ *
+ * 后台建、建完缓存；换工作区 / `fs.watch` / 刷新按钮都让它失效重建。只读 readdir / stat。
+ */
+const workspaceIndex = createWorkspaceIndexService({
+  onChanged: (summary) => broadcastWorkspaceIndex(summary),
+});
+
+/**
  * 工作区（一个目录）与它的目录树监听。只读：服务只 readdir / stat / watch，
  * 不写工作区里的任何文件。启动时由 `whenReady` 把设置里的上次工作区恢复进去。
  */
@@ -135,8 +147,17 @@ const workspace = createWorkspaceService({
 
 /** 工作区变了就推给所有窗口；树是懒加载的，界面收到后会重读已展开的那几层。 */
 function broadcastWorkspace(state: WorkspaceState): void {
+  // 换工作区 / fs.watch / 刷新都从这里过：索引跟着失效重建（同根时保留旧条目可用）。
+  workspaceIndex.setRoot(state.path);
   for (const win of windows) {
     if (!win.isDestroyed()) win.webContents.send(IPC.workspaceChanged, state);
+  }
+}
+
+/** 索引状态变了（开始建 / 建好 / 截断）：只推轻量摘要，条目由面板按需拉。 */
+function broadcastWorkspaceIndex(summary: WorkspaceIndexSummary): void {
+  for (const win of windows) {
+    if (!win.isDestroyed()) win.webContents.send(IPC.workspaceIndexChanged, summary);
   }
 }
 
@@ -1573,6 +1594,18 @@ ipcMain.handle(IPC.workspaceCopyPath, (_event, target: unknown): boolean => {
   }
 });
 
+/**
+ * 刷新按钮：重读根目录并推给所有窗口（索引经 `broadcastWorkspace` 失效重建）。
+ * 与树的自刷新共用一条路径，渲染层只需要一次调用。
+ */
+ipcMain.handle(IPC.workspaceRefresh, async (): Promise<WorkspaceState> => {
+  const state = await workspace.getState();
+  broadcastWorkspace(state);
+  return state;
+});
+
+ipcMain.handle(IPC.workspaceIndexGet, (): WorkspaceIndexState => workspaceIndex.getState());
+
 ipcMain.handle(IPC.reload, (_event, tab: unknown): Promise<OpenOutcome> => {
   const tabId = tabIdOf(tab);
   if (tabId === null) {
@@ -1731,6 +1764,8 @@ void app.whenReady().then(async () => {
   await settings.load();
   // 上次的工作区只恢复目录树，**不自动打开任何 workbook**：启动后仍然停在欢迎 / 空状态。
   workspace.restore(settings.current().workspace ?? null);
+  // 索引在后台建：用户第一次按 Ctrl+P 时多半已经建好，没建好也有「正在索引…」。
+  workspaceIndex.setRoot(settings.current().workspace ?? null);
   setLocale(
     resolveLocale({
       env: process.env.SHEETDOWN_LOCALE,
@@ -1756,5 +1791,6 @@ app.on('window-all-closed', () => {
 
 // 监听句柄要显式关掉：Windows 上不关会让进程多留一小会儿（测试里尤其明显）。
 app.on('will-quit', () => {
+  workspaceIndex.close();
   workspace.close();
 });

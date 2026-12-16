@@ -1846,3 +1846,105 @@ body {
 .review-btn.review-save:hover:not(:disabled) {
   background: #1a5fd0;
 }
+
+/* Ctrl/Cmd+P 快速打开：命令面板式浮层，居中偏上 */
+.quick-open-modal {
+  align-items: flex-start;
+  padding-top: 12vh;
+}
+
+.quick-open {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  max-height: min(60vh, 520px);
+  border: 1px solid #d0d5dc;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 16px 48px rgb(15 23 42 / 24%);
+  overflow: hidden;
+}
+
+.quick-open-input {
+  flex: 0 0 auto;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid #e4e7eb;
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.quick-open-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 4px;
+  overflow-y: auto;
+}
+
+.quick-open-item {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #374151;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-open-item[data-active="true"] {
+  background: #e8eef8;
+  color: #1f2937;
+}
+
+.quick-open-item mark {
+  background: transparent;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.quick-open-message {
+  margin: 0;
+  padding: 12px;
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.quick-open-error {
+  margin: 0;
+  padding: 8px 12px;
+  color: #a4262c;
+  font-size: 12px;
+}
+
+.quick-open-footer {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-top: 1px solid #eef0f3;
+  color: #8a94a6;
+  font-size: 11px;
+}
+
+.quick-open-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #9a6700;
+}
+
+.quick-open-hint {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}

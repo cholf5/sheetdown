@@ -35,6 +35,8 @@ import {
   type TabList,
   type WorkbookSnapshot,
   type WorkspaceChildrenOutcome,
+  type WorkspaceIndexState,
+  type WorkspaceIndexSummary,
   type WorkspaceOpenBookOutcome,
   type WorkspacePickOutcome,
   type WorkspaceState,
@@ -64,6 +66,9 @@ const api: SheetdownApi = {
     ipcRenderer.invoke(IPC.workspaceOpenWorkbook, dir) as Promise<WorkspaceOpenBookOutcome>,
   copyWorkspacePath: (target: string) =>
     ipcRenderer.invoke(IPC.workspaceCopyPath, target) as Promise<boolean>,
+  refreshWorkspace: () => ipcRenderer.invoke(IPC.workspaceRefresh) as Promise<WorkspaceState>,
+  getWorkspaceIndex: () =>
+    ipcRenderer.invoke(IPC.workspaceIndexGet) as Promise<WorkspaceIndexState>,
   reload: (tabId: TabId) => ipcRenderer.invoke(IPC.reload, tabId) as Promise<OpenOutcome>,
   apply: (tabId: TabId, transaction: Transaction) =>
     ipcRenderer.invoke(IPC.apply, tabId, transaction) as Promise<ApplyOutcome>,
@@ -118,6 +123,13 @@ const api: SheetdownApi = {
     ipcRenderer.on(IPC.workspaceChanged, handler);
     return () => {
       ipcRenderer.removeListener(IPC.workspaceChanged, handler);
+    };
+  },
+  onWorkspaceIndexChanged: (listener) => {
+    const handler = (_event: unknown, summary: WorkspaceIndexSummary): void => listener(summary);
+    ipcRenderer.on(IPC.workspaceIndexChanged, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.workspaceIndexChanged, handler);
     };
   },
   onNotice: (listener) => {

@@ -81,6 +81,12 @@ export const IPC = {
   workspaceCopyPath: 'sheetdown:workspace-copy-path',
   /** 主进程推送工作区内容变化（打开 / 刷新 / fs.watch） */
   workspaceChanged: 'sheetdown:workspace-changed',
+  /** 刷新按钮：重读根目录并让快速打开的索引失效重建；返回新状态 */
+  workspaceRefresh: 'sheetdown:workspace-refresh',
+  /** 渲染层拉快速打开的索引（打开浮层时；条目可能还在建） */
+  workspaceIndexGet: 'sheetdown:workspace-index-get',
+  /** 主进程推送索引状态变化（不含条目本体，够渲染层决定要不要重拉） */
+  workspaceIndexChanged: 'sheetdown:workspace-index-changed',
   /** 渲染层请求重新加载当前 workbook，返回 OpenOutcome */
   reload: 'sheetdown:reload',
   /** 渲染层交上来的一笔事务（一次用户动作），返回 ApplyOutcome */
@@ -229,6 +235,45 @@ export type WorkspacePickOutcome =
   | { readonly status: 'ok'; readonly state: WorkspaceState }
   | { readonly status: 'canceled' }
   | { readonly status: 'error'; readonly message: string };
+
+/* -------------------------------------------------------------- 快速打开索引 */
+
+/**
+ * 快速打开索引里的一条 workbook。
+ *
+ * `relative` 一律用 `/` 分隔（跨平台稳定，也是面板里显示与高亮的那一条字符串）；
+ * `path` 是绝对路径，打开时走与目录树相同的 `openWorkspaceWorkbook`。
+ */
+export interface WorkspaceIndexEntry {
+  readonly path: string;
+  readonly relative: string;
+  /** 最后一段（目录名）；基名命中优先排序靠它 */
+  readonly name: string;
+}
+
+/**
+ * 索引状态：
+ * - `idle`：没有工作区；
+ * - `indexing`：正在建 / 重建（已有条目在重建期间仍然可用）；
+ * - `ready`：条目完整（或已按上限截断，见 `truncated`）；
+ * - `error`：根目录读不了，索引不可用。
+ */
+export type WorkspaceIndexStatus = 'idle' | 'indexing' | 'ready' | 'error';
+
+/** 索引的轻量状态：推送只发这一份，条目由渲染层按需拉。 */
+export interface WorkspaceIndexSummary {
+  readonly path: string | null;
+  readonly status: WorkspaceIndexStatus;
+  /** 条目数达到上限、后面还有没收录的 workbook */
+  readonly truncated: boolean;
+  /** 索引上限（条目数）；界面的截断提示要写清楚 */
+  readonly limit: number;
+}
+
+/** 渲染层拉到的完整索引（打开 `Ctrl+P` 浮层时拉一次）。 */
+export interface WorkspaceIndexState extends WorkspaceIndexSummary {
+  readonly entries: readonly WorkspaceIndexEntry[];
+}
 
 /** 读取目录树一层的结果。 */
 export type WorkspaceChildrenOutcome =
@@ -476,6 +521,12 @@ export interface SheetdownApi {
   copyWorkspacePath(target: string): Promise<boolean>;
   /** 工作区变了（打开 / 刷新 / fs.watch）；返回取消订阅的函数 */
   onWorkspaceChanged(listener: (state: WorkspaceState) => void): () => void;
+  /** 刷新工作区：重读根目录、让快速打开的索引失效重建；返回新状态 */
+  refreshWorkspace(): Promise<WorkspaceState>;
+  /** 拉快速打开的索引（全部 workbook 的相对路径；可能是「正在索引」） */
+  getWorkspaceIndex(): Promise<WorkspaceIndexState>;
+  /** 索引状态变了（开始建 / 建好 / 截断）；条目要重拉一次；返回取消订阅的函数 */
+  onWorkspaceIndexChanged(listener: (summary: WorkspaceIndexSummary) => void): () => void;
   reload(tabId: TabId): Promise<OpenOutcome>;
   /** 提交一笔事务（一次用户动作）。`true` = 收下了，`false` 或 `rejected` = 快照没变 */
   apply(tabId: TabId, transaction: Transaction): Promise<ApplyOutcome>;

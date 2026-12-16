@@ -141,7 +141,8 @@ export function WorkspaceTree(): JSX.Element {
   }, [applyWorkspace]);
 
   const refresh = useCallback(async (): Promise<void> => {
-    applyWorkspace(await window.sheetdown.getWorkspace());
+    // 走主进程的刷新入口：重读根目录的同时让快速打开的索引失效重建。
+    applyWorkspace(await window.sheetdown.refreshWorkspace());
   }, [applyWorkspace]);
 
   const pick = useCallback(async (): Promise<void> => {

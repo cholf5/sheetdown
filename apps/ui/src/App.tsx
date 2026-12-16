@@ -129,6 +129,7 @@ import {
   zoomPercentOfTab,
   zoomRatioOf,
 } from './grid-zoom';
+import { QuickOpen } from './QuickOpen';
 import { ReviewDialog } from './ReviewDialog';
 import { StyleToolbar } from './StyleToolbar';
 import { nextSheetDir } from './sheet-names';
@@ -438,6 +439,11 @@ export function App(): JSX.Element {
   /** 审阅面板：`null` = 没打开。模型来自主进程对内存快照 vs baseline 的比较，是一面镜子 */
   const [reviewModel, setReviewModel] = useState<ReviewModel | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
+  /**
+   * 快速打开浮层（`Ctrl/Cmd+P`）：纯视图状态，不写盘、不动 dirty。
+   * `true` = 浮层开着；组件自己拉索引、匹配、打开（与目录树点击同一条 IPC）。
+   */
+  const [quickOpen, setQuickOpen] = useState(false);
   /** 冲突面板的原始投影输入：语言切换时按同一份单元重投影，选边状态不丢。 */
   const conflictSourceRef = useRef<{
     readonly units: SaveConflict['units'];
@@ -496,6 +502,28 @@ export function App(): JSX.Element {
   /** 审阅面板开着时快捷键一律不跑（Esc 关面板除外），同冲突面板的模态口径。 */
   const reviewRef = useRef<{ readonly busy: boolean } | null>(null);
   reviewRef.current = reviewModel === null ? null : { busy: reviewBusy };
+  /** 快速打开浮层开没开：键盘处理器只在挂载时绑一次，得留一份 ref 同步读。 */
+  const quickOpenRef = useRef(false);
+  quickOpenRef.current = quickOpen;
+
+  /**
+   * 打开快速打开浮层。没有工作区时**不弹空面板**：在状态栏说一句"先打开工作区"。
+   * 工作区路径在按下那一刻才算（而不是挂载时缓存），换了工作区也不会看错。
+   */
+  const openQuickOpen = useCallback(async (): Promise<void> => {
+    const state = await window.sheetdown.getWorkspace();
+    if (state.path === null) {
+      setStatus(keyText('quickOpen.noWorkspace'));
+      return;
+    }
+    setQuickOpen(true);
+  }, []);
+
+  /** 关浮层并把焦点还给网格。等到下一轮再聚焦：打开另一个 workbook 时网格还在重建。 */
+  const closeQuickOpen = useCallback((): void => {
+    setQuickOpen(false);
+    window.setTimeout(() => adapterRef.current?.focusGrid(), 0);
+  }, []);
   /** 查找 / 替换浮条：纯视图状态，不进快照、不动 dirty、不写盘 */
   const [findUi, setFindUi] = useState<FindUiState>({
     open: false,
@@ -2196,6 +2224,30 @@ export function App(): JSX.Element {
       ) {
         return;
       }
+      // 快速打开浮层开着时，键盘归浮层（输入、↑↓、Enter）：这里只接 Esc，
+      // 其它键让事件继续冒泡到浮层的处理器，应用级快捷键一个都不跑。
+      if (quickOpenRef.current) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          closeQuickOpen();
+        }
+        return;
+      }
+      // `Ctrl/Cmd+P`：先确认有工作区（没有就在状态栏说明，不弹空面板）；模态面板开着时不抢键。
+      if (matchesAccelerator('CmdOrCtrl+P', event)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (
+          conflictRef.current === null &&
+          reviewRef.current === null &&
+          filterRef.current === null &&
+          sortRef.current === null
+        ) {
+          void openQuickOpen();
+        }
+        return;
+      }
       // Esc 在拖拽中 = “这次不算”：宽度 / 高度回到起始值，不发事务。
       // 不进命令表：它还有“取消编辑”等引擎语义，这里只标一旗，不吞键。
       if (event.key === 'Escape') adapterRef.current?.cancelPendingResize();
@@ -2322,7 +2374,17 @@ export function App(): JSX.Element {
     };
     window.addEventListener('keydown', onKeyDown, { capture: true });
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
-  }, [registry, runHistory, closeFind, navigateFind, updateFindUi, cancelSort, runZoom]);
+  }, [
+    registry,
+    runHistory,
+    closeFind,
+    navigateFind,
+    updateFindUi,
+    cancelSort,
+    runZoom,
+    openQuickOpen,
+    closeQuickOpen,
+  ]);
 
   // Univer 只在"真的有事要画"的时候初始化：空状态不该先付一遍网格引擎的启动成本，
   // 也不该让它的骨架屏盖在欢迎面板上抢点击。
@@ -3634,6 +3696,8 @@ export function App(): JSX.Element {
           </div>
         </div>
       )}
+
+      {quickOpen && <QuickOpen onClose={closeQuickOpen} />}
     </div>
   );
 }
