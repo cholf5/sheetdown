@@ -149,7 +149,7 @@ test('A 改一格，切到 B 再切回：A 的脏标记 / 值 / 选区还在，B
   await openAnother(app, page, b.dir);
   await page.getByTestId('tab-book-b').waitFor({ timeout: 30_000 });
   await openItems(page);
-  await waitCell(page, 'A2', '1');
+  await waitCell(page, 'A2', 1);
   assert.equal(await page.getByTestId('dirty-badge').count(), 0, 'B 是干净的');
   assert.equal(await page.getByTestId('tab-dirty-book-b').count(), 0);
 
@@ -244,7 +244,7 @@ test('A 改一格后撤消：只撤 A 的，B 的改动原样留着', async (t) 
   // 切回 A 撤消：A 的值回到 1、脏标记消失。
   await switchTo(page, 'book-a');
   await pressShortcut(page, 'z');
-  await waitCell(page, 'A2', '1');
+  await waitCell(page, 'A2', 1);
   await page.waitForFunction(
     () => document.querySelector('[data-testid="tab-dirty-book-a"]') === null,
     null,

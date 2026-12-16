@@ -272,7 +272,8 @@ test('拖选区间：=SUM( 之后拖 A2:B3 插入区间引用，保存后字节�
   await page.keyboard.type(')');
   await page.keyboard.press('Enter');
   await waitForFormula(page, 'D2', '=SUM(A2:B3)');
-  await page.waitForFunction(() => window.sheetdownProbe.cell('D2') === 0, null, {
+  // 投影到引擎的 A2/A3 是数字（NUMBER），B2/B3 是文本；SUM 只数数字、忽略文本 —— 100 + 50 = 150。
+  await page.waitForFunction(() => window.sheetdownProbe.cell('D2') === 150, null, {
     timeout: 40_000,
   });
   await page.waitForFunction(() => window.sheetdownProbe.recalc().pending === false, null, {
@@ -290,7 +291,7 @@ test('拖选区间：=SUM( 之后拖 A2:B3 插入区间引用，保存后字节�
   );
   assert.deepEqual(
     await fixture.calcDataBytes(),
-    Buffer.from('a\tb\tc\n100\tkeep\t\t0\n50\tother\n7\t8\t9\n', 'utf8'),
+    Buffer.from('a\tb\tc\n100\tkeep\t\t150\n50\tother\n7\t8\t9\n', 'utf8'),
     'data.tsv 的字节要逐字对',
   );
   assert.deepEqual(pageErrors, [], '渲染层不应该有未捕获异常');

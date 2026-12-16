@@ -111,7 +111,7 @@ test('筛选：磁盘零变化、dirty 不变、零事务；Ctrl+S 不写文件'
   assert.equal(await probe(page, 'rowHidden', 3), false);
   assert.equal(await probe(page, 'rowHidden', 4), true);
   assert.match(await summaryText(page), /筛选：1 列 · 显示 2 \/ 共 4 行（数据行，不含表头）/u);
-  assert.equal(await probe(page, 'cell', 'A2'), '1', '被筛掉的行只是看不见，值还在');
+  assert.equal(await probe(page, 'cell', 'A2'), 1, '被筛掉的行只是看不见，值还在');
   assert.equal(await probe(page, 'cell', 'B1'), 'kind', '表头格本身一点没动');
 
   // 一个字节都没写、一笔事务都没有、dirty 不变、撤销栈不进。
