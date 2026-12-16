@@ -40,10 +40,12 @@ import {
   type TabList,
   type WorkbookSnapshot,
   type WorkspaceChildrenOutcome,
+  type WorkspaceCreateOutcome,
   type WorkspaceIndexState,
   type WorkspaceIndexSummary,
   type WorkspaceOpenBookOutcome,
   type WorkspacePickOutcome,
+  type WorkspaceRenameOutcome,
   type WorkspaceSearchProgress,
   type WorkspaceSearchRequest,
   type WorkspaceSearchResult,
@@ -74,6 +76,20 @@ const api: SheetdownApi = {
     ipcRenderer.invoke(IPC.workspaceOpenWorkbook, dir) as Promise<WorkspaceOpenBookOutcome>,
   copyWorkspacePath: (target: string) =>
     ipcRenderer.invoke(IPC.workspaceCopyPath, target) as Promise<boolean>,
+  createWorkspaceFolder: (parentDir: string, name: string) =>
+    ipcRenderer.invoke(
+      IPC.workspaceCreateFolder,
+      parentDir,
+      name,
+    ) as Promise<WorkspaceCreateOutcome>,
+  createWorkspaceWorkbook: (parentDir: string, name: string) =>
+    ipcRenderer.invoke(
+      IPC.workspaceCreateWorkbook,
+      parentDir,
+      name,
+    ) as Promise<WorkspaceCreateOutcome>,
+  renameWorkspaceEntry: (target: string, newName: string) =>
+    ipcRenderer.invoke(IPC.workspaceRename, target, newName) as Promise<WorkspaceRenameOutcome>,
   refreshWorkspace: () => ipcRenderer.invoke(IPC.workspaceRefresh) as Promise<WorkspaceState>,
   getWorkspaceIndex: () =>
     ipcRenderer.invoke(IPC.workspaceIndexGet) as Promise<WorkspaceIndexState>,

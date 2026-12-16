@@ -22,6 +22,32 @@ interface ContextMenuState {
   readonly node: WorkspaceNode;
 }
 
+type PromptKind = 'new-folder' | 'new-workbook' | 'rename';
+
+interface PromptState {
+  readonly kind: PromptKind;
+  /** 新建类是父目录；重命名是被改名节点自己的路径。 */
+  readonly targetPath: string;
+  readonly targetName: string;
+  readonly value: string;
+  readonly error: string | null;
+  readonly busy: boolean;
+}
+
+function promptTitle(prompt: PromptState): string {
+  if (prompt.kind === 'new-folder') return t('workspace.newFolderTitle');
+  if (prompt.kind === 'new-workbook') return t('workspace.newWorkbookTitle');
+  return t('workspace.renameTitle', { name: prompt.targetName });
+}
+
+function menuHeightOf(node: WorkspaceNode, rootPath: string | null): number {
+  const isRoot = rootPath !== null && node.path === rootPath;
+  const newActions = node.isWorkbook ? 0 : 2;
+  const rename = isRoot ? 0 : 1;
+  const items = 3 + newActions + rename;
+  return Math.max(112, items * 30 + 18);
+}
+
 function baseName(target: string): string {
   const parts = target.split(/[\\/]/u);
   return parts[parts.length - 1] ?? target;
@@ -50,6 +76,7 @@ export function WorkspaceTree(): JSX.Element {
   const [children, setChildren] = useState<Readonly<Record<string, ChildrenEntry>>>({});
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
+  const [prompt, setPrompt] = useState<PromptState | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -60,6 +87,7 @@ export function WorkspaceTree(): JSX.Element {
   /** 每次换工作区 / 刷新都 +1：迟到的读盘结果不再落到界面上。 */
   const requestRef = useRef(0);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const promptInputRef = useRef<HTMLInputElement | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
 
   const showFeedback = useCallback((text: string): void => {
@@ -192,17 +220,123 @@ export function WorkspaceTree(): JSX.Element {
     [showFeedback],
   );
 
+  /** 新建到某个目录下之后把它展开：新节点才真的在树里看得见。 */
+  const ensureExpanded = useCallback((dir: string): void => {
+    if (dir === rootRef.current) return;
+    if (expandedRef.current.has(dir)) return;
+    const next = new Set(expandedRef.current);
+    next.add(dir);
+    expandedRef.current = next;
+    setExpanded(next);
+  }, []);
+
+  /** 目录改名之后把展开状态里旧路径（含它下面已展开的层）搬到新路径。 */
+  const remapExpanded = useCallback((from: string, to: string): void => {
+    const remap = (target: string): string => {
+      if (target === from) return to;
+      if (target.startsWith(`${from}\\`) || target.startsWith(`${from}/`)) {
+        return `${to}${target.slice(from.length)}`;
+      }
+      return target;
+    };
+    const next = new Set<string>();
+    for (const target of expandedRef.current) next.add(remap(target));
+    expandedRef.current = next;
+    setExpanded(next);
+    setChildren((current) => {
+      const updated: Record<string, ChildrenEntry> = {};
+      for (const [key, value] of Object.entries(current)) {
+        if (remap(key) === key) updated[key] = value;
+      }
+      return updated;
+    });
+  }, []);
+
+  const openPromptFor = useCallback((kind: PromptKind, node: WorkspaceNode): void => {
+    setMenu(null);
+    setPrompt({
+      kind,
+      targetPath: node.path,
+      targetName: node.name,
+      value: kind === 'rename' ? node.name : '',
+      error: null,
+      busy: false,
+    });
+  }, []);
+
+  const submitPrompt = useCallback(async (): Promise<void> => {
+    const current = prompt;
+    if (current === null || current.busy) return;
+    if (current.kind === 'rename' && current.value === current.targetName) {
+      setPrompt(null);
+      return;
+    }
+    setPrompt({ ...current, busy: true, error: null });
+    const fail = (message: string): void => {
+      setPrompt({ ...current, busy: false, error: message });
+    };
+    if (current.kind === 'new-folder') {
+      const outcome = await window.sheetdown.createWorkspaceFolder(
+        current.targetPath,
+        current.value,
+      );
+      if (outcome.status === 'error') {
+        fail(outcome.message);
+        return;
+      }
+      setPrompt(null);
+      ensureExpanded(current.targetPath);
+      showFeedback(t('workspace.folderCreated', { name: baseName(outcome.path) }));
+      applyWorkspace(outcome.state);
+      return;
+    }
+    if (current.kind === 'new-workbook') {
+      const outcome = await window.sheetdown.createWorkspaceWorkbook(
+        current.targetPath,
+        current.value,
+      );
+      if (outcome.status === 'error') {
+        fail(outcome.message);
+        return;
+      }
+      setPrompt(null);
+      ensureExpanded(current.targetPath);
+      showFeedback(t('workspace.workbookCreated', { name: baseName(outcome.path) }));
+      applyWorkspace(outcome.state);
+      return;
+    }
+    const outcome = await window.sheetdown.renameWorkspaceEntry(current.targetPath, current.value);
+    if (outcome.status === 'error') {
+      fail(outcome.message);
+      return;
+    }
+    setPrompt(null);
+    remapExpanded(outcome.oldPath, outcome.newPath);
+    showFeedback(t('workspace.renamed', { name: baseName(outcome.newPath) }));
+    applyWorkspace(outcome.state);
+  }, [prompt, applyWorkspace, ensureExpanded, remapExpanded, showFeedback]);
+
   const openMenu = useCallback((event: MouseEvent, node: WorkspaceNode): void => {
     event.preventDefault();
     event.stopPropagation();
     const width = 184;
-    const height = 112;
+    const height = menuHeightOf(node, rootRef.current);
     setMenu({
       x: Math.max(4, Math.min(event.clientX, window.innerWidth - width - 4)),
       y: Math.max(4, Math.min(event.clientY, window.innerHeight - height - 4)),
       node,
     });
   }, []);
+
+  const promptKey = prompt === null ? null : `${prompt.kind}:${prompt.targetPath}`;
+  // 输入框一出现就聚焦；重命名预填原名并全选，直接打字就是替换（与行内改名同一条习惯）。
+  useEffect(() => {
+    if (promptKey === null) return;
+    const input = promptInputRef.current;
+    if (input === null) return;
+    input.focus();
+    if (promptKey.startsWith('rename:')) input.select();
+  }, [promptKey]);
 
   // 右键菜单：点外面 / Esc 关掉；点在菜单自己身上不关（否则 pointerdown 会先把菜单拆了）。
   useEffect(() => {
@@ -435,6 +569,100 @@ export function WorkspaceTree(): JSX.Element {
           >
             {t('workspace.menuCopy')}
           </button>
+          {(!menu.node.isWorkbook || menu.node.path !== rootPath) && (
+            <hr className="grid-menu-sep" />
+          )}
+          {!menu.node.isWorkbook && (
+            <>
+              <button
+                type="button"
+                className="grid-menu-item"
+                data-testid="workspace-menu-new-folder"
+                onClick={() => openPromptFor('new-folder', menu.node)}
+              >
+                {t('workspace.menuNewFolder')}
+              </button>
+              <button
+                type="button"
+                className="grid-menu-item"
+                data-testid="workspace-menu-new-workbook"
+                onClick={() => openPromptFor('new-workbook', menu.node)}
+              >
+                {t('workspace.menuNewWorkbook')}
+              </button>
+            </>
+          )}
+          {menu.node.path !== rootPath && (
+            <button
+              type="button"
+              className="grid-menu-item"
+              data-testid="workspace-menu-rename"
+              onClick={() => openPromptFor('rename', menu.node)}
+            >
+              {t('workspace.menuRename')}
+            </button>
+          )}
+        </div>
+      )}
+
+      {prompt !== null && (
+        <div
+          className="modal"
+          data-testid="workspace-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-label={promptTitle(prompt)}
+        >
+          <div className="modal-card">
+            <h2>{promptTitle(prompt)}</h2>
+            <label className="modal-field">
+              <span>{t('workspace.nameLabel')}</span>
+              <input
+                ref={promptInputRef}
+                data-testid="workspace-dialog-input"
+                aria-label={t('workspace.nameLabel')}
+                placeholder={t('workspace.namePlaceholder')}
+                value={prompt.value}
+                disabled={prompt.busy}
+                onChange={(event) =>
+                  setPrompt({ ...prompt, value: event.target.value, error: null })
+                }
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    void submitPrompt();
+                  }
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    if (!prompt.busy) setPrompt(null);
+                  }
+                }}
+              />
+            </label>
+            {prompt.error !== null && (
+              <p className="modal-error" data-testid="workspace-dialog-error" role="alert">
+                {prompt.error}
+              </p>
+            )}
+            <div className="modal-actions">
+              <button
+                type="button"
+                data-testid="workspace-dialog-cancel"
+                disabled={prompt.busy}
+                onClick={() => setPrompt(null)}
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                data-testid="workspace-dialog-confirm"
+                disabled={prompt.busy}
+                onClick={() => void submitPrompt()}
+              >
+                {t('common.confirm')}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </section>

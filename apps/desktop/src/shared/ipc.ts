@@ -83,6 +83,12 @@ export const IPC = {
   workspaceOpenWorkbook: 'sheetdown:workspace-open-workbook',
   /** 渲染层把某个节点的路径写进剪贴板（只读，不碰工作区） */
   workspaceCopyPath: 'sheetdown:workspace-copy-path',
+  /** 渲染层在工作区的某个目录下新建空文件夹 */
+  workspaceCreateFolder: 'sheetdown:workspace-create-folder',
+  /** 渲染层在工作区的某个目录下新建空白 workbook */
+  workspaceCreateWorkbook: 'sheetdown:workspace-create-workbook',
+  /** 渲染层重命名工作区里的目录或 workbook */
+  workspaceRename: 'sheetdown:workspace-rename',
   /** 主进程推送工作区内容变化（打开 / 刷新 / fs.watch） */
   workspaceChanged: 'sheetdown:workspace-changed',
   /** 刷新按钮：重读根目录并让快速打开的索引失效重建；返回新状态 */
@@ -396,6 +402,42 @@ export type WorkspaceOpenBookOutcome =
   | { readonly status: 'missing'; readonly message: string }
   | { readonly status: 'error'; readonly message: string };
 
+/** 工作区写操作失败的原因码（越界 / 非法名 / 已存在 / 脏 workbook …）。 */
+export type WorkspaceOpErrorCode =
+  | 'no-workspace'
+  | 'outside'
+  | 'invalid-name'
+  | 'exists'
+  | 'missing'
+  | 'not-directory'
+  | 'symlink'
+  | 'dirty'
+  | 'write-failed'
+  | 'invalid-argument';
+
+/** 在工作区里新建文件夹 / workbook 的结果：成功返回新路径与刷新后的树状态。 */
+export type WorkspaceCreateOutcome =
+  | { readonly status: 'ok'; readonly state: WorkspaceState; readonly path: string }
+  | {
+      readonly status: 'error';
+      readonly code: WorkspaceOpErrorCode | null;
+      readonly message: string;
+    };
+
+/** 重命名工作区里的目录 / workbook 的结果。 */
+export type WorkspaceRenameOutcome =
+  | {
+      readonly status: 'ok';
+      readonly state: WorkspaceState;
+      readonly oldPath: string;
+      readonly newPath: string;
+    }
+  | {
+      readonly status: 'error';
+      readonly code: WorkspaceOpErrorCode | null;
+      readonly message: string;
+    };
+
 /**
  * 一次"新建 workbook"的结果。
  *
@@ -669,6 +711,12 @@ export interface SheetdownApi {
   openWorkspaceWorkbook(dir: string): Promise<WorkspaceOpenBookOutcome>;
   /** 把路径写进系统剪贴板；只读，不碰工作区里的文件 */
   copyWorkspacePath(target: string): Promise<boolean>;
+  /** 在工作区的某个目录下新建空文件夹（只允许工作区根以内） */
+  createWorkspaceFolder(parentDir: string, name: string): Promise<WorkspaceCreateOutcome>;
+  /** 在工作区的某个目录下新建空白 workbook（复用 writeWorkbook 的模板） */
+  createWorkspaceWorkbook(parentDir: string, name: string): Promise<WorkspaceCreateOutcome>;
+  /** 重命名工作区里的目录 / workbook（打开的干净 workbook 标签跟着改；脏的拒绝） */
+  renameWorkspaceEntry(target: string, newName: string): Promise<WorkspaceRenameOutcome>;
   /** 工作区变了（打开 / 刷新 / fs.watch）；返回取消订阅的函数 */
   onWorkspaceChanged(listener: (state: WorkspaceState) => void): () => void;
   /** 刷新工作区：重读根目录、让快速打开的索引失效重建；返回新状态 */

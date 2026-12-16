@@ -12,7 +12,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { rename as renameFs, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { ExternalReport, MergeSide, SaveResult, Transaction } from '@sheetdown/model';
 import { XlsxExportError } from '@sheetdown/model';
@@ -78,10 +78,12 @@ import {
   type ViewState,
   type WorkbookSnapshot,
   type WorkspaceChildrenOutcome,
+  type WorkspaceCreateOutcome,
   type WorkspaceIndexState,
   type WorkspaceIndexSummary,
   type WorkspaceOpenBookOutcome,
   type WorkspacePickOutcome,
+  type WorkspaceRenameOutcome,
   type WorkspaceSearchRequest,
   type WorkspaceSearchResult,
   type WorkspaceState,
@@ -95,7 +97,14 @@ import { createExternalWatchManager, externalBranchFor } from './external-watch.
 import { confirmImportUpdate, previewImportUpdate, targetHasIndex } from './import-update.js';
 import { defaultDirectoryName, directoryNameProblem, importXlsxToWorkbook } from './import-xlsx.js';
 import { CreateWorkbookError, createWorkbookDir, DEFAULT_WORKBOOK_NAME } from './new-workbook.js';
-import { createRecentStore, directoryExists, probeRecent, RECENT_FILE_NAME } from './recent.js';
+import {
+  createRecentStore,
+  directoryExists,
+  probeRecent,
+  RECENT_FILE_NAME,
+  rebasePath,
+  relativeUnder,
+} from './recent.js';
 import {
   applyTransaction,
   loadSession,
@@ -112,6 +121,12 @@ import { createSettingsStore, SETTINGS_FILE_NAME } from './settings.js';
 import { createUpdateRuntime, registerUpdaterIpc } from './update-runtime.js';
 import { createWorkspaceService, isWorkbookDir, workspaceKey } from './workspace.js';
 import { createWorkspaceIndexService } from './workspace-index.js';
+import {
+  createWorkspaceFolder,
+  createWorkspaceWorkbook,
+  renameWorkspaceEntry,
+  WorkspaceOpError,
+} from './workspace-ops.js';
 import { createWorkspaceSearchService } from './workspace-search.js';
 
 const isMac = process.platform === 'darwin';
@@ -799,6 +814,176 @@ async function openWorkspaceViaDialog(
     return { status: 'error', message: opened.message };
   }
   return { status: 'ok', state: opened.state };
+}
+
+/** 重读工作区根并推给所有窗口（刷新按钮 / 写操作完成共用这一条路径）。 */
+async function broadcastWorkspaceRefresh(): Promise<WorkspaceState> {
+  const state = await workspace.getState();
+  broadcastWorkspace(state);
+  return state;
+}
+
+/** 新建文件夹 / workbook 的统一入口：先校验并写盘，成功后刷新树、让索引重建。 */
+async function runWorkspaceCreate(
+  kind: 'folder' | 'workbook',
+  parentDir: string,
+  name: string,
+): Promise<WorkspaceCreateOutcome> {
+  try {
+    const root = workspace.currentPath();
+    const created =
+      kind === 'folder'
+        ? await createWorkspaceFolder(root, parentDir, name)
+        : await createWorkspaceWorkbook(root, parentDir, name);
+    const state = await broadcastWorkspaceRefresh();
+    return { status: 'ok', state, path: created };
+  } catch (error) {
+    return {
+      status: 'error',
+      code: error instanceof WorkspaceOpError ? error.code : null,
+      message: messageOf(error),
+    };
+  }
+}
+
+/** 目录改名回滚失败时把磁盘现状推回树上（此时已经没法假装什么都没发生）。 */
+async function revertDirectoryRename(from: string, to: string): Promise<string | null> {
+  try {
+    await renameFs(to, from);
+    return null;
+  } catch (error) {
+    return messageOf(error);
+  }
+}
+
+/** 把导入丢弃报告表的键按目录改名重写（只动还开着的导入标签可见的那一份）。 */
+function remapImportReports(from: string, to: string): void {
+  for (const [key, summary] of [...importReports.entries()]) {
+    const next = rebasePath(from, to, summary.dir);
+    if (next === null) continue;
+    importReports.delete(key);
+    importReports.set(dirKey(next), summary);
+  }
+}
+
+/**
+ * 重命名工作区里的一个目录 / workbook。
+ *
+ * 顺序是「先校验 + 原子改名 → 准备打开会话的新路径 → 同步最近列表 → 一次性提交内存状态」：
+ * 任何一步失败都把目录改回旧名，树 / 标签 / 列表都保持原样；提交阶段全是同步赋值，不会再半途失败。
+ * 打开着的干净 workbook 换一份新路径的会话但保留同一个 tabId（不关标签）；脏的由 ops 直接拒。
+ */
+async function runWorkspaceRename(
+  target: string,
+  newName: string,
+): Promise<WorkspaceRenameOutcome> {
+  /** 改名窗口期里暂停了外部改动监听的标签；失败回滚后要把它们恢复回来。 */
+  const suspended: TabId[] = [];
+  const resumeSuspended = async (): Promise<void> => {
+    for (const tabId of suspended) {
+      try {
+        await externalWatch.resume(tabId);
+      } catch {
+        // 恢复监听失败不该盖住改名本身的结论；下一次保存 / 聚焦仍会补检。
+      }
+    }
+    suspended.length = 0;
+  };
+  let renamed: { readonly from: string; readonly to: string };
+  try {
+    renamed = await renameWorkspaceEntry(workspace.currentPath(), target, newName, {
+      isOpenDirty: (dir) => {
+        for (const session of sessions.values()) {
+          if (relativeUnder(dir, session.dir) !== null && session.payload.dirty.length > 0) {
+            return true;
+          }
+        }
+        return false;
+      },
+      beforeRename: (from, to) => {
+        for (const [tabId, session] of sessions) {
+          if (rebasePath(from, to, session.dir) === null) continue;
+          externalWatch.suspend(tabId);
+          suspended.push(tabId);
+        }
+      },
+    });
+  } catch (error) {
+    await resumeSuspended();
+    return {
+      status: 'error',
+      code: error instanceof WorkspaceOpError ? error.code : null,
+      message: messageOf(error),
+    };
+  }
+  const { from, to } = renamed;
+
+  const pending: {
+    readonly tabId: TabId;
+    readonly old: WorkbookSession;
+    readonly next: WorkbookSession;
+  }[] = [];
+  for (const [tabId, session] of sessions) {
+    const nextDir = rebasePath(from, to, session.dir);
+    if (nextDir === null) continue;
+    let loaded: WorkbookSession | null = null;
+    try {
+      loaded = await loadSession(nextDir);
+      await drafts.attach(loaded);
+    } catch (error) {
+      if (loaded !== null) drafts.retire(loaded);
+      for (const item of pending) drafts.retire(item.next);
+      const rollback = await revertDirectoryRename(from, to);
+      if (rollback !== null) void broadcastWorkspaceRefresh();
+      await resumeSuspended();
+      return {
+        status: 'error',
+        code: null,
+        message:
+          rollback === null
+            ? messageOf(error)
+            : t('workspace.renameRollbackFailed', { detail: messageOf(error), rollback }),
+      };
+    }
+    pending.push({ tabId, old: session, next: loaded });
+  }
+
+  try {
+    await recent.renamePath(from, to);
+  } catch (error) {
+    for (const item of pending) drafts.retire(item.next);
+    const rollback = await revertDirectoryRename(from, to);
+    if (rollback !== null) void broadcastWorkspaceRefresh();
+    await resumeSuspended();
+    return {
+      status: 'error',
+      code: null,
+      message:
+        rollback === null
+          ? messageOf(error)
+          : t('workspace.renameRollbackFailed', { detail: messageOf(error), rollback }),
+    };
+  }
+
+  // 提交：下面全是同步状态更新，不会再失败。受影响标签先停旧监听再换新路径的监听。
+  for (const item of pending) {
+    externalWatch.unwatch(item.tabId);
+    replaceSession(item.tabId, item.old, item.next);
+    const oldKey = dirKey(item.old.dir);
+    const newKey = dirKey(item.next.dir);
+    if (oldKey !== newKey && tabByDir.get(oldKey) === item.tabId) tabByDir.delete(oldKey);
+    void externalWatch.watch(item.tabId, item.next.dir);
+  }
+  suspended.length = 0;
+  remapImportReports(from, to);
+  workspaceIndex.renamePath(from, to);
+  const state = await broadcastWorkspaceRefresh();
+  try {
+    await refreshRecentSurfaces();
+  } catch (error) {
+    console.error(`Failed to refresh recent surfaces: ${messageOf(error)}`);
+  }
+  return { status: 'ok', state, oldPath: from, newPath: to };
 }
 
 /**
@@ -2110,15 +2295,53 @@ ipcMain.handle(IPC.workspaceCopyPath, (_event, target: unknown): boolean => {
   }
 });
 
+ipcMain.handle(
+  IPC.workspaceCreateFolder,
+  (_event, parentDir: unknown, name: unknown): Promise<WorkspaceCreateOutcome> => {
+    if (typeof parentDir !== 'string' || typeof name !== 'string') {
+      return Promise.resolve({
+        status: 'error',
+        code: 'invalid-argument',
+        message: t('workspace.invalidArgument'),
+      });
+    }
+    return runWorkspaceCreate('folder', parentDir, name);
+  },
+);
+
+ipcMain.handle(
+  IPC.workspaceCreateWorkbook,
+  (_event, parentDir: unknown, name: unknown): Promise<WorkspaceCreateOutcome> => {
+    if (typeof parentDir !== 'string' || typeof name !== 'string') {
+      return Promise.resolve({
+        status: 'error',
+        code: 'invalid-argument',
+        message: t('workspace.invalidArgument'),
+      });
+    }
+    return runWorkspaceCreate('workbook', parentDir, name);
+  },
+);
+
+ipcMain.handle(
+  IPC.workspaceRename,
+  (_event, target: unknown, newName: unknown): Promise<WorkspaceRenameOutcome> => {
+    if (typeof target !== 'string' || target === '' || typeof newName !== 'string') {
+      return Promise.resolve({
+        status: 'error',
+        code: 'invalid-argument',
+        message: t('workspace.invalidArgument'),
+      });
+    }
+    return runWorkspaceRename(target, newName);
+  },
+);
+
 /**
  * 刷新按钮：重读根目录并推给所有窗口（索引经 `broadcastWorkspace` 失效重建）。
  * 与树的自刷新共用一条路径，渲染层只需要一次调用。
  */
-ipcMain.handle(IPC.workspaceRefresh, async (): Promise<WorkspaceState> => {
-  const state = await workspace.getState();
-  broadcastWorkspace(state);
-  return state;
-});
+ipcMain.handle(IPC.workspaceRefresh, (): Promise<WorkspaceState> => broadcastWorkspaceRefresh());
 
 ipcMain.handle(IPC.workspaceIndexGet, (): WorkspaceIndexState => workspaceIndex.getState());
 

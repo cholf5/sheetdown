@@ -3,6 +3,8 @@
 > 状态：已实现（2026-12-16）。决策记录见 ADR-020。
 > 本轮只做「侧边栏目录树 + 从树打开」；`Ctrl+P` 快速打开见 [`quick-open.md`](quick-open.md)（ADR-021）。
 > 跨工作簿搜索内容见 [`workspace-search.md`](workspace-search.md)（ADR-022）。
+> 2026-12-17 追加工作区写操作（新建文件夹 / 新建空白 workbook / 重命名目录与 workbook）：
+> 见本文 §12 与 ADR-025；删除（`.trash` 语义）仍不做。
 
 ## 1. 目标
 
@@ -109,13 +111,14 @@
 - 打开前再确认一次 `index.sd` 存在：树是几分钟前读的，期间目录可能被删 / 改名。目录没了
   给「这个 workbook 目录已经不在了」，并顺手刷新树；不是 workbook 给「缺少 index.sd」。
 
-## 7. 右键菜单（最小集）
+## 7. 右键菜单（最初的最小集）
 
 - 刷新：重读工作区；
 - 全部折叠：清空展开状态（再展开时重新读一遍，拿到最新内容）；
 - 复制路径：把被右键节点的绝对路径写进系统剪贴板（主进程 `clipboard.writeText`）。
 
 不做新建 / 重命名 / 删除文件夹、不做"在文件管理器中显示"、不做 git 操作。
+（2026-12-17 追加：新建文件夹 / 新建 workbook / 重命名已落地，见 §12；原有三项顺序与分组保持不变。）
 
 ## 8. 空状态与错误
 
@@ -139,6 +142,9 @@ pickWorkspace()                        → WorkspacePickOutcome
 listWorkspaceChildren(dir)             → WorkspaceChildrenOutcome（只允许工作区之内）
 openWorkspaceWorkbook(dir)             → WorkspaceOpenBookOutcome（复用 openDir）
 copyWorkspacePath(path)                → boolean
+createWorkspaceFolder(parentDir, name) → WorkspaceCreateOutcome
+createWorkspaceWorkbook(parentDir, name) → WorkspaceCreateOutcome
+renameWorkspaceEntry(target, newName)  → WorkspaceRenameOutcome
 workspaceChanged (推送)                 → WorkspaceState
 ```
 
@@ -147,9 +153,10 @@ workspaceChanged (推送)                 → WorkspaceState
 - 工作区是**应用级**的（住在 userData 设置里）：所有窗口看到同一棵树；一个窗口打开 workbook，
   另一个窗口如果已经开着同一目录，会走既有的"激活已有标签"路径。
 
-## 10. 只读与性能
+## 10. 读取路径与性能
 
-- 侧栏只做 `readdir` / `stat` / `watch`：不写工作区里的任何文件、不碰 git、不改格式。
+- 读取路径（打开 / 刷新 / 目录树列表 / 监听）只做 `readdir` / `stat` / `watch`：不碰 git、不改格式；
+  唯一的写操作是 §12 明确列出的三个动作。
 - 启动代价只有根目录一层：`readdir` + 每个子目录一次 `stat index.sd`（并发 16）。
   一百个 workbook 是"一次目录读 + 一百次 stat"，不会在启动时遍历整棵子树。
 - 目录很大时靠懒加载：没点开的目录不读、不 stat 子项；跳过项连 stat 都不做。
@@ -168,3 +175,36 @@ workspaceChanged (推送)                 → WorkspaceState
   4. 选普通文件 / 不存在的路径 → 明确报错，仍能继续打开好目录；
   5. 重启后自动恢复工作区，但不自动打开 workbook。
 - 本机验证只跑 Windows；e2e 只跑相关文件（workspace + 涉及侧栏布局的 tabs / 最近列表）。
+- 写操作追加的测试：`test/workspace-ops.test.ts`（名字校验、越界 / 已存在 / 脏 workbook 拒绝）、
+  `test/recent.test.ts` 与 `test/workspace-index.test.ts`（改名后的最近列表 / 索引同步函数）、
+  `e2e/workspace-mutations.test.mjs`（新建文件夹 / workbook、名字已存在拒绝、改普通目录、
+  改已打开的干净 workbook 后仍能保存到新路径、脏 workbook 拒绝且磁盘零变化，全部直读磁盘）。
+
+## 12. 工作区写操作：新建文件夹 / 新建 workbook / 重命名（2026-12-17）
+
+右键菜单在原有三项（刷新 / 全部折叠 / 复制路径）之后追加一组：
+
+- 目录节点 / 空白处（根）：新建文件夹、新建 workbook；
+- 目录节点（非根）：新建文件夹、新建 workbook、重命名；
+- workbook 叶子：重命名；
+- 空白处与根不提供重命名（工作区根不通过树改名）。
+
+所有动作都走模态名字输入框（Enter 确认，Esc 取消，失败原因留在框里）；成功后树立即刷新，
+新建时自动展开父目录。所有写操作在 `apps/desktop/src/main/workspace-ops.ts` 里先校验再动盘：
+
+1. **只在工作区根以内**：`path.resolve` 后用 `isInsideWorkspace` 按路径段校验，越界 / 改根自己一律拒。
+2. **不跟符号链**：从根往下逐段 `lstat`；路径上（或目标自己）出现符号链接直接拒。
+3. **名字校验**复用导入目录的 `directoryNameProblem`，再拒掉树会跳过的名字（如 `node_modules`）；
+   非法名 / 目标已存在（文件、目录、空目录都算）在写第一个字节前就拒。
+4. **新建文件夹**：`mkdir` 只建一层；**新建 workbook**：复用 `createWorkbookDir` → `writeWorkbook({ sheets: [] })`，
+   只产生 `index.sd`（`version = 2`），桌面壳不手写字节；建完不自动开标签，刷新树即可看到。
+5. **重命名**：
+   - 被改目标（或它下面）开着任意脏 workbook → 拒（`dirty`），磁盘零变化，提示先保存；
+   - 打开的干净 workbook → 磁盘目录改名后，用新路径 `loadSession` 准备新会话，
+     保留同一个 `tabId` 与窗口内标签顺序，`replaceSession` 换掉会话，所以标签标题 / `dir` 跟着改、
+     不用关开；保存自然写到新路径。外部改动监听在改名窗口期暂停并改挂新目录；
+   - 最近列表 `recent.renamePath` 与快速打开索引 `workspaceIndex.renamePath` 同步改前缀
+     （目录改名带动下面所有 workbook 路径）；随后刷新菜单 / 推送最近列表，并广播新树状态。
+6. **失败回滚**：先完成全部校验再做原子 `rename`；改名之后若新会话加载或最近列表写盘失败，
+   把目录 `rename` 回旧名，标签 / 树 / 索引保持原样。提交阶段只有同步状态更新。
+7. **删除不做**：`.trash` 语义与 workbook 内部的 sheet 删除不同，另开一单。

@@ -8,7 +8,10 @@ import {
   probeRecent,
   RECENT_FILE_NAME,
   type RecentEntry,
+  rebasePath,
   recentKey,
+  relativeUnder,
+  remapRecentEntries,
 } from '../src/main/recent.js';
 
 let root: string;
@@ -196,5 +199,68 @@ describe('probeRecent：存在性探测', () => {
     const items = await probeRecent([entry(existing), entry(filePath), entry(missing)]);
     expect(items.map((item) => item.exists)).toEqual([true, false, false]);
     expect(items.map((item) => item.path)).toEqual([existing, filePath, missing]);
+  });
+});
+
+describe('路径归属与最近列表同步（改名）', () => {
+  it('relativeUnder / rebasePath 按路径段判断：alpha2 不属于 alpha；大小写策略可注入', () => {
+    const alpha = path.join(root, 'alpha');
+    expect(relativeUnder(alpha, alpha)).toBe('');
+    expect(relativeUnder(alpha, path.join(alpha, 'inner'))).toBe('inner');
+    expect(relativeUnder(alpha, path.join(root, 'alpha2'))).toBeNull();
+    expect(relativeUnder(alpha, path.join(root, 'other'))).toBeNull();
+    expect(relativeUnder(alpha, path.join(root, 'ALPHA', 'inner'), 'insensitive')).toBe('inner');
+    expect(relativeUnder(alpha, path.join(root, 'ALPHA', 'inner'), 'sensitive')).toBeNull();
+    expect(rebasePath(alpha, path.join(root, 'beta'), path.join(alpha, 'inner'))).toBe(
+      path.join(root, 'beta', 'inner'),
+    );
+    expect(rebasePath(alpha, path.join(root, 'beta'), path.join(root, 'alpha2'))).toBeNull();
+  });
+
+  it('remapRecentEntries：目录改名带动下面所有条目；workbook 改名更新路径与显示名', () => {
+    const nested = path.join(root, 'nested');
+    const entries: RecentEntry[] = [
+      entry(path.join(nested, 'beta'), '2026-01-03T00:00:00.000Z'),
+      entry(path.join(root, 'alpha'), '2026-01-02T00:00:00.000Z'),
+      entry(path.join(nested, 'deep', 'gamma'), '2026-01-01T00:00:00.000Z'),
+      entry(path.join(root, 'nested2', 'beta'), '2026-01-04T00:00:00.000Z'),
+    ];
+    const moved = remapRecentEntries(entries, nested, path.join(root, 'moved'));
+    expect(moved.map((item) => item.path)).toEqual([
+      path.join(root, 'moved', 'beta'),
+      path.join(root, 'alpha'),
+      path.join(root, 'moved', 'deep', 'gamma'),
+      path.join(root, 'nested2', 'beta'),
+    ]);
+    expect(moved[0]?.openedAt).toBe('2026-01-03T00:00:00.000Z');
+    expect(moved[1]).toBe(entries[1]);
+
+    const renamedBook = remapRecentEntries(
+      entries,
+      path.join(root, 'alpha'),
+      path.join(root, 'omega'),
+    );
+    expect(renamedBook[1]?.path).toBe(path.join(root, 'omega'));
+    expect(renamedBook[1]?.name).toBe('omega');
+  });
+
+  it('store.renamePath：改内存与磁盘；不匹配时原样不动', async () => {
+    const store = createRecentStore(file, { caseMode: 'insensitive' });
+    await store.load();
+    const nested = path.join(root, 'nested');
+    await store.record(path.join(nested, 'beta'), new Date('2026-01-01T00:00:00.000Z'));
+    await store.record(path.join(root, 'alpha'), new Date('2026-01-02T00:00:00.000Z'));
+
+    const unchanged = await store.renamePath(path.join(root, 'nope'), path.join(root, 'x'));
+    expect(unchanged.map((item) => item.name)).toEqual(['alpha', 'beta']);
+
+    const next = await store.renamePath(nested, path.join(root, 'moved'));
+    expect(next.map((item) => item.path)).toEqual([
+      path.join(root, 'alpha'),
+      path.join(root, 'moved', 'beta'),
+    ]);
+    expect(next.map((item) => item.name)).toEqual(['alpha', 'beta']);
+    const parsed = JSON.parse(await readFile(file, 'utf8')) as { entries: RecentEntry[] };
+    expect(parsed.entries.map((item) => item.path)).toEqual(next.map((item) => item.path));
   });
 });

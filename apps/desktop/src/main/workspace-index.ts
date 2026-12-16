@@ -20,6 +20,7 @@ import type {
   WorkspaceIndexStatus,
   WorkspaceIndexSummary,
 } from '../shared/ipc.js';
+import { type PathCaseMode, pathCaseModeFor, rebasePath } from './recent.js';
 import { listWorkspaceChildren } from './workspace.js';
 
 /** 索引里最多放这么多 workbook；再多就截断并明确告诉用户。 */
@@ -42,6 +43,29 @@ export interface WorkspaceIndexBuildOptions {
 /** 相对路径一律用 `/`：跨平台显示与高亮用的是同一串字符。 */
 function relativeOf(root: string, target: string): string {
   return path.relative(root, target).split(path.sep).join('/');
+}
+
+/**
+ * 重命名之后同步索引条目：位于 `from` 之下（含自己）的 workbook 把路径前缀换成 `to`，
+ * `relative` / `name` 跟着新路径重算；其它条目原样保留。
+ */
+export function remapWorkspaceIndexEntries(
+  entries: readonly WorkspaceIndexEntry[],
+  root: string,
+  from: string,
+  to: string,
+  mode: PathCaseMode = pathCaseModeFor(),
+): WorkspaceIndexEntry[] {
+  const resolvedRoot = path.resolve(root);
+  return entries.map((entry) => {
+    const nextPath = rebasePath(from, to, entry.path, mode);
+    if (nextPath === null) return entry;
+    return {
+      path: nextPath,
+      relative: relativeOf(resolvedRoot, nextPath),
+      name: path.basename(nextPath),
+    };
+  });
 }
 
 /**
@@ -112,6 +136,8 @@ export interface WorkspaceIndexService {
   setRoot(dir: string | null): void;
   /** 标脏并（防抖）重建；没有工作区时什么都不做 */
   invalidate(): void;
+  /** 目录 / workbook 改名：已缓存的条目立刻改到新路径并通知，随后仍由重建校准磁盘。 */
+  renamePath(from: string, to: string): void;
   /** 当前完整索引（同步；IPC 直接拿它返回） */
   getState(): WorkspaceIndexState;
   close(): void;
@@ -215,6 +241,22 @@ export function createWorkspaceIndexService(options: WorkspaceIndexOptions): Wor
     },
 
     invalidate,
+
+    renamePath(from: string, to: string): void {
+      if (root === null) return;
+      const next = remapWorkspaceIndexEntries(entries, root, from, to);
+      const changed =
+        next.length !== entries.length ||
+        next.some(
+          (entry, index) =>
+            entry.path !== entries[index]?.path ||
+            entry.relative !== entries[index]?.relative ||
+            entry.name !== entries[index]?.name,
+        );
+      if (!changed) return;
+      entries = next;
+      notify();
+    },
 
     getState: state,
 

@@ -38,6 +38,8 @@ export interface RecentStore {
   record(dir: string, at?: Date): Promise<readonly RecentEntry[]>;
   /** 按规范化键移除一条；不存在也返回当前列表。 */
   remove(dir: string): Promise<readonly RecentEntry[]>;
+  /** 目录 / workbook 改名：把列表里位于旧路径之下（含自己）的条目改到新路径并写回磁盘。 */
+  renamePath(from: string, to: string): Promise<readonly RecentEntry[]>;
   clear(): Promise<readonly RecentEntry[]>;
 }
 
@@ -56,6 +58,78 @@ export function pathCaseModeFor(platform: NodeJS.Platform = process.platform): P
 export function recentKey(dir: string, mode: PathCaseMode = pathCaseModeFor()): string {
   const resolved = path.resolve(dir);
   return mode === 'insensitive' ? resolved.toLowerCase() : resolved;
+}
+
+function absoluteSegments(resolved: string): string[] {
+  const root = path.parse(resolved).root;
+  const tail = resolved
+    .slice(root.length)
+    .split(/[\\/]/u)
+    .filter((segment) => segment !== '');
+  return [root, ...tail];
+}
+
+/**
+ * `target` 在 `from` 之下时返回相对后缀（自己返回 `''`），不在之下返回 `null`。
+ *
+ * 按路径段比较而不是字符串前缀：`alpha2` 不属于 `alpha`。大小写策略与判重同一口径；
+ * 比较逻辑不借 `path.relative`，这样在 Windows 上注入 `sensitive` 单测时也能按大小写敏感比较。
+ */
+export function relativeUnder(
+  from: string,
+  target: string,
+  mode: PathCaseMode = pathCaseModeFor(),
+): string | null {
+  const fromSegments = absoluteSegments(path.resolve(from));
+  const targetSegments = absoluteSegments(path.resolve(target));
+  if (targetSegments.length < fromSegments.length) return null;
+  const fold = (segment: string): string =>
+    mode === 'insensitive' ? segment.toLowerCase() : segment;
+  for (let index = 0; index < fromSegments.length; index += 1) {
+    if (fold(fromSegments[index] as string) !== fold(targetSegments[index] as string)) {
+      return null;
+    }
+  }
+  return targetSegments.slice(fromSegments.length).join(path.sep);
+}
+
+/** 把 `target` 按 `from → to` 的前缀重写；不在 `from` 之下返回 `null`。 */
+export function rebasePath(
+  from: string,
+  to: string,
+  target: string,
+  mode: PathCaseMode = pathCaseModeFor(),
+): string | null {
+  const suffix = relativeUnder(from, target, mode);
+  if (suffix === null) return null;
+  const resolvedTo = path.resolve(to);
+  return suffix === '' ? resolvedTo : path.join(resolvedTo, ...suffix.split(path.sep));
+}
+
+/**
+ * 重命名之后同步最近列表：位于 `from` 之下（含 `from` 自己）的条目把路径前缀换成 `to`，
+ * 显示名跟着新路径的 basename 走；其它条目原样保留。重写后若撞了判重键，保留靠前的那条。
+ */
+export function remapRecentEntries(
+  entries: readonly RecentEntry[],
+  from: string,
+  to: string,
+  mode: PathCaseMode = pathCaseModeFor(),
+): RecentEntry[] {
+  const seen = new Set<string>();
+  const result: RecentEntry[] = [];
+  for (const entry of entries) {
+    const nextPath = rebasePath(from, to, entry.path, mode);
+    const candidate: RecentEntry =
+      nextPath === null
+        ? entry
+        : { path: nextPath, name: path.basename(nextPath), openedAt: entry.openedAt };
+    const key = recentKey(candidate.path, mode);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(candidate);
+  }
+  return result;
 }
 
 /** `createRecentStore` 的可注入选项。生产不传，按当前平台。 */
@@ -174,6 +248,23 @@ export function createRecentStore(file: string, options: RecentStoreOptions = {}
       if (next.length === entries.length) return list();
       entries = next;
       await persist();
+      return list();
+    },
+
+    async renamePath(from: string, to: string): Promise<readonly RecentEntry[]> {
+      const next = remapRecentEntries(entries, from, to, mode);
+      const changed =
+        next.length !== entries.length || next.some((entry, index) => entry !== entries[index]);
+      if (!changed) return list();
+      const previous = entries;
+      entries = next;
+      try {
+        await persist();
+      } catch (error) {
+        // 写盘失败时把内存恢复原样：调用方会据此回滚目录改名，不能留下"内存说改了、磁盘没改"。
+        if (entries === next) entries = previous;
+        throw error;
+      }
       return list();
     },
 

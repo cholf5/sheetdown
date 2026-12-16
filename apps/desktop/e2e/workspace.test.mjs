@@ -83,7 +83,7 @@ test('打开工作区：树只显示预期节点，跳过项确实不在；右�
   assert.equal(await page.locator('[data-tab-dir]').count(), 0);
   assert.equal(await page.getByTestId('welcome').isVisible(), true);
 
-  // 右键最小集：刷新 / 全部折叠 / 复制路径。复制的是被右键的那个节点。
+  // 右键菜单：保留原有 刷新 / 全部折叠 / 复制路径；alpha 是 workbook 叶子，只多一个重命名。
   // 剪贴板内容在无交互桌面 / 锁屏下读不回来，所以断言的是主进程的结论（"已复制路径"）。
   const alpha = path.join(fixture.workspace, 'alpha');
   const copiedByIpc = await page.evaluate(
@@ -96,8 +96,17 @@ test('打开工作区：树只显示预期节点，跳过项确实不在；右�
   await page.getByTestId('workspace-context-menu').waitFor();
   assert.equal(
     await page.locator('[data-testid="workspace-context-menu"] .grid-menu-item').count(),
-    3,
+    4,
   );
+  for (const action of ['refresh', 'collapse', 'copy', 'rename']) {
+    assert.equal(
+      await page.getByTestId(`workspace-menu-${action}`).count(),
+      1,
+      `菜单里应该有 workspace-menu-${action}`,
+    );
+  }
+  assert.equal(await page.getByTestId('workspace-menu-new-folder').count(), 0);
+  assert.equal(await page.getByTestId('workspace-menu-new-workbook').count(), 0);
   await page.getByTestId('workspace-menu-copy').click();
   await page.waitForFunction(
     () =>

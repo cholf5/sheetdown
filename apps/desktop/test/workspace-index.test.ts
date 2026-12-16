@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   buildWorkspaceIndex,
   createWorkspaceIndexService,
+  remapWorkspaceIndexEntries,
   WORKSPACE_INDEX_LIMIT,
 } from '../src/main/workspace-index.js';
 import type { WorkspaceIndexState } from '../src/shared/ipc.js';
@@ -67,6 +68,45 @@ describe('buildWorkspaceIndex', () => {
   it('默认上限是 5000', () => {
     expect(WORKSPACE_INDEX_LIMIT).toBe(5000);
   });
+
+  it('remapWorkspaceIndexEntries：目录改名改下面所有 workbook 的路径与相对路径；不碰兄弟前缀', async () => {
+    const { entries } = await buildWorkspaceIndex(workspace);
+    const flat = [
+      ...remapWorkspaceIndexEntries(
+        entries,
+        workspace,
+        path.join(workspace, 'nested'),
+        path.join(workspace, 'moved'),
+      ),
+    ].sort((left, right) =>
+      left.relative < right.relative ? -1 : left.relative > right.relative ? 1 : 0,
+    );
+    expect(flat.map((entry) => entry.relative)).toEqual([
+      'alpha',
+      'moved/beta',
+      'moved/deep/gamma',
+    ]);
+    expect(flat.find((entry) => entry.relative === 'moved/beta')?.path).toBe(
+      path.join(workspace, 'moved', 'beta'),
+    );
+    expect(flat.find((entry) => entry.relative === 'moved/deep/gamma')?.name).toBe('gamma');
+    expect(flat.find((entry) => entry.relative === 'alpha')).toBe(
+      entries.find((entry) => entry.relative === 'alpha'),
+    );
+
+    const book = remapWorkspaceIndexEntries(
+      entries,
+      workspace,
+      path.join(workspace, 'alpha'),
+      path.join(workspace, 'alpha-renamed'),
+    );
+    const renamed = book.find((entry) => entry.relative === 'alpha-renamed');
+    expect(renamed).toEqual({
+      path: path.join(workspace, 'alpha-renamed'),
+      relative: 'alpha-renamed',
+      name: 'alpha-renamed',
+    });
+  });
 });
 
 /** 轮询服务状态，超时抛错：测试只等信号，不睡固定时长。 */
@@ -116,6 +156,30 @@ describe('createWorkspaceIndexService', () => {
     await waitForStatus(service, 'ready');
     service.setRoot(null);
     expect(service.getState()).toMatchObject({ path: null, status: 'idle', entries: [] });
+    service.close();
+  });
+
+  it('renamePath：已缓存条目立刻改到新路径并通知', async () => {
+    const summaries: string[] = [];
+    const service = createWorkspaceIndexService({
+      onChanged: (summary) => summaries.push(`${summary.status}:${summary.path ?? ''}`),
+      debounceMs: 5,
+    });
+    service.setRoot(workspace);
+    await waitForStatus(service, 'ready');
+    const before = summaries.length;
+    service.renamePath(path.join(workspace, 'nested'), path.join(workspace, 'moved'));
+    expect(summaries.length).toBe(before + 1);
+    const state = service.getState();
+    expect(state.status).toBe('ready');
+    expect(state.entries.map((entry) => entry.relative).sort()).toEqual([
+      'alpha',
+      'moved/beta',
+      'moved/deep/gamma',
+    ]);
+    expect(state.entries.find((entry) => entry.relative === 'moved/beta')?.path).toBe(
+      path.join(workspace, 'moved', 'beta'),
+    );
     service.close();
   });
 });
