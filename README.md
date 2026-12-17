@@ -10,9 +10,10 @@
 > CRLF / BOM / 未触碰的行逐字节保留）。撤销 / 重做走主进程唯一快照栈（`Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z` / `Ctrl/Cmd+Y`），
 > 单元格值、粘贴、样式、隐藏、宽高、行列增删、末尾加行与 sheet 新建 / 改名 / 删除都能撤回，保存不清历史。
 >
-> 当前版本 **`0.1.0-alpha.1`，尚未发布**。发版管线已经就绪：推 `v*` tag 会由 `release.yml` 建一个
+> 当前版本 **`0.1.0-alpha.1`，已于 2026-12-18 发布**（[`v0.1.0-alpha.1`](https://github.com/cholf5/sheetdown/releases/tag/v0.1.0-alpha.1)，
+> 标为 pre-release）。发版管线已经就绪：推 `v*` tag 会由 `release.yml` 建一个
 > draft Release，三个平台各自构建并用真产物跑冒烟，Windows / Linux 接上了 electron-updater。
-> 但**第一次发版还没有发生**。产物未签名、未公证（见 [ADR-007](docs/decisions.md)）；
+> 产物未签名、未公证（见 [ADR-007](docs/decisions.md)）；
 > 自动更新只支持 Windows（NSIS）与 Linux（AppImage），macOS 没有——未签名会被 Squirrel.Mac 拒绝。
 > 打包、发版与本地验证的口径见 [docs/build.md](docs/build.md)。
 >
@@ -178,7 +179,7 @@ Windows 路径请用正斜杠或 JSON 里的双反斜杠（如 `"C:/work/book"`�
 
 ## 下载与校验
 
-发布后，产物在 [GitHub Releases](https://github.com/cholf5/sheetdown/releases) 上。
+产物在 [GitHub Releases](https://github.com/cholf5/sheetdown/releases) 上；`v0.1.0-alpha.1` 已于 2026-12-18 发布。
 每个 Release 都附一份 `SHA256SUMS`。
 
 **未签名声明**：这些包没有代码签名，也没有 Apple 公证。代码开源——信得过就用 Release，

@@ -1,8 +1,8 @@
 # 打包与发版
 
-**当前版本 `0.1.0-alpha.1`，尚未发布。** 这一轮把"本机能装、能跑、能验"扩到了发版管线：
+**当前版本 `0.1.0-alpha.1`，已于 2026-12-18 发布（tag `v0.1.0-alpha.1`，pre-release）。** 这一轮把"本机能装、能跑、能验"扩到了发版管线：
 tag 会触发 `release.yml`，三个平台各自构建、用**真产物**跑冒烟，再上传到一个 draft Release；
-Windows 与 Linux 接上了 electron-updater。**第一次发版还没发生**：没有推过 tag，也没有发布过 Release。
+Windows 与 Linux 接上了 electron-updater。第一次发版已经完成：tag 已推，draft 经人工核验后已 Publish 为 pre-release。
 没有代码签名与公证（见 [ADR-007](decisions.md)），这是用户拍定的事实，不是待办。
 
 打包是可复现的动作：`npm run dist:win` 产出一个 NSIS 安装包与一个免安装 zip，
