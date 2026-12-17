@@ -331,7 +331,7 @@ describe('createUpdateController / 自动路', () => {
       version: '0.1.0-alpha.2',
       releaseNotes: '本次更新说明',
     });
-    expect(fake.calls.install).toBe(0, '下载完成只到 ready，绝不自动安装');
+    expect(fake.calls.install, '下载完成只到 ready，绝不自动安装').toBe(0);
 
     await controller.install();
     expect(fake.calls.install).toBe(1);
