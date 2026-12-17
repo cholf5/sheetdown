@@ -176,6 +176,13 @@ export const en = {
     'Saving keeps your local edits in the backup; discarding drops them before the xlsx content is written.',
   'dialog.updateDiscardButton': 'Discard Changes and Continue',
   'dialog.updateSaveButton': 'Save and Continue',
+  'dialog.restartDirtyTitle': 'Unsaved Changes',
+  'dialog.restartDirtyMessage':
+    'These tabs have unsaved changes: {list}. Save them before installing the update?',
+  'dialog.restartDirtyDetail':
+    '"Save and Restart" saves every tab first; if any save fails the installation is aborted. "Restart Without Saving" discards these changes and installs immediately.',
+  'dialog.restartDiscardButton': 'Restart Without Saving',
+  'dialog.restartSaveButton': 'Save and Restart',
 
   // ------------------------------------------------------------------ main process
   'notice.recentMissing': 'Workbook not found: {dir} (removed from the recent list)',
@@ -312,6 +319,7 @@ export const en = {
   'updateRuntime.errMacNoInstall':
     'Unsigned macOS builds do not support automatic installation: open the release page and download manually.',
   'updateRuntime.errNonHttps': 'Refusing to open a non-https URL: {url}',
+  'update.installSaveFailed': 'Saving "{title}" failed; installation aborted: {detail}',
 
   // ------------------------------------------------------------------ conflict projection
   'conflict.rowEmptySummary':
@@ -454,9 +462,17 @@ export const en = {
   'update.noteManual': 'Unsigned macOS builds require a manual download and install.',
   'update.downloading': 'Downloading {version}',
   'update.ready': 'Version {version} is ready',
-  'update.install': 'Restart and Install',
+  'update.install': 'Restart and Install Now',
   'update.noteInstall': 'It will not restart automatically; click this button to install.',
   'update.retry': 'Retry',
+  'update.notesEmpty': 'No release notes were provided for this update.',
+  'update.viewNotes': 'View Full Notes',
+  'update.notesTitle': 'Release Notes',
+  'update.notesVersion': 'Version {version}',
+  'update.copyNotes': 'Copy Notes',
+  'update.notesCopied': 'Copied',
+  'update.notesCopyFailed': 'Copy failed',
+  'update.closeNotes': 'Close',
 
   // ------------------------------------------------------------------ grid modules
   'style.errSizeInteger': 'Font size must be an integer between {min}–{max} (got {raw}).',

@@ -212,7 +212,8 @@ Get-FileHash .\Sheetdown-0.1.0-alpha.1-setup-x64.exe -Algorithm SHA256
 把结果与 `SHA256SUMS` 里对应文件的那一行比对。
 
 **自动更新**：Windows（NSIS 安装版）与 Linux（AppImage）可以在应用内检查、下载，
-由你点「重启并安装」；macOS 没有自动更新（未签名 → Squirrel.Mac 拒绝），
+由你点「立即重启安装」（有未保存改动时会先问保存 / 不保存 / 取消）；有新版时侧栏先显示更新说明摘要，
+可点「查看全文」看完整说明；macOS 没有自动更新（未签名 → Squirrel.Mac 拒绝），
 应用内的同一个入口只会打开 Release 页。免安装 zip 想用自动更新的话，请改用安装包。
 
 需要 Node 24 及以上（当前 LTS 是 26，见 `.nvmrc`）。贡献流程与规矩见 [CONTRIBUTING.md](CONTRIBUTING.md)，

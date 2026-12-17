@@ -78,6 +78,11 @@ export const IPC = {
    * `openDroppedPaths`），与 `dropOpen` 共用主进程同一个处理函数。
    */
   e2eDroppedPaths: 'sheetdown:e2e-dropped-paths',
+  /**
+   * 只给 e2e 的更新状态注入钩子：把假状态塞进同一个更新控制器（走同一条 `updateStateChanged`
+   * 推送与 `updateGetState`）。只在 `SHEETDOWN_E2E=1` 时注册 / 暴露。
+   */
+  e2eSetUpdateState: 'sheetdown:e2e-set-update-state',
   /** preload 同步取一次是否处于 e2e 模式（决定要不要暴露测试钩子）；产品里恒为 false */
   e2eMode: 'sheetdown:e2e-mode',
   /** 渲染层拉最近打开的列表（主进程当场探测每项还在不在） */
@@ -172,7 +177,7 @@ export const IPC = {
   updateCheck: 'sheetdown:update-check',
   /** 渲染层请求下载已发现的更新（只有 auto 路有） */
   updateDownload: 'sheetdown:update-download',
-  /** 渲染层请求重启并安装（只有 auto 路有；不会自动重启） */
+  /** 渲染层请求重启并安装（只有 auto 路有；主进程先过所有标签的脏闸，不会自动重启） */
   updateInstall: 'sheetdown:update-install',
   /** 渲染层请求打开 Release 页（macOS 手动路的主动作） */
   updateOpenReleasePage: 'sheetdown:update-open-release-page',
@@ -774,6 +779,11 @@ export interface SheetdownApi {
    * 同一个函数。打包产物的正常启动里这个属性不存在。
    */
   openDroppedPaths?(paths: readonly string[]): Promise<DroppedOpenOutcome>;
+  /**
+   * 只给 e2e 的更新状态注入钩子：仅 `SHEETDOWN_E2E=1` 时由 preload 暴露，把假状态塞进同一个
+   * 更新控制器（与真实状态共用推送 / 拉取渲染路径）。打包产物的正常启动里这个属性不存在。
+   */
+  __setUpdateState?(state: UpdateState): Promise<UpdateState>;
   /** 最近打开的列表（主进程当场 stat 过，`exists` 是这一刻的事实） */
   listRecent(): Promise<readonly RecentItem[]>;
   /** 点一个最近项：与「打开」完全同一条载入路径；目录不在了会移除并将其标成 `missing` */
@@ -852,7 +862,7 @@ export interface SheetdownApi {
   checkForUpdates(): Promise<UpdateState>;
   /** 下载已发现的更新（只有 Windows / Linux 的 auto 路有；macOS 会原样返回） */
   downloadUpdate(): Promise<UpdateState>;
-  /** 重启并安装已下载的更新（**用户点才走**，不会自动重启） */
+  /** 重启并安装已下载的更新（**用户点才走**；先过所有标签的脏闸，不会自动重启） */
   installUpdate(): Promise<UpdateState>;
   /** 打开 Release 页（macOS 手动路；不自动打开浏览器） */
   openUpdateReleasePage(): Promise<UpdateState>;

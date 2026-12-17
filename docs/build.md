@@ -101,15 +101,43 @@ electron-updater **只在两个平台启用**，其余平台连 updater 都不�
 
 | 平台 / 形态 | 入口 | 原因 |
 | --- | --- | --- |
-| Windows 打包版（NSIS） | 检查 → 下载 → 重启安装 | NSIS 有成熟的增量更新 |
-| Linux AppImage（`process.env.APPIMAGE` 存在） | 检查 → 下载 → 重启安装 | AppImage 可原地替换 |
+| Windows 打包版（NSIS） | 检查 → 下载 → 立即重启安装 | NSIS 有成熟的增量更新 |
+| Linux AppImage（`process.env.APPIMAGE` 存在） | 检查 → 下载 → 立即重启安装 | AppImage 可原地替换 |
 | macOS 打包版 | 检查 → **打开 Release 页** | 未签名 → Squirrel.Mac 拒绝更新，平台事实 |
 | Linux 非 AppImage（deb/rpm/解开的目录） | 没有入口 | 没有可替换的单一文件 |
 | 开发态 / 未打包 | 没有入口 | updater 在 dev 下本来就不该跑 |
 
 **不自动做任何事**：不轮询、不自动下载、不自动安装、不自动重启。侧栏的「检查更新」是唯一入口；
-每一步（检查 / 下载 / 重启安装）都由用户点。状态只有这几种：检查中、有新版本、下载中（百分比 +
+每一步（检查 / 下载 / 立即重启安装）都由用户点，自动安装也被显式关掉（`autoDownload = false`、
+`autoInstallOnAppQuit = false`）。状态只有这几种：检查中、有新版本、下载中（百分比 +
 已传 / 总量 + 速度）、已就绪、失败（可重试）；没有新版本时只留一句安静的小字。
+
+### 更新说明（release notes）
+
+- **来源**：auto 路的 `UpdateInfo.releaseNotes`（electron-updater 从 `latest.yml` / GitHub Release 拿到的
+  那段，见 `GitHubProvider`）；manual 路（macOS）取 GitHub Releases API 的 `body`。`shared/updater.ts`
+  的 `extractReleaseNotes` 统一把 `string | { version, note }[] | null` 收成纯文本或 `null`；
+  空串、全空白、`"No content."`、缺字段一律是 `null`，**绝不编造**。
+- **面板**：有新版（available / downloading / ready）时，侧栏更新面板最上方先显示摘要——取前 3 行、
+  最多 2000 字符（`summarizeReleaseNotes`；截断不拆 UTF-16 代理对），并给「查看全文」按钮。
+  全文弹窗可滚动、可复制（走主进程 `copyText` 写系统剪贴板）。
+- **无 notes**：显示「本次更新没有提供说明」（中文）/「No release notes were provided for this update.」，
+  没有「查看全文」，不拿别处的文字冒充。
+
+### 重启前脏闸
+
+点「立即重启安装」后，主进程在真正调 `quitAndInstall` **之前**检查**所有标签**（跨窗口，全部
+`WorkbookSession`）的未保存改动（`apps/desktop/src/main/install-gate.ts`，纯逻辑）：
+
+- **没有脏标签**：不弹框，直接进入安装流程；
+- **有脏标签**：原生对话框三选一——「保存并重启」/「不保存直接重启」/「取消」；弹框列出
+  每个脏标签的标题与改动数（`A（3 处）、B（1 处）`），默认按钮是保存，`Esc` / 取消是取消。
+  - 取消：不调用 `quitAndInstall`，状态保持 `ready`，磁盘零变化；
+  - 不保存直接重启：只丢掉这些标签的崩溃草稿（不写盘），随后进入安装；
+  - 保存并重启：逐个走与 `Ctrl/Cmd+S` 相同的 `runSave`（同一套 check 闸门 / 冲突检测）；
+    **任一保存失败（冲突 / 被诊断拦下 / 写盘失败 / 异常）立即中止安装**，在更新面板显示
+    `保存「<标签>」失败，安装已中止：<原因>`，不调用 `quitAndInstall`。已成功保存的标签保持已保存。
+- 闸门在等用户点框 / 等保存期间，如果更新状态已经不是 `ready`，不再继续安装。
 
 ### 元数据与打包
 
@@ -366,7 +394,8 @@ runner 默认 UTC。`verify` 与 `e2e` 的矩阵给三个平台各配一个非 U
 | macOS 下载后的 Gatekeeper 行为 | CI 刚打出来的 dmg 没有 quarantine 属性，模拟不了"用户从浏览器下载" | 文档写清实际提示与 `xattr` 绕过；不打算签名（ADR-007） |
 | macOS x64 dmg 的启动 | CI 的 `macos-latest` 是 arm64，只冒烟本机那一份；x64 的构建与 Electron 注入在 CI 里验过，但没有 Intel 机器启动它 | 真机没跑过 |
 | 真实 GitHub Release 上传 | 这一轮**没有推 tag、没有发 Release**；本地也没有对真实仓库跑 `gh release` | 工作流命令按 gh 文档写；dry_run 只验构建。第一次发版时必须人眼过一遍资产清单 |
-| electron-updater 对真实 `latest.yml` 的行为 | 需要已发布的 Release（草稿不可见），且需要安装旧版 | 状态机有单测（假 backend），打包冒烟证明 updater 能加载；真正的"检查 → 下载 → 重启"没跑过 |
+| electron-updater 对真实 `latest.yml` 的行为（含 `releaseNotes`） | 需要已发布的 Release（草稿不可见），且需要安装旧版 | 状态机有单测（假 backend），notes 提取/截断有单测，e2e 用 `SHEETDOWN_E2E` 下注入的假更新状态验证同一条渲染路径；**真实下载与安装（检查 → 下载 → 立即重启安装）没有跑过** |
+| 重启前脏闸在真实安装器上的表现 | 需要旧版已下载就绪 + 真实 `quitAndInstall`，目前没有真实 Release | 脏标签聚合、三选一分支、保存失败中止有单测；e2e 用探针断言 `quitAndInstall` 调用次数（取消 / 失败不调，放行才调）；真正重启安装 NSIS / AppImage 没跑过 |
 | Linux `latest-linux.yml` 的生成 | 本机是 Windows，没跑过 Linux 打包 | release.yml 在上传前断言它存在，缺了硬失败；第一次发版时必须人眼确认 |
 | draft → Publish 流程 | 同上，没有真实 Release | 人工步骤写清楚；`--verify-tag` 防止误建 tag |
 | 真实跨版本升级 | 需要旧版安装包 + 新版 Release + Windows/Linux 桌面 | 无。这是第一次发版后必须补的验证 |
@@ -395,6 +424,11 @@ Playwright 等不到有人点按钮，`close()` 就永远不返回，Electron �
 5. **拖放测试钩子**：`window.sheetdown.openDroppedPaths` 与主进程 `sheetdown:e2e-dropped-paths` 只在 `SHEETDOWN_E2E=1` 时暴露 / 注册
    （preload 通过 `sheetdown:e2e-mode` 同步取开关），与产品拖放通道 `openDropped` 共用主进程 `openDroppedPathsIn`；
    打包产物正常启动不暴露。设计口径见 [`docs/design/workspace.md`](design/workspace.md) §13。
+6. **更新测试钩子**：`window.sheetdown.__setUpdateState(state)` 与主进程 `sheetdown:e2e-set-update-state` 同样只在
+   `SHEETDOWN_E2E=1` 时暴露 / 注册；它把假状态塞进同一个更新控制器（走同一条 `updateStateChanged` 推送与
+   `getUpdateState`），UI 仍是真实的 `UpdatePanel`。该模式下 `update-runtime.ts` 用假后端，安装只递增主进程探针
+   `globalThis.__sheetdownUpdateProbe.quitAndInstallCalls`，不联网也不真 `quitAndInstall`。产品模式不暴露这些钩子
+   （`e2e-mode.test.mjs` 断言）。
 
 手工验证这条隔离时：不带 `SHEETDOWN_E2E` 打开应用、改一格、关窗 → 仍然弹确认；带上再重复 → 直接退出。
 

@@ -18,7 +18,7 @@
 
 ## 自动更新
 
-- **Windows（NSIS 安装版）** 与 **Linux（AppImage）**：应用内可以检查、下载，由你点「重启并安装」。
+- **Windows（NSIS 安装版）** 与 **Linux（AppImage）**：应用内可以检查、下载，由你点「立即重启安装」。
 - **macOS**：没有自动更新。未签名 → Squirrel.Mac 拒绝更新，这是平台事实；
   应用内的同一个入口只会打开本 Release 页。
 

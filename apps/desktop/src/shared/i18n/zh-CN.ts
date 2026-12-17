@@ -170,6 +170,12 @@ export const zhCN = {
     '选"保存并继续"会先把本地改动落盘（旧内容仍会进备份）；选"丢弃并继续"会先丢掉这些改动，再写入 xlsx 的内容。',
   'dialog.updateDiscardButton': '丢弃并继续',
   'dialog.updateSaveButton': '保存并继续',
+  'dialog.restartDirtyTitle': '有未保存的改动',
+  'dialog.restartDirtyMessage': '以下标签还有未保存的改动：{list}。安装新版本前要先保存吗？',
+  'dialog.restartDirtyDetail':
+    '选"保存并重启"会先保存所有标签；任一保存失败都会中止安装。选"不保存直接重启"会丢弃这些未保存的改动并立即安装。',
+  'dialog.restartDiscardButton': '不保存直接重启',
+  'dialog.restartSaveButton': '保存并重启',
 
   // ------------------------------------------------------------------ main process
   'notice.recentMissing': '找不到这个 workbook：{dir}（已从最近列表移除）',
@@ -290,6 +296,7 @@ export const zhCN = {
   'updateRuntime.errMacNoDownload': 'macOS 未签名版本不支持自动下载：请打开 Release 页手动下载。',
   'updateRuntime.errMacNoInstall': 'macOS 未签名版本不支持自动安装：请打开 Release 页手动下载。',
   'updateRuntime.errNonHttps': '拒绝打开非 https 地址：{url}',
+  'update.installSaveFailed': '保存「{title}」失败，安装已中止：{detail}',
 
   // ------------------------------------------------------------------ conflict projection
   'conflict.rowEmptySummary': '空行：这一行还在（文件里有一个行终符），只是内容为空',
@@ -421,9 +428,17 @@ export const zhCN = {
   'update.noteManual': 'macOS 未签名版本需要手动下载安装。',
   'update.downloading': '正在下载 {version}',
   'update.ready': '新版本 {version} 已就绪',
-  'update.install': '重启并安装',
+  'update.install': '立即重启安装',
   'update.noteInstall': '不会自动重启；点这个按钮才会安装。',
   'update.retry': '重试',
+  'update.notesEmpty': '本次更新没有提供说明',
+  'update.viewNotes': '查看全文',
+  'update.notesTitle': '更新说明',
+  'update.notesVersion': '版本 {version}',
+  'update.copyNotes': '复制全文',
+  'update.notesCopied': '已复制',
+  'update.notesCopyFailed': '复制失败',
+  'update.closeNotes': '关闭',
 
   // ------------------------------------------------------------------ grid modules
   'style.errSizeInteger': '字号必须是 {min}–{max} 的整数（收到 {raw}）。',

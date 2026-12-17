@@ -47,6 +47,12 @@ export interface Dialogs {
    * `save` = 先存再更新；`discard` = 丢弃未保存改动继续；`cancel` = 什么都不做。
    */
   confirmUpdateDirty(parent: BrowserWindow | null, message: string): 'save' | 'discard' | 'cancel';
+  /**
+   * 点「立即重启安装」时还有标签脏着：三选一。
+   *
+   * `save` = 保存并重启；`discard` = 不保存直接重启；`cancel` = 取消安装。
+   */
+  confirmRestartDirty(parent: BrowserWindow | null, message: string): 'save' | 'discard' | 'cancel';
 }
 
 // 对话框的文字在每次弹出时按当前界面语言现取：菜单里切了语言，下一次弹框就是新语言。
@@ -226,6 +232,30 @@ export function createDialogs(): Dialogs {
           t('common.cancel'),
           t('dialog.updateDiscardButton'),
           t('dialog.updateSaveButton'),
+        ],
+        defaultId: 2,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (choice === 2) return 'save';
+      if (choice === 1) return 'discard';
+      return 'cancel';
+    },
+
+    confirmRestartDirty(
+      parent: BrowserWindow | null,
+      message: string,
+    ): 'save' | 'discard' | 'cancel' {
+      // 按钮顺序固定：取消 / 不保存直接重启 / 保存并重启。默认落在保存，误按回车不丢改动。
+      const choice = ask(parent, {
+        type: 'warning',
+        title: t('dialog.restartDirtyTitle'),
+        message,
+        detail: t('dialog.restartDirtyDetail'),
+        buttons: [
+          t('common.cancel'),
+          t('dialog.restartDiscardButton'),
+          t('dialog.restartSaveButton'),
         ],
         defaultId: 2,
         cancelId: 0,

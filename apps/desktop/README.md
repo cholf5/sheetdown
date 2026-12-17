@@ -18,9 +18,10 @@ apps/desktop/
   src/main/export-xlsx.ts   # 导出的非 UI 部分：目标路径建议、check 闸门、快照 → xlsx 字节
   src/main/updater.ts       # 更新状态机 + 平台门（不 import electron、不发网络；单测在这里）
   src/main/update-runtime.ts# electron-updater / GitHub API / shell.openExternal 的接线
+  src/main/install-gate.ts  # 重启前脏闸：所有标签的未保存改动 → 三选一 / 保存失败中止（纯逻辑）
   src/preload/index.ts      # contextBridge 暴露的全部能力
   src/shared/ipc.ts         # IPC 频道与纯 JSON 快照类型（渲染层也 import 这一份）
-  src/shared/updater.ts     # 更新状态类型（主进程与渲染层共用）
+  src/shared/updater.ts     # 更新状态类型 + release notes 提取 / 摘要（主进程与渲染层共用）
   src/shared/commands.ts    # 命令注册表的元数据（id / title / shortcut / enabled）
   e2e/                      # Playwright + Electron 的 e2e 与它现造的 fixture；packaged.test.mjs 跑打包产物
   electron-builder.yml      # 打包配置：白名单 files、asar、NSIS / dmg / AppImage
@@ -31,8 +32,9 @@ apps/desktop/
 
 - **Storage**：直接复用 `@sheetdown/workbook` 的 `createFileSystemStorage()`，不另写一套 fs 实现。
   它是唯一碰盘的地方（原子替换已在包内实现）。
-- **Dialogs**：八个方法——五个选择框（新建 workbook 的位置、打开目录、xlsx 文件、导入父目录、
-  导出目标）与三个确认框（丢弃改动、先保存再导出、覆盖已存在文件）。新建 workbook 的对话框是
+- **Dialogs**：集中所有选择框（新建 workbook 的位置、打开目录 / 工作区、xlsx 文件、导入父目录、
+  导出目标）与确认框（丢弃改动、先保存再导出、覆盖已存在文件、导入更新脏三选、重启安装脏三选）。
+  新建 workbook 的对话框是
   "另存为"式（默认 `untitled`，**不设 filters**：workbook 是目录，不是文件）。删除 sheet 的确认框
   是渲染层的模态框，不走这里。确认框走**同步**的 `dialog.showMessageBoxSync`
   （关窗必须在同一个 tick 里决定拦不拦）。e2e 在主进程里把它们换掉，业务代码没有为测试长分支。
@@ -69,8 +71,9 @@ preload 只暴露下面这些方法（`window.sheetdown`）与订阅，没有 `i
 | `getUpdateState()` | invoke | 当前更新状态（窗口挂载时拉一次） |
 | `checkForUpdates()` | invoke | 检查更新（检查中 / 下载中重复点不会发第二个请求） |
 | `downloadUpdate()` | invoke | 下载已发现的更新（只有 Windows / Linux 的 auto 路有） |
-| `installUpdate()` | invoke | 重启并安装（**用户点才走**，不自动重启） |
+| `installUpdate()` | invoke | 立即重启安装：主进程先过所有标签的脏闸（三选一，保存失败中止），**用户点才走**，不自动重启 |
 | `openUpdateReleasePage()` | invoke | 打开 Release 页（macOS 手动路） |
+| `__setUpdateState(state)` | invoke | **仅 e2e（`SHEETDOWN_E2E=1`）**：把假状态注入同一个更新控制器；产品模式不暴露 |
 | `getSettings()` | invoke | 设置页的事实：`{ autoSave, theme, locale, version }`（工作区仍走 `getWorkspace()`） |
 | `setAutoSave(enabled)` | invoke | 自动保存立即生效、重建菜单、原子写 `settings.json`；返回新事实 |
 | `setTheme(theme)` | invoke | 与菜单同一条路径（重建菜单 + 推给所有窗口 + 落盘）；返回新事实 |
@@ -83,7 +86,7 @@ preload 只暴露下面这些方法（`window.sheetdown`）与订阅，没有 `i
 | `onUpdateStateChanged(cb)` | 推送 | 检查中 / 有新版 / 下载进度 / 就绪 / 失败 / 无新版 |
 
 频道名见 `src/shared/ipc.ts`（`sheetdown:get-tabs` / `:switch-tab` / `:close-tab` / `:get-snapshot` /
-`:new-workbook` / `:open` / `:drop-open` / `:e2e-dropped-paths` / `:e2e-mode` / `:reload` / `:apply` / `:undo` / `:redo` / `:save` / `:review` /
+`:new-workbook` / `:open` / `:drop-open` / `:e2e-dropped-paths` / `:e2e-set-update-state` / `:e2e-mode` / `:reload` / `:apply` / `:undo` / `:redo` / `:save` / `:review` /
 `:import-xlsx` / `:import-confirm` / `:import-report` / `:export-xlsx` / `:tabs-changed` /
 `:snapshot-changed` / `:notice` / `:import-plan` / `:save-conflict` / `:update-get-state` /
 `:update-check` / `:update-download` / `:update-install` / `:update-open-release-page` /
@@ -151,12 +154,20 @@ macOS 一次产 **arm64 + x64** 两份 dmg：`electronDist` 只指向当前机�
 
 `src/main/updater.ts` 是纯状态机与平台门（单测在这里，不依赖网络）；`src/main/update-runtime.ts`
 才接 electron-updater / GitHub API / `shell.openExternal`。主进程是唯一持有者，渲染层只发
-`sheetdown:update-*` 命令、看推送状态。
+`sheetdown:update-*` 命令、看推送状态。`src/shared/updater.ts` 放 release notes 的提取与摘要
+（前 3 行、最多 2000 字符；空 / 缺失一律 `null`，界面显示「本次更新没有提供说明」，不编造）。
 
-- Windows（NSIS）与 Linux（AppImage，且 `APPIMAGE` 存在）：检查 → 下载（带进度）→ 用户点「重启并安装」。
-- macOS：不启用 electron-updater（未签名 → Squirrel.Mac 拒绝）；检查到新版只打开 Release 页。
+- Windows（NSIS）与 Linux（AppImage，且 `APPIMAGE` 存在）：检查 → 下载（带进度）→ 用户点「立即重启安装」。
+- 有新版时侧栏面板最上方先显示更新说明摘要与「查看全文」；全文弹窗可滚动、可复制。
+- 「立即重启安装」前有主进程脏闸（`src/main/install-gate.ts`）：检查**所有标签**（跨窗口）的未保存改动，
+  有三选一「保存并重启 / 不保存直接重启 / 取消」；任一保存失败立即中止安装并在面板说明原因。
+  没有脏标签则直接进入安装流程；不会自动重启。
+- macOS：不启用 electron-updater（未签名 → Squirrel.Mac 拒绝）；检查到新版只打开 Release 页
+  （notes 取 GitHub Releases API 的 `body`）。
 - 开发态 / 未打包 / 非 AppImage 的 Linux：没有入口，渲染层显示一句原因。
-- 不自动检查、不自动下载、不自动重启。
+- 不自动检查、不自动下载、不自动安装（`autoDownload = false` / `autoInstallOnAppQuit = false`）、不自动重启。
+- 真实下载与安装尚未在真实 Release 上验证（暂不发版）；e2e 在 `SHEETDOWN_E2E=1` 下用
+  `__setUpdateState` 注入假状态、用探针断言 `quitAndInstall` 调用次数。详见 [docs/build.md](../../docs/build.md)。
 
 ## 手动验证
 
@@ -182,6 +193,8 @@ macOS 一次产 **arm64 + x64** 两份 dmg：`electronDist` 只指向当前机�
     拖到 5px 会被钳到 12px；拖动中按 `Esc` 松手，宽度回到原值且什么都不写。行高同理（行号下边线）。
 14. 侧栏里的更新入口：`npm run dev` 下应显示「开发版不检查更新」；打包后的 Windows 安装版
     应显示「检查更新」。点它需要网络与一个**已发布**的 Release，才算真的验过（这一轮没有）。
+    更新说明（摘要 / 查看全文 / 无说明提示）与「立即重启安装」前的脏闸三选一、保存失败中止
+    由单测与 e2e（`SHEETDOWN_E2E=1` 注入假状态）覆盖；真实下载与安装仍未验。
 15. 空状态点「新建 workbook…」或 `Ctrl/Cmd+N` → 选一个不存在的目录名（默认 `untitled`）→
     窗口换成新 workbook、提示"还没有表"；磁盘上只有 `index.sd`（内容 `version = 2`）。
     再试一次选一个非空目录 → 明确报错、那个目录一个字节都不动。

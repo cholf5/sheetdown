@@ -94,6 +94,12 @@ test('产品模式（不带 SHEETDOWN_E2E）：脏窗口关窗仍然弹确认，
     'undefined',
     '产品模式不应暴露 openDroppedPaths 测试钩子',
   );
+  // 更新状态注入钩子同样只属于 e2e。
+  assert.equal(
+    await page.evaluate(() => typeof window.sheetdown.__setUpdateState),
+    'undefined',
+    '产品模式不应暴露 __setUpdateState 测试钩子',
+  );
   await openFixture(app, page, fixture.dir);
   await makeDirty(page);
 
@@ -116,6 +122,11 @@ test('e2e 模式（SHEETDOWN_E2E=1）：脏窗口直接退出，不弹确认', a
     await page.evaluate(() => typeof window.sheetdown.openDroppedPaths),
     'function',
     'e2e 模式应暴露 openDroppedPaths 测试钩子',
+  );
+  assert.equal(
+    await page.evaluate(() => typeof window.sheetdown.__setUpdateState),
+    'function',
+    'e2e 模式应暴露 __setUpdateState 测试钩子',
   );
   await openFixture(app, page, fixture.dir);
   await makeDirty(page);

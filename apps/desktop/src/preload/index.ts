@@ -259,8 +259,9 @@ const api: SheetdownApi = {
 };
 
 /**
- * e2e 专用的拖放钩子：只有主进程确认 `SHEETDOWN_E2E=1` 时才挂到 `window.sheetdown` 上。
- * 打包产物正常启动时这个属性不存在；主进程也只在同一开关下注册对应 IPC（见 main/index.ts）。
+ * e2e 专用的拖放 / 更新状态钩子：只有主进程确认 `SHEETDOWN_E2E=1` 时才挂到 `window.sheetdown` 上。
+ * 打包产物正常启动时这些属性不存在；主进程也只在同一开关下注册对应 IPC（见 main/index.ts、
+ * update-runtime.ts）。
  */
 const e2e = ipcRenderer.sendSync(IPC.e2eMode) === true;
 const exposed: SheetdownApi = {
@@ -269,6 +270,8 @@ const exposed: SheetdownApi = {
     ? {
         openDroppedPaths: (paths: readonly string[]) =>
           ipcRenderer.invoke(IPC.e2eDroppedPaths, paths) as Promise<DroppedOpenOutcome>,
+        __setUpdateState: (state: UpdateState) =>
+          ipcRenderer.invoke(IPC.e2eSetUpdateState, state) as Promise<UpdateState>,
       }
     : {}),
 };

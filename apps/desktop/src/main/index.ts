@@ -123,6 +123,7 @@ import { checkBlockedMessage, exportBytesFromSnapshot, suggestedXlsxPath } from 
 import { createExternalWatchManager, externalBranchFor } from './external-watch.js';
 import { confirmImportUpdate, previewImportUpdate, targetHasIndex } from './import-update.js';
 import { defaultDirectoryName, directoryNameProblem, importXlsxToWorkbook } from './import-xlsx.js';
+import { runInstallGate } from './install-gate.js';
 import { CreateWorkbookError, createWorkbookDir, DEFAULT_WORKBOOK_NAME } from './new-workbook.js';
 import {
   createRecentStore,
@@ -146,6 +147,7 @@ import {
 } from './session.js';
 import { createSettingsStore, SETTINGS_FILE_NAME } from './settings.js';
 import { createUpdateRuntime, registerUpdaterIpc } from './update-runtime.js';
+import type { InstallGateDecision } from './updater.js';
 import { createWorkspaceService, isWorkbookDir, workspaceKey } from './workspace.js';
 import { createWorkspaceIndexService } from './workspace-index.js';
 import {
@@ -1397,6 +1399,52 @@ async function runSave(
     win.webContents.send(IPC.saveConflict, outcome.conflict);
   }
   return outcome;
+}
+
+/**
+ * 「立即重启安装」前的脏闸：**所有标签**（跨窗口）里的未保存改动 → 三选一。
+ *
+ * 选保存就逐个走 `runSave`（同一个保存闸门 / 冲突检测）；任一失败立即中止并把原因带回面板。
+ * 选不保存直接重启只删掉这些标签的崩溃草稿（与关窗 / 关标签丢弃同口径），绝不写盘。
+ */
+async function beforeInstallGate(): Promise<InstallGateDecision> {
+  const result = await runInstallGate({
+    tabs: () =>
+      [...sessions.entries()].map(([id, session]) => ({
+        id,
+        title: session.payload.title,
+        dirtyCount: session.payload.dirty.length,
+      })),
+    confirm: (dirty) => {
+      const list = dirty
+        .map((tab) => t('dialog.dirtyTabList', { title: tab.title, count: tab.dirtyCount }))
+        .join(t('common.listSep'));
+      return dialogs.confirmRestartDirty(
+        BrowserWindow.getFocusedWindow(),
+        t('dialog.restartDirtyMessage', { list }),
+      );
+    },
+    save: async (tab) => {
+      const outcome = await runSave(tab.id);
+      if (outcome.status === 'ok') return { ok: true };
+      return { ok: false, message: outcome.message };
+    },
+    discard: (tab) => {
+      const session = sessions.get(tab.id);
+      if (session !== undefined) drafts.forget(session);
+    },
+  });
+  if (result.status === 'canceled') return { kind: 'cancel' };
+  if (result.status === 'failed') {
+    return {
+      kind: 'failed',
+      message: t('update.installSaveFailed', {
+        title: result.tab.title,
+        detail: result.message,
+      }),
+    };
+  }
+  return { kind: 'proceed' };
 }
 
 /** 撤销 / 重做一步：主进程唯一栈 → Document 快照恢复 → 推新快照。 */
@@ -2954,7 +3002,8 @@ void app.whenReady().then(async () => {
   });
   installApplicationMenu();
   // 更新是主进程独占的：渲染层只发命令、看状态，没有 require electron-updater 的入口。
-  registerUpdaterIpc(createUpdateRuntime(app.getVersion()));
+  // 安装前的脏闸检查所有标签的未保存改动；取消 / 保存失败都不会调 quitAndInstall。
+  registerUpdaterIpc(createUpdateRuntime(app.getVersion(), { beforeInstall: beforeInstallGate }));
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
