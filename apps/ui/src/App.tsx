@@ -744,20 +744,29 @@ export function App(): JSX.Element {
   const shortcutsOpenRef = useRef(false);
   shortcutsOpenRef.current = shortcutsOpen;
 
+  /** 归还网格焦点的请求序号：每次关浮层 +1，由下面那条 effect 在 React 提交之后执行。 */
+  const [focusRestoreNonce, setFocusRestoreNonce] = useState(0);
+
   /**
    * 关掉网格浮层后把键盘焦点还给网格：所有浮层共用这一条归还路径。
    *
-   * 用 `setTimeout 0` 等 React 先把浮层卸掉：否则焦点还停在马上要移除的输入框 / 按钮上，
-   * 卸掉时浏览器会把它丢给 body。下一轮若已经弹出另一个模态（例如审阅里点保存撞上冲突），
-   * 焦点属于新模态，这里不抢。网格还在挂载 / 重建时由适配器按帧等到真正的表画布出现；
-   * 没有网格（欢迎页）时什么都不做（body 是允许的落点）。
+   * 不在这里直接聚焦，而是记一次请求、交给 `useEffect` 在**这次关闭的 React 提交之后**执行：
+   * 否则焦点还停在马上要移除的输入框 / 按钮上，卸掉时浏览器会把它丢给 body。以前用
+   * `setTimeout 0` 赌提交比定时器先跑——慢机器上定时器偶尔先醒，看见“模态还在 DOM 里”
+   * 就提前放弃，随后对话框卸掉时焦点落到 body（macOS CI 上冲突调和关面板后偶发）。
+   * 下一轮若已经弹出另一个模态（例如审阅里点保存撞上冲突），提交时 DOM 里仍有模态，不抢焦点。
+   * 网格还在挂载 / 重建时由适配器按帧等到真正的表画布出现；没有网格（欢迎页）时什么都不做
+   * （body 是允许的落点）。
    */
   const restoreGridFocus = useCallback((): void => {
-    window.setTimeout(() => {
-      if (document.querySelector('[role="dialog"][aria-modal="true"]') !== null) return;
-      adapterRef.current?.focusGrid();
-    }, 0);
+    setFocusRestoreNonce((current) => current + 1);
   }, []);
+
+  useEffect(() => {
+    if (focusRestoreNonce === 0) return;
+    if (document.querySelector('[role="dialog"][aria-modal="true"]') !== null) return;
+    adapterRef.current?.focusGrid();
+  }, [focusRestoreNonce]);
 
   /**
    * 打开快速打开浮层。没有工作区时**不弹空面板**：在状态栏说一句"先打开工作区"。

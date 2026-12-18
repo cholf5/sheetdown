@@ -64,19 +64,24 @@ Univer 给**每个文档渲染单元**都挂一块 `data-u-comp="render-canvas"`
 
 ### 2.2 `restoreGridFocus()`
 
-`App.tsx` 里所有浮层的关闭回调共用它：
+`App.tsx` 里所有浮层的关闭回调共用它：请求序号 +1，由一条 `useEffect` 在这次关闭的 React 提交之后执行。
 
 ```
 restoreGridFocus() {
-  setTimeout(() => {
-    if (document.querySelector('[role="dialog"][aria-modal="true"]') !== null) return; // 新模态已开
-    adapterRef.current?.focusGrid();
-  }, 0);
+  setFocusRestoreNonce((current) => current + 1);
 }
+
+useEffect(() => {
+  if (focusRestoreNonce === 0) return;
+  if (document.querySelector('[role="dialog"][aria-modal="true"]') !== null) return; // 新模态已开
+  adapterRef.current?.focusGrid();
+}, [focusRestoreNonce]);
 ```
 
-- `setTimeout 0`：让 React 先把浮层卸掉，否则焦点还停在马上要移除的输入框 / 按钮上，卸掉时浏览器
-  会把它丢给 `body`。
+- 放在 `useEffect` 里：React 已经把浮层从 DOM 卸掉之后才聚焦，否则焦点还停在马上要移除的
+  输入框 / 按钮上，卸掉时浏览器会把它丢给 `body`。不用 `setTimeout 0` 赌提交时机——慢机器上
+  定时器偶尔先醒，看到模态还在就提前放弃，随后对话框卸掉时焦点落到 `body`（macOS CI 上
+  冲突调和后偶发）。
 - 检查模态：审阅里点「保存」撞上冲突时，冲突面板可能紧接着出现；这时焦点属于新模态，不抢。
 - 没有网格（欢迎页）：`adapterRef.current === null`，什么都不做，`body` 是允许的落点。
 
