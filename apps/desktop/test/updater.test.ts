@@ -288,7 +288,7 @@ describe('createUpdateController / 自动路', () => {
     const fake = fakeBackend({
       check: async () => ({
         version: '0.1.0-alpha.2',
-        releaseUrl: 'https://github.com/cholf5/sheetdown/releases/tag/v0.1.0-alpha.2',
+        releaseUrl: 'https://github.com/sheetdown/sheetdown/releases/tag/v0.1.0-alpha.2',
         releaseNotes: '本次更新说明',
       }),
     });
@@ -300,7 +300,7 @@ describe('createUpdateController / 自动路', () => {
       kind: 'available',
       mode: 'auto',
       version: '0.1.0-alpha.2',
-      releaseUrl: 'https://github.com/cholf5/sheetdown/releases/tag/v0.1.0-alpha.2',
+      releaseUrl: 'https://github.com/sheetdown/sheetdown/releases/tag/v0.1.0-alpha.2',
       releaseNotes: '本次更新说明',
     });
     expect(states.map((state) => state.kind)).toEqual(['checking', 'available']);
@@ -573,7 +573,7 @@ describe('createUpdateController / macOS 手动路', () => {
     const fake = fakeBackend({
       check: async () => ({
         version: '0.1.0-alpha.2',
-        releaseUrl: 'https://github.com/cholf5/sheetdown/releases/tag/v0.1.0-alpha.2',
+        releaseUrl: 'https://github.com/sheetdown/sheetdown/releases/tag/v0.1.0-alpha.2',
         releaseNotes: 'Release 正文',
       }),
     });
@@ -592,7 +592,7 @@ describe('createUpdateController / macOS 手动路', () => {
     expect(controller.state()).toMatchObject({ kind: 'available', mode: 'manual' });
 
     await controller.openReleasePage();
-    expect(opened).toEqual(['https://github.com/cholf5/sheetdown/releases/tag/v0.1.0-alpha.2']);
+    expect(opened).toEqual(['https://github.com/sheetdown/sheetdown/releases/tag/v0.1.0-alpha.2']);
     expect(controller.state()).toMatchObject({ kind: 'available', mode: 'manual' });
   });
 

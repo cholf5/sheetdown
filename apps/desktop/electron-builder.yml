@@ -80,6 +80,6 @@ appImage:
 # `releaseType: draft` 是防御：万一有人绕过工作流直接 `--publish`，也只会落成草稿。
 publish:
   - provider: github
-    owner: cholf5
+    owner: sheetdown
     repo: sheetdown
     releaseType: draft

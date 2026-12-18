@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { closeApp, launchApp } from './app.mjs';
 import { createFixtureWorkbook } from './fixture.mjs';
 import { waitForGridFocus } from './focus.mjs';
+import { pressShortcut } from './shortcuts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, '..');
@@ -137,7 +138,7 @@ test('设置页：切自动保存写 settings.json，重开应用仍保持', asy
   });
   app = launched.app;
   const reopened = launched.page;
-  await reopened.keyboard.press('Control+Comma');
+  await pressShortcut(reopened, ',');
   await reopened.getByTestId('settings-dialog').waitFor({ timeout: 15_000 });
   await reopened.waitForFunction(
     () => document.querySelector('[data-testid="settings-auto-save"]')?.checked === true,
@@ -271,8 +272,8 @@ test('Esc 关掉设置 / 快捷键浮层后，焦点回网格可以继续打字'
   });
   await page.keyboard.press('Escape');
 
-  // 设置页：Ctrl+, 打开 → Esc → 同样能接着打字。
-  await page.keyboard.press('Control+Comma');
+  // 设置页：Ctrl/Cmd+, 打开 → Esc → 同样能接着打字。
+  await pressShortcut(page, ',');
   await page.getByTestId('settings-dialog').waitFor({ timeout: 15_000 });
   await page.keyboard.press('Escape');
   await page.getByTestId('settings-dialog').waitFor({ state: 'detached', timeout: 10_000 });

@@ -142,6 +142,26 @@ export interface GridDraft {
 export const DEFAULT_DRAFT_ROWS = 0;
 export const DEFAULT_DRAFT_COLUMNS = 0;
 
+/**
+ * 当前活动 sheet 的投影；当前快照里没有这张表时返回 `null`，不抛错。
+ *
+ * 切标签时 `tabsChanged`（恢复新标签的活动 sheet / 草稿宽度）与 `snapshotChanged`（新标签快照）
+ * 是两条独立推送，React 可能在两者之间先渲染一帧：那一帧里 `activeSheet` 已经是新标签的、
+ * `snapshot` 还是旧标签的。旧快照里不一定有这张表（例如从一个刚新建、还没有表的 workbook
+ * 切回别的标签），渲染期调用 `toGrid` 会直接抛 `snapshotMissingSheet` 把整棵树卸掉。
+ * 这里返回 `null` 让界面只是一帧没有网格，等新快照落地再投影；`applyTabSnapshot` 随后会把
+ * 失效的 `activeSheet` 修正到新快照的真实表上。
+ */
+export function gridForActiveSheet(
+  source: GridSource,
+  sheet: string | null,
+  draft: GridDraft = {},
+): Grid | null {
+  if (sheet === null) return null;
+  if (!source.sheets.some((candidate) => candidate.dir === sheet)) return null;
+  return toGrid(source, sheet, draft);
+}
+
 export function toGrid(source: GridSource, sheet: string, draft: GridDraft = {}): Grid {
   const found = source.sheets.find((candidate) => candidate.dir === sheet);
   if (found === undefined) {

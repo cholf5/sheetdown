@@ -15,6 +15,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { closeApp, launchApp } from './app.mjs';
 import { createStyleFixtureWorkbook } from './fixture.mjs';
+import { pressShortcut } from './shortcuts.mjs';
 
 const THEME_HINT = '深色模式不改表格颜色，屏幕色就是文件色。';
 
@@ -177,7 +178,7 @@ test('切到 dark：侧栏 / 状态栏变暗，设置页与菜单单选同步', 
   assert.ok(rgbBrightness(light.sidebarBg) > 200, `光色侧栏应该是浅色：${light.sidebarBg}`);
   assert.ok(rgbBrightness(light.statusbarBg) > 200, `光色状态栏应该是浅色：${light.statusbarBg}`);
 
-  await page.keyboard.press('Control+Comma');
+  await pressShortcut(page, ',');
   await page.getByTestId('settings-dialog').waitFor({ timeout: 15_000 });
   assert.equal(await page.getByTestId('settings-theme-system').isChecked(), true);
   assert.equal(await page.getByTestId('settings-theme-hint').innerText(), THEME_HINT);
@@ -334,7 +335,7 @@ test('重开应用主题保持：settings.json 记住 dark，首屏就是深色'
   assert.ok(rgbBrightness(shell.sidebarBg) < 80, `重开后侧栏应该保持深色：${shell.sidebarBg}`);
   await waitForMenu(app, (menu) => menu.dark === true && menu.system === false);
 
-  await reopened.keyboard.press('Control+Comma');
+  await pressShortcut(reopened, ',');
   await reopened.getByTestId('settings-dialog').waitFor({ timeout: 15_000 });
   await reopened.waitForFunction(
     () => document.querySelector('[data-testid="settings-theme-dark"]')?.checked === true,

@@ -117,7 +117,7 @@ import {
   freezeTransactionForValues,
 } from './grid-freeze';
 import { GRID_MENU_SECTIONS, gridMenuItemEnabled } from './grid-menu';
-import { type Grid, sheetTitle, toGrid } from './grid-projection';
+import { type Grid, gridForActiveSheet, sheetTitle, toGrid } from './grid-projection';
 import { type ResizeRequest, resizeTransactionForCommand } from './grid-resize';
 import {
   rowCountArgument,
@@ -3297,10 +3297,12 @@ export function App(): JSX.Element {
         : { dir: workbookDir ?? '', sheets: sheetList, styles: styleMap },
     [sheetList, styleMap, workbookDir],
   );
+  // 切标签时 tabsChanged 先于 snapshotChanged 到达：中间帧里 activeSheet 可能属于新标签、
+  // 快照还是旧的（旧快照里未必有这张表）。缺表时给 null，不把渲染抛崩（见 gridForActiveSheet）。
   const grid = useMemo(
     () =>
-      gridSource !== null && activeSheet !== null
-        ? toGrid(gridSource, activeSheet, { columns: draftOfActive + 1 })
+      gridSource !== null
+        ? gridForActiveSheet(gridSource, activeSheet, { columns: draftOfActive + 1 })
         : null,
     [gridSource, activeSheet, draftOfActive],
   );

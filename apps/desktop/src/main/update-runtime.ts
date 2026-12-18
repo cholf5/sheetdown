@@ -27,8 +27,8 @@ import {
 } from './updater.js';
 
 /** 所有手动路都落到这一页；electron-builder 的 GitHub provider 会自己找 release 资产。 */
-export const RELEASES_PAGE = 'https://github.com/cholf5/sheetdown/releases/latest';
-const RELEASES_API = 'https://api.github.com/repos/cholf5/sheetdown/releases?per_page=30';
+export const RELEASES_PAGE = 'https://github.com/sheetdown/sheetdown/releases/latest';
+const RELEASES_API = 'https://api.github.com/repos/sheetdown/sheetdown/releases?per_page=30';
 
 export interface UpdateRuntime {
   readonly controller: UpdateController;
@@ -149,7 +149,7 @@ interface LatestRelease {
 function releaseUrlOf(value: unknown): string {
   if (
     typeof value === 'string' &&
-    value.startsWith('https://github.com/cholf5/sheetdown/releases/')
+    value.startsWith('https://github.com/sheetdown/sheetdown/releases/')
   ) {
     return value;
   }

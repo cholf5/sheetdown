@@ -18,6 +18,7 @@ import { launchApp } from './app.mjs';
 import { createFixtureWorkbook, createSheetManageFixtureWorkbook } from './fixture.mjs';
 import { waitForGridFocus } from './focus.mjs';
 import { pressShortcut } from './shortcuts.mjs';
+import { waitForWorkbookTitle } from './wait.mjs';
 
 async function openFixture(app, page, dir) {
   await app.evaluate(({ dialog }, target) => {
@@ -332,14 +333,8 @@ test('有未保存改动时新建：开新标签，原标签与它的改动原�
   // 快捷键走命令注册表；即便被原生菜单接走，也是同一个 newWorkbook 函数。
   await pressShortcut(page, 'n');
   await page.getByTestId('tab-second-book').waitFor({ timeout: 30_000 });
-  await page.waitForFunction(
-    () =>
-      document
-        .querySelector('[data-testid="workbook-title"]')
-        ?.textContent?.includes('second-book'),
-    null,
-    { timeout: 15_000 },
-  );
+  // 标签栏（tabsChanged）先于活动快照（snapshotChanged）到达：等标题真的换成第二本。
+  await waitForWorkbookTitle(page, 'second-book');
 
   // 新建开的是**标签**：不弹 dirty 确认框、原标签原样留着、原工作簿磁盘不动。
   assert.equal(await app.evaluate(() => globalThis.__confirmCalls), 0, '新建不再需要 dirty 确认框');
@@ -350,15 +345,10 @@ test('有未保存改动时新建：开新标签，原标签与它的改动原�
   assert.equal(app.windows().length, 1, '新建开的是标签，不是窗口');
 
   // 切回原标签：未保存的值还在，脏标记也在。
+  // 标签切换先恢复视图（tabsChanged）再换快照（snapshotChanged）：从空 workbook 切回活动表是 items
+  // 的标签时，中间帧的旧快照里没有 items——渲染必须容忍这一帧（回归：gridForActiveSheet）。
   await page.getByTestId('tab-fixture-book').click();
-  await page.waitForFunction(
-    () =>
-      document
-        .querySelector('[data-testid="workbook-title"]')
-        ?.textContent?.includes('fixture-book'),
-    null,
-    { timeout: 15_000 },
-  );
+  await waitForWorkbookTitle(page, 'fixture-book');
   assert.equal(await page.evaluate(() => window.sheetdownProbe.cell('A2')), 'goblin-X');
   assert.equal(await page.getByTestId('dirty-badge').innerText(), '未保存 1 处');
 

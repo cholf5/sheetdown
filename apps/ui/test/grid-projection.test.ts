@@ -6,7 +6,13 @@ import {
   textCell,
 } from '@sheetdown/model';
 import { describe, expect, it } from 'vitest';
-import { engineValueKind, type GridSource, sheetTitle, toGrid } from '../src/grid-projection';
+import {
+  engineValueKind,
+  type GridSource,
+  gridForActiveSheet,
+  sheetTitle,
+  toGrid,
+} from '../src/grid-projection';
 
 function sheet(overrides: Partial<SheetSnapshot> & { dir: string }): SheetSnapshot {
   return {
@@ -184,6 +190,22 @@ describe('toGrid', () => {
 
   it('快照里没有这张表就抛（调用方拿错了 sheet 名，不该静默画空）', () => {
     expect(() => toGrid(source, 'missing')).toThrow(/没有 sheet/);
+  });
+
+  describe('gridForActiveSheet：切标签中间帧里旧快照缺这张表时不炸', () => {
+    it('有这张表：与 toGrid 同一份投影', () => {
+      expect(gridForActiveSheet(source, 'items')).toEqual(toGrid(source, 'items'));
+      expect(gridForActiveSheet(source, 'notes', { columns: 2 })).toEqual(
+        toGrid(source, 'notes', { columns: 2 }),
+      );
+    });
+
+    it('旧快照里没有这张表 / 还没有活动表：返回 null', () => {
+      // 从刚新建的空 workbook（sheets: []）切回活动 sheet 是 items 的标签：中间帧就是这种输入。
+      expect(gridForActiveSheet({ sheets: [], styles: {} }, 'items')).toBeNull();
+      expect(gridForActiveSheet(source, 'missing')).toBeNull();
+      expect(gridForActiveSheet(source, null)).toBeNull();
+    });
   });
 
   it('默认不额外画草稿行 / 列：加行加列都是显式命令', () => {

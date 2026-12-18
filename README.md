@@ -10,7 +10,7 @@
 > CRLF / BOM / 未触碰的行逐字节保留）。撤销 / 重做走主进程唯一快照栈（`Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z` / `Ctrl/Cmd+Y`），
 > 单元格值、粘贴、样式、隐藏、宽高、行列增删、末尾加行与 sheet 新建 / 改名 / 删除都能撤回，保存不清历史。
 >
-> 当前版本 **`0.1.0-alpha.1`，已于 2026-12-18 发布**（[`v0.1.0-alpha.1`](https://github.com/cholf5/sheetdown/releases/tag/v0.1.0-alpha.1)，
+> 当前版本 **`0.1.0-alpha.1`，已于 2026-12-18 发布**（[`v0.1.0-alpha.1`](https://github.com/sheetdown/sheetdown/releases/tag/v0.1.0-alpha.1)，
 > 标为 pre-release）。发版管线已经就绪：推 `v*` tag 会由 `release.yml` 建一个
 > draft Release，三个平台各自构建并用真产物跑冒烟，Windows / Linux 接上了 electron-updater。
 > 产物未签名、未公证（见 [ADR-007](docs/decisions.md)）；
@@ -140,15 +140,15 @@ node scripts/check-release-version.mjs v0.1.0-alpha.1
 
 ## 示例 / 快速上手
 
-官方示例仓库：[cholf5/sheetdown-examples](https://github.com/cholf5/sheetdown-examples)
-（`git clone https://github.com/cholf5/sheetdown-examples.git`）。里面的数据全部是原创虚构的通用奇幻游戏配置，只用来演示格式与功能：
+官方示例仓库：[sheetdown/sheetdown-examples](https://github.com/sheetdown/sheetdown-examples)
+（`git clone https://github.com/sheetdown/sheetdown-examples.git`）。里面的数据全部是原创虚构的通用奇幻游戏配置，只用来演示格式与功能：
 
-- [`quickstart/`](https://github.com/cholf5/sheetdown-examples/tree/main/quickstart)：最小可打开 workbook（一张表、少量样式、一条公式）；
+- [`quickstart/`](https://github.com/sheetdown/sheetdown-examples/tree/main/quickstart)：最小可打开 workbook（一张表、少量样式、一条公式）；
 - `tutorial/01-basic` → `06-workspace`：渐进小课（纯数据、样式、公式、多表跨表引用、schema、工作区）；
 - `showcase/`：6 张表的虚构游戏配置（items / monsters / skills / drops / locales / balance）；
 - `ai-mcp/`：`sd mcp` 的客户端配置与示例 prompt；`diagnostics/`：故意带警告的教学 workbook。
 
-三步上手：从 [Releases](https://github.com/cholf5/sheetdown/releases) 装好桌面端后，`Ctrl/Cmd+O` 直接打开 `quickstart` 目录（或「文件 → 打开工作区…」选整个示例仓库）；也可以先用 CLI 验证：`sd check quickstart`（`sd` 是本仓库构建的 CLI，见上面的「开始」；没有全局 `sd` 时换成 `node <本仓库>/packages/cli/dist/bin.js`）。在桌面端改一格保存后，`git diff` 只会看到 `data.tsv` 那一行的变化。
+三步上手：从 [Releases](https://github.com/sheetdown/sheetdown/releases) 装好桌面端后，`Ctrl/Cmd+O` 直接打开 `quickstart` 目录（或「文件 → 打开工作区…」选整个示例仓库）；也可以先用 CLI 验证：`sd check quickstart`（`sd` 是本仓库构建的 CLI，见上面的「开始」；没有全局 `sd` 时换成 `node <本仓库>/packages/cli/dist/bin.js`）。在桌面端改一格保存后，`git diff` 只会看到 `data.tsv` 那一行的变化。
 
 ## 给 AI 用：`sd mcp`
 
@@ -191,7 +191,7 @@ Windows 路径请用正斜杠或 JSON 里的双反斜杠（如 `"C:/work/book"`�
 
 ## 下载与校验
 
-产物在 [GitHub Releases](https://github.com/cholf5/sheetdown/releases) 上；`v0.1.0-alpha.1` 已于 2026-12-18 发布。
+产物在 [GitHub Releases](https://github.com/sheetdown/sheetdown/releases) 上；`v0.1.0-alpha.1` 已于 2026-12-18 发布。
 每个 Release 都附一份 `SHA256SUMS`。
 
 **未签名声明**：这些包没有代码签名，也没有 Apple 公证。代码开源——信得过就用 Release，
