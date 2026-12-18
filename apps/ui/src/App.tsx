@@ -944,12 +944,16 @@ export function App(): JSX.Element {
   );
 
   // 新开 / 切到目标标签之后落跳转；`applySearchJump` 在快照没对上前什么都不做。
+  // 依赖里必须带 `searchJumpNonce`：目标标签已经是当前标签、快照也没变时（或者推送先于
+  // invoke 回包到达时），只有请求序号会变——漏了它这条 effect 不跑，选区会停在旧格。
   useEffect(() => {
+    // 序号只用来让“目标就是当前标签、快照也没变”时这条 effect 也再跑一次。
+    void searchJumpNonce;
     const jump = pendingSearchJumpRef.current;
     if (jump === null || activeTabId !== jump.tabId) return;
     if (snapshot === null || snapshot.dir !== jump.dir) return;
     applySearchJump(jump);
-  }, [activeTabId, snapshot, applySearchJump]);
+  }, [activeTabId, snapshot, searchJumpNonce, applySearchJump]);
 
   /** 查找 / 替换浮条：纯视图状态，不进快照、不动 dirty、不写盘 */
   const [findUi, setFindUi] = useState<FindUiState>({

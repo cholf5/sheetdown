@@ -204,11 +204,25 @@ test('重命名 → 保存：目录名变了、重开显示新名，公式只警
   assert.equal(await page.getByTestId('sheet-items').count(), 0, '旧名要从侧栏消失');
   // 改名 = 旧名字不存在 + 新名字存在，两处结构 dirty。
   assert.equal(await page.getByTestId('dirty-badge').innerText(), '未保存 2 处');
+  // 改名 warnings 与随后旧公式重算失败（#NAME?）的警告是两条独立消息：后者可能很快盖掉最新一条，
+  // 所以打开消息历史确认改名警告真的进了记录，不靠“此刻状态栏正好停在它上面”。
+  await page.getByTestId('status').click();
+  await page.getByTestId('status-history').waitFor({ timeout: 5_000 });
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('[data-testid="status-history-item"]')].some((item) =>
+        item.textContent?.includes('公式可能引用了旧名'),
+      ),
+    null,
+    { timeout: 15_000 },
+  );
   assert.match(
-    await page.getByTestId('status').innerText(),
+    await page.getByTestId('status-history').innerText(),
     /公式可能引用了旧名/u,
     '改名 warnings 必须显示出来，不能吞',
   );
+  await page.getByTestId('status-history-close').click();
+  await page.getByTestId('status-history').waitFor({ state: 'detached', timeout: 10_000 });
 
   await pressShortcut(page, 's');
   await waitClean(page);

@@ -114,6 +114,22 @@ test('搜索命中两个 workbook，点击跳到正确的 sheet / 格子', async
   await waitForSelection(page, 'B3');
   await waitForGridFocus(page, '内容搜索跨 workbook 跳转后焦点应回网格');
 
+  // 目标标签已经是活动标签、快照也没变（只有跳转请求变化）：同样要落到命中格。
+  // 回归：跳转 effect 必须依赖请求序号，否则 effect 不跑，选区停在旧格。
+  assert.equal(await page.evaluate(() => window.sheetdownProbe.select('A1')), true);
+  await waitForSelection(page, 'A1');
+  await openSearch(page);
+  await typeQuery(page, 'needle');
+  await waitForHitCount(page, 3);
+  const activeTabHit = page.getByTestId('workspace-search-hit-1');
+  assert.equal(await activeTabHit.getAttribute('data-search-sheet'), 'beta-data');
+  assert.equal(await activeTabHit.getAttribute('data-search-coordinate'), 'B2');
+  await activeTabHit.click();
+  await page.getByTestId('workspace-search').waitFor({ state: 'detached', timeout: 15_000 });
+  await waitForSelection(page, 'B2');
+  await waitForGridFocus(page, '当前活动标签内的搜索跳转后焦点应回网格');
+  assert.equal(await page.getByTestId('tab-beta').count(), 1, '已经打开的 workbook 不重复开标签');
+
   assert.deepEqual(pageErrors, []);
 });
 
