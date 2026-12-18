@@ -145,7 +145,7 @@ node scripts/check-release-version.mjs v0.1.0-alpha.1
 
 - [`quickstart/`](https://github.com/sheetdown/sheetdown-examples/tree/main/quickstart)：最小可打开 workbook（一张表、少量样式、一条公式）；
 - `tutorial/01-basic` → `06-workspace`：渐进小课（纯数据、样式、公式、多表跨表引用、schema、工作区）；
-- `showcase/`：6 张表的虚构游戏配置（items / monsters / skills / drops / locales / balance）；
+- `showcase/`：分层工作区（作为工作区根目录），含 15 个 workbook / 48 张表，按 `config` / `economy` / `world` / `localization` / `misc` 五个大类分层；
 - `ai-mcp/`：`sd mcp` 的客户端配置与示例 prompt；`diagnostics/`：故意带警告的教学 workbook。
 
 三步上手：从 [Releases](https://github.com/sheetdown/sheetdown/releases) 装好桌面端后，`Ctrl/Cmd+O` 直接打开 `quickstart` 目录（或「文件 → 打开工作区…」选整个示例仓库）；也可以先用 CLI 验证：`sd check quickstart`（`sd` 是本仓库构建的 CLI，见上面的「开始」；没有全局 `sd` 时换成 `node <本仓库>/packages/cli/dist/bin.js`）。在桌面端改一格保存后，`git diff` 只会看到 `data.tsv` 那一行的变化。
