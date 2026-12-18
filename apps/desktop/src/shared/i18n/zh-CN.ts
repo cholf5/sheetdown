@@ -750,6 +750,7 @@ export const zhCN = {
   'workspace.opMissing': '目录已经不存在了：{target}',
   'workspace.opNotDirectory': '这个路径不是目录：{target}',
   'workspace.opSymlink': '不跟符号链接操作工作区里的目录：{target}',
+  'workspace.opInsideWorkbook': 'workbook 是叶子，不能在里面新建或重命名目录：{target}',
   'workspace.opNameSkipped': '这个名字会被工作区树跳过：{name}',
   'workspace.opDirty': '还有未保存的改动，先保存再重命名：{name}',
   'workspace.opWriteFailed': '操作失败：{detail}',

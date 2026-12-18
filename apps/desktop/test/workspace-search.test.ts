@@ -198,6 +198,34 @@ describe('createWorkspaceSearchService', () => {
     expect(header.hits.some((hit) => hit.coordinate === 'B1')).toBe(true);
   });
 
+  it('根目录本身是 workbook：能搜到，workbookRelative 用根目录基名，workbookPath 是根绝对路径', async () => {
+    const parent = await makeRoot();
+    const workspace = path.join(parent, 'showcase');
+    await makeWorkbook(parent, 'showcase', [
+      {
+        name: 'items',
+        data: 'id\tlabel\n1\troot needle\n2\tplain\n',
+      },
+    ]);
+    const service = createWorkspaceSearchService();
+    cleanups.push(() => service.close());
+
+    const result = await run(service, workspace, 'needle');
+    expect(result.status).toBe('ok');
+    expect(result.scannedWorkbooks).toBe(1);
+    expect(result.scannedFiles).toBe(1);
+    expect(result.hits).toHaveLength(1);
+    expect(result.hits[0]).toMatchObject({
+      workbookPath: workspace,
+      workbookRelative: 'showcase',
+      sheet: 'items',
+      row: 1,
+      column: 1,
+      coordinate: 'B2',
+      kind: 'value',
+    });
+  });
+
   it('区分大小写与整格匹配会改变命中数', async () => {
     const workspace = await makeWorkspace([
       { name: 'data', data: 'id\tlabel\n1\tNeedle\n2\tneedle\n3\tneedle in a haystack\n' },

@@ -17,6 +17,10 @@
 
 匹配对象是当前工作区里所有 workbook 的**相对路径**（`/` 分隔）：
 
+- **工作区根目录本身是 workbook** 时，索引只有它这一条：`relative` 与 `name` 都用根目录基名
+  （例如 `showcase`），不在列表里显示空白；输入基名即可命中，打开走根目录绝对路径的
+  `openWorkspaceWorkbook`。内容搜索沿用同一口径（见 [`workspace-search.md`](workspace-search.md)）。
+
 - **子序列**：`itm` 能中 `items`，`bp` 能中 `battle/params`；
 - **大小写不敏感**（扫描时逐字符折叠，高亮下标仍指向原文）；
 - 排序三级：
@@ -32,6 +36,8 @@
 
 `apps/desktop/src/main/workspace-index.ts`：
 
+- 先判断**工作区根本身**有没有 `index.sd`：有就只收录根本身这一条（workbook 是叶子，不遍历它的
+  sheet 子目录）；没有才按原规则逐层遍历；
 - 逐层用 `listWorkspaceChildren`（与目录树**同一份**跳过规则：`.git` / `node_modules` / 点开头 /
   文件），workbook 是叶子，不再往里走；
 - **不在按 `Ctrl+P` 那一刻扫盘**：换工作区 / 启动恢复时在后台建，浮层先显示「正在索引…」，
@@ -75,5 +81,6 @@
   1. `Ctrl+P` → 输片段 → 目标 workbook 在结果里 → Enter 开标签且内容对；
   2. 已打开的 workbook 再从浮层打开 → 不重复开标签；
   3. `Esc` → 面板关、不改 dirty、焦点回网格还能接着打字；
-  4. 没有工作区 → 人话提示，不弹面板、不崩。
+  4. 没有工作区 → 人话提示，不弹面板、不崩；
+  5. 工作区根本身是 workbook → 搜根目录基名命中、列表不空白、Enter 打开根 workbook 标签（ADR-028）。
 - 本机只验 Windows；e2e 只跑相关文件。

@@ -15,7 +15,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { closeApp, launchApp } from './app.mjs';
-import { createWorkspaceSearchBulkFixture, createWorkspaceSearchFixture } from './fixture.mjs';
+import {
+  createRootWorkbookWorkspaceFixture,
+  createWorkspaceSearchBulkFixture,
+  createWorkspaceSearchFixture,
+} from './fixture.mjs';
 import { waitForFocus, waitForGridFocus } from './focus.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 import { waitForSelection, waitForStatus, waitForWorkbookTitle } from './wait.mjs';
@@ -198,6 +202,48 @@ test('超过 500 条：显示截断文案，面板不卡死、能关掉', async 
   await page.getByTestId('workspace-search').waitFor({ state: 'detached', timeout: 15_000 });
   await page.getByTestId('workspace-path').waitFor({ timeout: 10_000 });
   await waitForFocus(page, ['body'], '没有打开 workbook 时关闭内容搜索，允许停在明确允许的 body');
+
+  assert.deepEqual(pageErrors, []);
+});
+
+test('根目录本身是 workbook：搜索能命中、路径展示可读、点击跳转正确', async (t) => {
+  const fixture = await createRootWorkbookWorkspaceFixture();
+  const userData = await newUserData();
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
+  t.after(async () => {
+    await closeApp(app).catch(() => undefined);
+    await fixture.cleanup();
+    await rm(userData, { recursive: true, force: true });
+  });
+
+  await openWorkspaceThroughMenu(app, page, fixture.workspace);
+  await page.getByTestId('workspace-node-showcase').waitFor({ timeout: 15_000 });
+  await openSearch(page);
+  await typeQuery(page, 'needle');
+  await waitForHitCount(page, 1);
+  await waitForCountText(page, '1');
+
+  const hit = page.getByTestId('workspace-search-hit-0');
+  assert.equal(await hit.getAttribute('data-search-path'), fixture.workspace);
+  assert.equal(await hit.getAttribute('data-search-sheet'), 'items');
+  assert.equal(await hit.getAttribute('data-search-coordinate'), 'B2');
+  assert.equal(
+    (await hit.locator('.workspace-search-path').innerText()).trim(),
+    'showcase',
+    '根 workbook 的路径展示应该是根目录名，不空白、不带开头的 /',
+  );
+  assert.equal(await hit.locator('.workspace-search-path').innerText(), 'showcase');
+  assert.ok((await hit.locator('mark').count()) >= 1, '命中片段里应该有高亮');
+
+  await hit.click();
+  await page.getByTestId('workspace-search').waitFor({ state: 'detached', timeout: 15_000 });
+  await page.getByTestId('tab-showcase').waitFor({ timeout: 30_000 });
+  await waitForWorkbookTitle(page, 'showcase', 30_000);
+  await page.getByTestId('sheet-items').waitFor({ timeout: 15_000 });
+  await waitForSelection(page, 'B2');
+  await waitForGridFocus(page, '根 workbook 搜索跳转后焦点应回网格');
 
   assert.deepEqual(pageErrors, []);
 });

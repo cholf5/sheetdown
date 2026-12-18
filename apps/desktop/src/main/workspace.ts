@@ -1,5 +1,6 @@
 /**
- * 工作区：一个目录，里面可以直接或间接包含多个 workbook。
+ * 工作区：一个目录，里面可以直接或间接包含多个 workbook；根目录自己也可以是 workbook
+ * （此时按这一个 workbook 处理：不把它的 sheet 子目录当普通文件夹列出来）。
  *
  * 三条纪律：
  *
@@ -81,6 +82,19 @@ export function hasWorkbookIndex(
   entries: readonly { readonly name: string; readonly isFile: boolean }[],
 ): boolean {
   return entries.some((entry) => entry.name === WORKBOOK_INDEX_NAME && entry.isFile);
+}
+
+/**
+ * 工作区里一个条目的展示相对路径：一律 `/` 分隔。
+ *
+ * 目标就是工作区根自己（根是 workbook）时，相对路径为空，展示用根目录基名——
+ * 快速打开与内容搜索共用这一口径，列表里不会出现空白或开头的 `/`。
+ */
+export function workspaceRelativePath(root: string, target: string): string {
+  const resolvedTarget = path.resolve(target);
+  const relative = path.relative(path.resolve(root), resolvedTarget);
+  if (relative === '') return path.basename(resolvedTarget);
+  return relative.split(path.sep).join('/');
 }
 
 /** 目录判重键：与最近列表同一条口径（绝对路径 + 平台大小写策略）。 */
@@ -312,19 +326,37 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): Worksp
   const state = async (): Promise<WorkspaceState> => {
     const dir = root;
     if (dir === null) {
-      return { path: null, status: 'ok', children: [], watching: false };
+      return {
+        path: null,
+        status: 'ok',
+        rootIsWorkbook: false,
+        children: [],
+        watching: false,
+      };
     }
     const status = await probeWorkspaceDir(dir);
     if (status !== 'ok') {
-      return { path: dir, status, children: [], watching: false };
+      return {
+        path: dir,
+        status,
+        rootIsWorkbook: false,
+        children: [],
+        watching: false,
+      };
     }
     try {
+      const watching = watcher?.watching ?? false;
+      // 根目录自己就是 workbook：不把内部的 sheet 子目录当成普通文件夹列出来。
+      if (await isWorkbookDir(dir)) {
+        return { path: dir, status: 'ok', rootIsWorkbook: true, children: [], watching };
+      }
       const children = await listWorkspaceChildren(dir);
-      return { path: dir, status: 'ok', children, watching: watcher?.watching ?? false };
+      return { path: dir, status: 'ok', rootIsWorkbook: false, children, watching };
     } catch {
       return {
         path: dir,
         status: 'unreadable',
+        rootIsWorkbook: false,
         children: [],
         watching: watcher?.watching ?? false,
       };

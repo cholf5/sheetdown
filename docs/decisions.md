@@ -714,3 +714,41 @@
 - **后果**：
   - 深色模式下表格仍是一张亮色纸，外壳变暗；这是有意取舍，设置页与 README 都写明。
   - 新增外壳组件时颜色必须走 `--sd-*` 变量；网格相关代码不读取这些变量。
+
+### ADR-028：工作区根目录本身是 workbook 时，按「该 workbook 自身」处理
+
+- **状态**：已采纳（2026-12-18）。设计见 [`docs/design/workspace.md`](design/workspace.md) §2 / §4 / §12、
+  [`docs/design/quick-open.md`](design/quick-open.md)、[`docs/design/workspace-search.md`](design/workspace-search.md)
+- **决策**：
+  1. **识别**：`WorkspaceState.rootIsWorkbook` 表示根目录里有 `index.sd`（是文件）；此时
+     `children` 恒为空，不把 workbook 内部的 sheet 子目录当普通文件夹列出来。
+  2. **树与右键**：根显示为一个 workbook 叶子（名称用根目录基名、带 `▦`、无展开箭头），点击走现有
+     `openWorkspaceWorkbook(root)` 打开标签；根叶子与树背景（`rootNode`）的右键都只保留
+     刷新 / 全部折叠 / 复制路径，不提供新建文件夹 / 新建 workbook / 重命名。主进程 `workspace-ops`
+     对 workbook 内部（含根 workbook 与其 sheet 子目录）的新建 / 重命名一律以 `inside-workbook` 拒绝。
+  3. **索引与搜索同一口径**：`buildWorkspaceIndex` 先判断根是不是 workbook，是则只收录根本身一条
+     （叶子，不遍历内部）；否则走原有逐层遍历。根这一条的 `relative` 与 `name` 都用根目录基名，
+     不显示空白；内容搜索沿用索引条目，展示为 `根目录名 · sheet · 坐标` / `根目录名/sheet/data.tsv`，
+     点击仍以 `workbookPath`（根绝对路径）跳转。
+  4. **刷新可逆**：监听与刷新照旧；sheet 子目录内文件变化最多引起一次幂等刷新，不算错误。
+     根 workbook 的 `index.sd` 被删掉 / 新增后，刷新或监听推送会在「根 workbook 叶子」与
+     「普通目录列表」之间切换。根目录不是 workbook 时原有行为完全不变。
+- **理由**：
+  - 仓库的展示示例（如 `showcase`）本身就是单个 workbook；把它的 sheet 子目录当空文件夹列出、
+    让快速打开 / 内容搜索显示「共 0 个」，是把「工作区根」和「子项」两层概念混在一起。
+  - 根 workbook 与普通 workbook 叶子用同一套判据（`index.sd`）与同一套打开路径
+    （`openWorkspaceWorkbook`），不新增打开 / 去重 / 最近列表逻辑。
+  - `relative` 用根目录基名，让快速打开与搜索的展示、排序、高亮与跳过文件文案都保持非空、可读，
+    不需要在多个界面各自写一套「空 relative 回退」。
+- **替代方案**：
+  - 根 workbook 沿用原来的 `children` 列表：会把 sheet 子目录误当工作区目录，且根自己永远不在索引里；
+    拒绝。
+  - 保持 `relative` 为空字符串、在各界面分别回退到 `name`：排序与路径拼接（`//sheet`）都要额外特判，
+    容易漏；拒绝。
+  - 工作区只允许「包含 workbook 的普通目录」、打开根 workbook 时自动上移一层：会悄悄改变用户选定的
+    工作区范围；拒绝。
+- **后果**：
+  - 根 workbook 内部的 sheet 子目录不再出现在工作区树里，也无法从树里对根 workbook 重命名或新建；
+    需要这些操作时打开 workbook 后通过现有 sheet 管理完成。
+  - 根 workbook 的快速打开 / 内容搜索只覆盖它自己的 sheet；不再需要用户先退出这一层。
+  - 主进程新增拒绝码 `inside-workbook`（`workspace-ops.ts` 与 IPC 结果类型同口径）。

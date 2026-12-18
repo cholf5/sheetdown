@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { closeApp, launchApp } from './app.mjs';
-import { createWorkspaceFixture } from './fixture.mjs';
+import { createRootWorkbookWorkspaceFixture, createWorkspaceFixture } from './fixture.mjs';
 import { waitForWorkbookTitle } from './wait.mjs';
 
 /** 把原生选目录框换成固定返回值。 */
@@ -216,6 +216,109 @@ test('普通文件 / 不存在的路径：明确报错，不崩', async (t) => {
   // 失败后还能正常打开好目录（坏的选目录只是一次失败，不该把面板弄死）。
   await openWorkspaceThroughMenu(app, page, fixture.workspace);
   await page.getByTestId('workspace-node-alpha').waitFor({ timeout: 15_000 });
+
+  assert.deepEqual(pageErrors, []);
+});
+
+test('根目录本身是 workbook：树只显示根叶子，无 sheet 子目录，右键无新建，点开能开标签', async (t) => {
+  const fixture = await createRootWorkbookWorkspaceFixture();
+  const userData = await newUserData();
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
+  await cleanupApp(t, app, userData, fixture);
+
+  await openWorkspaceThroughMenu(app, page, fixture.workspace);
+
+  const rootNode = page.getByTestId('workspace-node-showcase');
+  await rootNode.waitFor({ timeout: 15_000 });
+  assert.equal(await rootNode.getAttribute('data-workspace-kind'), 'workbook');
+  assert.equal(
+    await page.getByTestId('workspace-toggle-showcase').count(),
+    0,
+    '根 workbook 是叶子，不该有展开箭头',
+  );
+  assert.equal(
+    await page.getByTestId('workspace-node-items').count(),
+    0,
+    'sheet 子目录不该当普通文件夹列出',
+  );
+  assert.equal(await page.getByTestId('workspace-node-showcase/items').count(), 0);
+  assert.equal(await page.getByTestId('workspace-node-empty').count(), 0, '不该显示「（空）」');
+  assert.equal((await page.getByTestId('workspace-open-showcase').innerText()).trim(), 'showcase');
+
+  // 根 workbook 叶子右键：只留 刷新 / 全部折叠 / 复制路径。
+  await rootNode.click({ button: 'right' });
+  await page.getByTestId('workspace-context-menu').waitFor();
+  assert.equal(
+    await page.locator('[data-testid="workspace-context-menu"] .grid-menu-item').count(),
+    3,
+  );
+  for (const action of ['refresh', 'collapse', 'copy']) {
+    assert.equal(await page.getByTestId(`workspace-menu-${action}`).count(), 1);
+  }
+  for (const action of ['new-folder', 'new-workbook', 'rename']) {
+    assert.equal(await page.getByTestId(`workspace-menu-${action}`).count(), 0);
+  }
+  await page.keyboard.press('Escape');
+  await page.getByTestId('workspace-context-menu').waitFor({ state: 'detached' });
+
+  // 树背景右键（根节点）：同样不能提供新建文件夹 / 新建 workbook / 重命名。
+  await page.getByTestId('workspace-tree').dispatchEvent('contextmenu', {
+    bubbles: true,
+    cancelable: true,
+    clientX: 60,
+    clientY: 180,
+  });
+  await page.getByTestId('workspace-context-menu').waitFor();
+  assert.equal(
+    await page.locator('[data-testid="workspace-context-menu"] .grid-menu-item').count(),
+    3,
+  );
+  for (const action of ['new-folder', 'new-workbook', 'rename']) {
+    assert.equal(await page.getByTestId(`workspace-menu-${action}`).count(), 0);
+  }
+  await page.keyboard.press('Escape');
+  await page.getByTestId('workspace-context-menu').waitFor({ state: 'detached' });
+
+  // 点根 workbook：走 openWorkspaceWorkbook(root) 开标签。
+  await page.getByTestId('workspace-open-showcase').click();
+  await page.getByTestId('tab-showcase').waitFor({ timeout: 30_000 });
+  await waitForWorkbookTitle(page, 'showcase', 30_000);
+  await page.getByTestId('sheet-items').waitFor({ timeout: 15_000 });
+  assert.equal(await page.locator('[data-tab-dir]').count(), 1);
+
+  assert.deepEqual(pageErrors, []);
+});
+
+test('根 workbook 删掉 index.sd 后刷新：退回普通目录树', async (t) => {
+  const fixture = await createRootWorkbookWorkspaceFixture();
+  const userData = await newUserData();
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
+  await cleanupApp(t, app, userData, fixture);
+
+  await openWorkspaceThroughMenu(app, page, fixture.workspace);
+  await page.getByTestId('workspace-node-showcase').waitFor({ timeout: 15_000 });
+
+  await rm(path.join(fixture.workspace, 'index.sd'));
+  await page.getByTestId('workspace-refresh').click();
+  await page.getByTestId('workspace-node-items').waitFor({ timeout: 15_000 });
+  assert.equal(
+    await page.getByTestId('workspace-node-showcase').count(),
+    0,
+    '根不再是 workbook 叶子',
+  );
+  assert.equal(
+    await page.getByTestId('workspace-node-items').getAttribute('data-workspace-kind'),
+    'folder',
+  );
+  assert.equal(await page.getByTestId('workspace-toggle-items').count(), 1);
+
+  // 展开 items 能看到里面的文件不进树，因此是「（空）」——反证它现在是普通目录。
+  await page.getByTestId('workspace-toggle-items').click();
+  await page.getByTestId('workspace-node-empty').waitFor({ timeout: 15_000 });
 
   assert.deepEqual(pageErrors, []);
 });

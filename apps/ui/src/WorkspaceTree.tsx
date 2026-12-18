@@ -53,12 +53,14 @@ function baseName(target: string): string {
   return parts[parts.length - 1] ?? target;
 }
 
-/** 节点在树里的相对路径（用 `/` 统一），只用来做稳定的 testid。 */
+/** 节点在树里的相对路径（用 `/` 统一），只用来做稳定的 testid。根 workbook 用根目录名。 */
 function relativeLabel(root: string | null, target: string): string {
-  if (root === null || target.length <= root.length) return target;
+  if (root === null) return target;
+  if (target === root) return baseName(target);
+  if (target.length <= root.length) return target;
   if (!target.startsWith(root)) return target;
   const relative = target.slice(root.length).replace(/^[\\/]+/u, '');
-  if (relative === '') return target;
+  if (relative === '') return baseName(target);
   return relative.replaceAll('\\', '/');
 }
 
@@ -133,20 +135,14 @@ export function WorkspaceTree(): JSX.Element {
       setWorkspace(next);
       setPickError(null);
 
-      if (rootChanged) {
+      if (rootChanged || next.rootIsWorkbook || next.status !== 'ok') {
         const empty = new Set<string>();
         expandedRef.current = empty;
         setExpanded(empty);
         setChildren({});
       }
 
-      if (next.status !== 'ok') {
-        const empty = new Set<string>();
-        expandedRef.current = empty;
-        setExpanded(empty);
-        setChildren({});
-        return;
-      }
+      if (next.status !== 'ok' || next.rootIsWorkbook) return;
 
       for (const dir of expandedRef.current) void loadChildren(dir);
     },
@@ -430,7 +426,13 @@ export function WorkspaceTree(): JSX.Element {
 
   const rootPath = workspace?.path ?? null;
   const rootNode: WorkspaceNode | null =
-    rootPath === null ? null : { path: rootPath, name: baseName(rootPath), isWorkbook: false };
+    rootPath === null
+      ? null
+      : {
+          path: rootPath,
+          name: baseName(rootPath),
+          isWorkbook: workspace?.rootIsWorkbook === true,
+        };
 
   return (
     <section
@@ -505,6 +507,8 @@ export function WorkspaceTree(): JSX.Element {
               {t('workspace.open')}
             </button>
           </div>
+        ) : workspace.rootIsWorkbook && rootNode !== null ? (
+          renderNode(rootNode, 0)
         ) : workspace.children.length === 0 ? (
           <div className="workspace-empty" data-testid="workspace-empty">
             <p>{t('workspace.empty')}</p>

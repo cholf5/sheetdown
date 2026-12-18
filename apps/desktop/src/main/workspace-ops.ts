@@ -14,7 +14,7 @@ import { t } from '../shared/i18n/index.js';
 import { directoryNameProblem } from './import-xlsx.js';
 import { CreateWorkbookError, createWorkbookDir } from './new-workbook.js';
 import { type PathCaseMode, pathCaseModeFor } from './recent.js';
-import { isInsideWorkspace, shouldSkipEntryName } from './workspace.js';
+import { isInsideWorkspace, isWorkbookDir, shouldSkipEntryName } from './workspace.js';
 
 export type WorkspaceOpFailure =
   | 'no-workspace'
@@ -24,6 +24,7 @@ export type WorkspaceOpFailure =
   | 'missing'
   | 'not-directory'
   | 'symlink'
+  | 'inside-workbook'
   | 'dirty'
   | 'write-failed';
 
@@ -138,6 +139,23 @@ async function resolveDirectoryWithinRoot(root: string, target: string): Promise
   return resolvedTarget;
 }
 
+/**
+ * `segments` 路径（从 `resolvedRoot` 往下）上任何一层是 workbook 就返回它：根自己或任一祖先。
+ * 工作区树把 workbook 当叶子，不允许往它里面新建 / 改名（根目录是 workbook 时一样）。
+ */
+async function workbookAncestorOf(
+  resolvedRoot: string,
+  segments: readonly string[],
+): Promise<string | null> {
+  if (await isWorkbookDir(resolvedRoot)) return resolvedRoot;
+  let current = resolvedRoot;
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    if (await isWorkbookDir(current)) return current;
+  }
+  return null;
+}
+
 /** 新建类操作的共同前置：根 / 父目录 / 名字 / 目标不存在，全部通过才返回要创建的路径。 */
 async function prepareCreateTarget(
   root: string | null,
@@ -163,6 +181,16 @@ async function prepareCreateTarget(
     );
   }
   const parent = await resolveDirectoryWithinRoot(resolvedRoot, rawParent);
+  const workbookAncestor = await workbookAncestorOf(
+    resolvedRoot,
+    relativeSegments(resolvedRoot, parent) ?? [],
+  );
+  if (workbookAncestor !== null) {
+    throw new WorkspaceOpError(
+      'inside-workbook',
+      t('workspace.opInsideWorkbook', { target: workbookAncestor }),
+    );
+  }
   const target = path.join(parent, name);
   if (!isInsideWorkspace(resolvedRoot, target) || path.resolve(target) === resolvedRoot) {
     throw new WorkspaceOpError('outside', t('workspace.opOutside', { target }));
@@ -305,6 +333,13 @@ export async function renameWorkspaceEntry(
   const to = path.join(path.dirname(from), newName);
   if (!isInsideWorkspace(resolvedRoot, to) || path.resolve(to) === resolvedRoot) {
     throw new WorkspaceOpError('outside', t('workspace.opOutside', { target: to }));
+  }
+  const workbookAncestor = await workbookAncestorOf(resolvedRoot, segments.slice(0, -1));
+  if (workbookAncestor !== null) {
+    throw new WorkspaceOpError(
+      'inside-workbook',
+      t('workspace.opInsideWorkbook', { target: workbookAncestor }),
+    );
   }
   let existing: Stats | null;
   try {

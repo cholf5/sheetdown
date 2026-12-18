@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { closeApp, launchApp } from './app.mjs';
-import { createWorkspaceFixture } from './fixture.mjs';
+import { createRootWorkbookWorkspaceFixture, createWorkspaceFixture } from './fixture.mjs';
 import { waitForGridFocus } from './focus.mjs';
 import { pressShortcut } from './shortcuts.mjs';
 import { waitForStatus, waitForWorkbookTitle } from './wait.mjs';
@@ -177,6 +177,38 @@ test('Esc 关面板：不改 dirty，焦点回到网格还能继续打字', asyn
     timeout: 10_000,
   });
   await page.keyboard.press('Escape');
+
+  assert.deepEqual(pageErrors, []);
+});
+
+test('根目录本身是 workbook：Ctrl+P 能搜到它（显示根目录名不空白）并打开标签', async (t) => {
+  const fixture = await createRootWorkbookWorkspaceFixture();
+  const userData = await newUserData();
+  const { app, page, pageErrors } = await launchApp(t, {
+    env: { SHEETDOWN_USER_DATA_DIR: userData, SHEETDOWN_LOCALE: 'zh-CN' },
+  });
+  t.after(async () => {
+    await closeApp(app).catch(() => undefined);
+    await fixture.cleanup();
+    await rm(userData, { recursive: true, force: true });
+  });
+
+  await openWorkspaceThroughMenu(app, page, fixture.workspace);
+  await page.getByTestId('workspace-node-showcase').waitFor({ timeout: 15_000 });
+
+  await openQuickOpen(page);
+  await search(page, 'showcase');
+
+  const first = page.getByTestId('quick-open-item-0');
+  assert.equal(await first.getAttribute('data-quick-open-path'), fixture.workspace);
+  assert.equal((await first.innerText()).trim(), 'showcase', '根 workbook 的展示路径不能是空白');
+  assert.ok((await first.locator('mark').count()) >= 4, '基名命中的字符应该被 mark 标出来');
+
+  await page.keyboard.press('Enter');
+  await page.getByTestId('tab-showcase').waitFor({ timeout: 30_000 });
+  await waitForWorkbookTitle(page, 'showcase', 30_000);
+  await page.getByTestId('sheet-items').waitFor({ timeout: 15_000 });
+  assert.equal(await page.getByTestId('quick-open').count(), 0, '打开之后浮层应该关掉');
 
   assert.deepEqual(pageErrors, []);
 });

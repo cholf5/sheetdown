@@ -69,6 +69,19 @@ describe('buildWorkspaceIndex', () => {
     expect(WORKSPACE_INDEX_LIMIT).toBe(5000);
   });
 
+  it('根目录本身是 workbook：只收录根本身，relative / name 用根目录基名，不深入 sheet 子目录', async () => {
+    const standalone = path.join(root, 'showcase');
+    await makeWorkbook(standalone);
+    await mkdir(path.join(standalone, 'items'), { recursive: true });
+    await writeFile(path.join(standalone, 'items', 'data.tsv'), 'id\tlabel\n', 'utf8');
+    // 根 workbook 里面的目录一律不收录，即使它自己带 index.sd。
+    await makeWorkbook(path.join(standalone, 'inner'));
+
+    const { entries, truncated } = await buildWorkspaceIndex(standalone);
+    expect(truncated).toBe(false);
+    expect(entries).toEqual([{ path: standalone, relative: 'showcase', name: 'showcase' }]);
+  });
+
   it('remapWorkspaceIndexEntries：目录改名改下面所有 workbook 的路径与相对路径；不碰兄弟前缀', async () => {
     const { entries } = await buildWorkspaceIndex(workspace);
     const flat = [
@@ -156,6 +169,26 @@ describe('createWorkspaceIndexService', () => {
     await waitForStatus(service, 'ready');
     service.setRoot(null);
     expect(service.getState()).toMatchObject({ path: null, status: 'idle', entries: [] });
+    service.close();
+  });
+
+  it('根目录本身是 workbook：后台索引只收录根一条；删掉 index.sd 重建后退回普通目录遍历', async () => {
+    const standalone = path.join(root, 'showcase');
+    await makeWorkbook(standalone);
+    await makeWorkbook(path.join(standalone, 'inner'));
+    await mkdir(path.join(standalone, 'items'), { recursive: true });
+    await writeFile(path.join(standalone, 'items', 'data.tsv'), 'id\n', 'utf8');
+
+    const service = createWorkspaceIndexService({ onChanged: () => undefined, debounceMs: 5 });
+    service.setRoot(standalone);
+    const ready = await waitForStatus(service, 'ready');
+    expect(ready.entries).toEqual([{ path: standalone, relative: 'showcase', name: 'showcase' }]);
+
+    await rm(path.join(standalone, 'index.sd'));
+    service.invalidate();
+    const after = await waitForStatus(service, 'ready');
+    expect(after.entries.map((entry) => entry.relative)).toEqual(['inner']);
+    expect(after.entries[0]?.path).toBe(path.join(standalone, 'inner'));
     service.close();
   });
 

@@ -23,6 +23,10 @@
 ## 2. 搜什么
 
 - workbook 的判据与目录树 / 快速打开一致：目录里有 `index.sd`（是文件）。
+- **工作区根目录本身是 workbook** 时同样收录（`buildWorkspaceIndex` 先判根再遍历）：只搜这一个
+  workbook 的 sheet 子目录；命中里的 `workbookRelative` 是根目录基名（如 `showcase`），
+  `workbookPath` 是根绝对路径。结果展示为 `根目录名 · sheet · 坐标`，跳过文件展示为
+  `根目录名/sheet/data.tsv`，不会出现空白路径或开头的 `/`；跳转仍以 `workbookPath` 为准。
 - sheet 的判据与 spec 01 一致：workbook 的直接子目录里有 `data.tsv`（是文件）。
 - 值：`data.tsv` 解析后的每个单元格文本；第一行（表头）也参与搜索。
 - 公式：`formula.tsv` 解析出的公式源（带 `=` 的原文）。同一个格子可以同时有值命中与公式命中，
@@ -134,11 +138,13 @@ workspaceSearchProgress (推送) → { requestId, hits, scannedWorkbooks, scanne
 
 - 单测（`apps/desktop/test/workspace-search.test.ts`）：
   匹配（大小写 / 整格）、片段截取与高亮（含代理对、省略号）、结果上限与截断、
-  文件大小跳过与点名、新查询取消旧查询且旧结果不污染、缓存按签名失效、空工作区 / 无工作区 / 空查询。
-- e2e（`apps/desktop/e2e/workspace-search.test.mjs`，4 条）：
+  文件大小跳过与点名、新查询取消旧查询且旧结果不污染、缓存按签名失效、空工作区 / 无工作区 / 空查询、
+  根目录本身是 workbook（命中且 `workbookRelative` 为根目录基名、`workbookPath` 为根绝对路径）。
+- e2e（`apps/desktop/e2e/workspace-search.test.mjs`，5 条）：
   1. 两个 workbook 都含某词 → 搜出 3 条、分别点击能跳到 `alpha!B2` 与 `beta!B3`；
   2. 区分大小写开关让命中数从 3 变 2；搜不到时有人话；
   3. 520 个命中 → 只列 500、出现截断文案，`Esc` 能关面板、应用不卡死；
-  4. 没有工作区只给状态栏提示；空工作区给"还没有 workbook"。
+  4. 没有工作区只给状态栏提示；空工作区给"还没有 workbook"；
+  5. 工作区根本身是 workbook → 搜索命中、路径展示是根目录名不空白、点击跳到对应 sheet / 格子。
 - 本机只验 Windows；`npm run verify` 全绿；e2e 只跑 `workspace-search.test.mjs`（必要时连同
   workspace / quick-open 回归）。

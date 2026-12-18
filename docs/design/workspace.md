@@ -6,6 +6,7 @@
 > 2026-12-17 追加工作区写操作（新建文件夹 / 新建空白 workbook / 重命名目录与 workbook）：
 > 见本文 §12 与 ADR-025；删除（`.trash` 语义）仍不做。
 > 2026-12-17 追加拖放打开（从外部拖 workbook 目录 / `index.sd` 进窗口）：见本文 §13 与 ADR-026。
+> 2026-12-18 补充「工作区根目录本身是 workbook」的口径（根作为 workbook 叶子、索引 / 搜索 / 写操作防御）：见 §2、§4、§12 与 ADR-028。
 
 ## 1. 目标
 
@@ -30,6 +31,12 @@
 
 **workbook 的判据只有一条**：目录里有 `index.sd`（且是文件）。是 workbook 的节点就是**叶子**：
 点击打开标签，不再往下展开。不是 workbook 的目录才显示展开箭头。
+
+**工作区根目录自己可以是 workbook**：根目录里有 `index.sd` 时，工作区就是这一个 workbook 本身。
+`WorkspaceState` 带 `rootIsWorkbook: true` 且 `children: []`；树里只显示一个 workbook 叶子
+（名称是根目录基名，如 `showcase`，带 `▦` 图标），不把内部的 sheet 子目录当普通文件夹列出来，
+也不显示「（空）」。根 workbook 被删掉（或新增）`index.sd` 后，刷新 / 监听推送会把它退回普通目录列表
+（或切换成 workbook 叶子）。
 
 跳过规则（目录名）：
 
@@ -83,7 +90,8 @@
 - 目录在前、workbook 在后；同组按名字码元序（与系统语言无关，结果稳定）。
 - 每个节点都带 `data-testid="workspace-node-<相对路径>"`（相对路径用 `/` 分隔）与
   `data-workspace-path`；展开箭头、workbook 标签各有自己的 `workspace-toggle-*` /
-  `workspace-open-*` testid。
+  `workspace-open-*` testid。根目录本身是 workbook 时，根叶子的相对路径 testid 用根目录基名
+  （`workspace-node-<根目录名>` / `workspace-open-<根目录名>`）。
 
 ## 5. 懒加载与刷新
 
@@ -99,6 +107,8 @@
   - 运行期 `error` 事件 → 停掉监听、`watching = false`；
   - 界面在树底显示「目录监听不可用；磁盘有变化时请点刷新」。
 - 刷新按钮 / 右键「刷新」都走同一个入口：主进程重新探测根 + 重读根子项，渲染层重读已展开层。
+  根是 workbook 时仍监听根目录：sheet 子目录内文件变化可能触发一次幂等刷新（树状态仍是根 workbook 叶子），
+  不产生错误或怪异提示；`index.sd` 的删除 / 新增会让根在 workbook 叶子与普通目录列表之间切换。
 - 最近工作区的记录在成功打开时写；刷新不会写任何东西。
 
 ## 6. 从树打开 workbook
@@ -180,6 +190,13 @@ workspaceChanged (推送)                 → WorkspaceState
   `test/recent.test.ts` 与 `test/workspace-index.test.ts`（改名后的最近列表 / 索引同步函数）、
   `e2e/workspace-mutations.test.mjs`（新建文件夹 / workbook、名字已存在拒绝、改普通目录、
   改已打开的干净 workbook 后仍能保存到新路径、脏 workbook 拒绝且磁盘零变化，全部直读磁盘）。
+- 根 workbook 追加的测试（ADR-028）：`test/workspace.test.ts`（`rootIsWorkbook` 状态、不列 sheet 子目录、
+  删除 / 加回 `index.sd` 在 workbook 叶子与普通目录树之间切换）、`test/workspace-index.test.ts`
+  （根 workbook 只收录自身一条且 `relative` / `name` 用根目录基名；删除 `index.sd` 后重建退回普通遍历）、
+  `test/workspace-search.test.ts`（根 workbook 命中、`workbookRelative` 为基名、`workbookPath` 为根路径）、
+  `test/workspace-ops.test.ts`（根 workbook / 嵌套 workbook 内部新建与改名被 `inside-workbook` 拒绝）、
+  `e2e/workspace.test.mjs`（根 workbook 树/右键/开标签、删 `index.sd` 退回普通树）、
+  `e2e/quick-open.test.mjs` 与 `e2e/workspace-search.test.mjs`（根 workbook 命中、展示可读、打开/跳转）。
 
 ## 12. 工作区写操作：新建文件夹 / 新建 workbook / 重命名（2026-12-17）
 
@@ -187,8 +204,11 @@ workspaceChanged (推送)                 → WorkspaceState
 
 - 目录节点 / 空白处（根）：新建文件夹、新建 workbook；
 - 目录节点（非根）：新建文件夹、新建 workbook、重命名；
-- workbook 叶子：重命名；
+- 非根 workbook 叶子：重命名；
 - 空白处与根不提供重命名（工作区根不通过树改名）。
+- 根目录本身是 workbook 时，根叶子与树背景（`rootNode`）都只提供刷新 / 全部折叠 / 复制路径：
+  不提供新建文件夹、新建 workbook 或重命名；主进程 `workspace-ops` 对任何位于 workbook 内部
+  （含根 workbook 与其 sheet 子目录）的新建 / 重命名一律以 `inside-workbook` 拒绝。
 
 所有动作都走模态名字输入框（Enter 确认，Esc 取消，失败原因留在框里）；成功后树立即刷新，
 新建时自动展开父目录。所有写操作在 `apps/desktop/src/main/workspace-ops.ts` 里先校验再动盘：

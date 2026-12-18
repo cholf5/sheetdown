@@ -1555,6 +1555,35 @@ export async function createWorkspaceFixture() {
 }
 
 /**
+ * 工作区根目录**自己就是 workbook** 的夹具：临时目录下的 `showcase/` 带 `index.sd`，
+ * 里面只有 sheet 子目录（`items/data.tsv`），没有嵌套 workbook。
+ *
+ * 用来验证树只显示根 workbook 叶子（不列 sheet 子目录）、快速打开 / 内容搜索都能命中它。
+ */
+export async function createRootWorkbookWorkspaceFixture(name = 'showcase') {
+  const root = await mkdtemp(path.join(tmpdir(), 'sheetdown-root-workbook-e2e-'));
+  const workspace = path.join(root, name);
+
+  await writeWorkbook(createFileSystemStorage(), workspace, {
+    sheets: [
+      {
+        name: 'items',
+        rows: [row('id', 'label'), row(1, 'needle in root'), row(2, 'plain')],
+      },
+    ],
+  });
+
+  return {
+    root,
+    workspace,
+    name,
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
  * 跨 workbook 内容搜索 e2e 的夹具：两个 workbook 都含 "needle"。
  *
  * - `alpha!B2` = `Needle in alpha`（大写 N）

@@ -159,6 +159,7 @@ describe('createWorkspaceService', () => {
     const state = await service.getState();
     expect(state.path).toBe(workspace);
     expect(state.status).toBe('ok');
+    expect(state.rootIsWorkbook).toBe(false);
     expect(state.children.map((node) => node.name)).toEqual(['alpha']);
 
     const inside = await service.list(workspace);
@@ -173,6 +174,42 @@ describe('createWorkspaceService', () => {
     expect(service.currentPath()).toBe(workspace);
     expect(changed).toHaveLength(0);
 
+    service.close();
+  });
+
+  it('根目录本身是 workbook：rootIsWorkbook 为 true，不把 sheet 子目录当普通文件夹；删掉 index.sd 后退回普通目录树', async () => {
+    const workspace = path.join(root, 'showcase');
+    await mkdir(path.join(workspace, 'items'), { recursive: true });
+    await writeFile(path.join(workspace, 'index.sd'), 'version = 2\n', 'utf8');
+    await writeFile(path.join(workspace, 'items', 'data.tsv'), 'id\tlabel\n', 'utf8');
+    await mkdir(path.join(workspace, 'inner'), { recursive: true });
+    await writeFile(path.join(workspace, 'inner', 'index.sd'), 'version = 2\n', 'utf8');
+
+    const changed: string[] = [];
+    const service = createWorkspaceService({
+      persist: async () => undefined,
+      onChanged: (state) => changed.push(state.path ?? ''),
+    });
+    service.restore(workspace);
+
+    const state = await service.getState();
+    expect(state.status).toBe('ok');
+    expect(state.rootIsWorkbook).toBe(true);
+    expect(state.children).toEqual([]);
+
+    // 根 workbook 删掉 index.sd：刷新后退回普通目录列表（sheet 子目录与嵌套 workbook 都重新可见）。
+    await rm(path.join(workspace, 'index.sd'));
+    const plain = await service.getState();
+    expect(plain.rootIsWorkbook).toBe(false);
+    expect(plain.children.map((node) => node.name)).toEqual(['items', 'inner']);
+    expect(plain.children.find((node) => node.name === 'inner')?.isWorkbook).toBe(true);
+    expect(plain.children.find((node) => node.name === 'items')?.isWorkbook).toBe(false);
+
+    // 重新放回 index.sd：根又是 workbook 叶子，children 清空。
+    await writeFile(path.join(workspace, 'index.sd'), 'version = 2\n', 'utf8');
+    const back = await service.getState();
+    expect(back.rootIsWorkbook).toBe(true);
+    expect(back.children).toEqual([]);
     service.close();
   });
 

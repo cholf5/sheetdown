@@ -808,6 +808,8 @@ export const en = {
   'workspace.opMissing': 'Folder no longer exists: {target}',
   'workspace.opNotDirectory': 'This path is not a folder: {target}',
   'workspace.opSymlink': 'Symbolic links inside the workspace are not touched: {target}',
+  'workspace.opInsideWorkbook':
+    'Workbooks are leaves; nothing can be created or renamed inside one: {target}',
   'workspace.opNameSkipped': 'This name would be skipped by the workspace tree: {name}',
   'workspace.opDirty': 'This workbook has unsaved changes; save before renaming: {name}',
   'workspace.opWriteFailed': 'Operation failed: {detail}',

@@ -158,6 +158,70 @@ describe('createWorkspaceWorkbook', () => {
   });
 });
 
+describe('workbook 是叶子：不在里面新建 / 改名', () => {
+  it('工作区根本身是 workbook：新建文件夹 / workbook 都拒（inside-workbook），磁盘零变化', async () => {
+    const bookRoot = path.join(base, 'showcase');
+    await mkdir(path.join(bookRoot, 'items'), { recursive: true });
+    await writeFile(path.join(bookRoot, 'index.sd'), 'version = 2\n', 'utf8');
+
+    expect(await failureOf(() => createWorkspaceFolder(bookRoot, bookRoot, 'fresh'))).toBe(
+      'inside-workbook',
+    );
+    expect(await failureOf(() => createWorkspaceWorkbook(bookRoot, bookRoot, 'newbook'))).toBe(
+      'inside-workbook',
+    );
+    // sheet 子目录也在 workbook 里面：一样拒。
+    expect(
+      await failureOf(() => createWorkspaceFolder(bookRoot, path.join(bookRoot, 'items'), 'fresh')),
+    ).toBe('inside-workbook');
+
+    expect((await readdir(bookRoot)).sort()).toEqual(['index.sd', 'items']);
+    expect(await readdir(path.join(bookRoot, 'items'))).toEqual([]);
+  });
+
+  it('普通目录里的 workbook 作为父目录也拒；普通目录照常允许', async () => {
+    const alpha = path.join(workspace, 'alpha');
+    expect(await failureOf(() => createWorkspaceFolder(workspace, alpha, 'fresh'))).toBe(
+      'inside-workbook',
+    );
+    expect(await failureOf(() => createWorkspaceWorkbook(workspace, alpha, 'book'))).toBe(
+      'inside-workbook',
+    );
+    expect(await exists(path.join(alpha, 'fresh'))).toBe(false);
+    expect(await exists(path.join(alpha, 'book'))).toBe(false);
+
+    const plain = path.join(workspace, 'plain', 'inside');
+    expect(await createWorkspaceFolder(workspace, path.join(workspace, 'plain'), 'inside')).toBe(
+      plain,
+    );
+  });
+
+  it('重命名 workbook 自己允许；workbook 里面的目录（含根 workbook）拒', async () => {
+    const inner = path.join(workspace, 'alpha', 'inner');
+    await mkdir(inner, { recursive: true });
+    expect(await failureOf(() => renameWorkspaceEntry(workspace, inner, 'renamed'))).toBe(
+      'inside-workbook',
+    );
+    expect(await exists(inner)).toBe(true);
+    expect(await exists(path.join(workspace, 'alpha', 'renamed'))).toBe(false);
+
+    // workbook 自己可以改名（父目录不是 workbook）。
+    await renameWorkspaceEntry(workspace, path.join(workspace, 'alpha'), 'alpha-2');
+    expect(await exists(path.join(workspace, 'alpha-2', 'index.sd'))).toBe(true);
+
+    // 根目录本身是 workbook：里面的目录不能改名。
+    const bookRoot = path.join(base, 'showcase');
+    await mkdir(path.join(bookRoot, 'items'), { recursive: true });
+    await writeFile(path.join(bookRoot, 'index.sd'), 'version = 2\n', 'utf8');
+    expect(
+      await failureOf(() =>
+        renameWorkspaceEntry(bookRoot, path.join(bookRoot, 'items'), 'renamed'),
+      ),
+    ).toBe('inside-workbook');
+    expect(await exists(path.join(bookRoot, 'items'))).toBe(true);
+  });
+});
+
 describe('renameWorkspaceEntry', () => {
   it('普通目录改名：磁盘上旧名消失、新名保留里面的内容', async () => {
     await mkdir(path.join(workspace, 'plain', 'child'));

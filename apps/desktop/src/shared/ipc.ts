@@ -298,6 +298,11 @@ export interface WorkspaceState {
   /** 当前工作区；没有打开过工作区时为 `null` */
   readonly path: string | null;
   readonly status: WorkspaceStatus;
+  /**
+   * 工作区根目录自己是不是 workbook（根目录里有 `index.sd`）。
+   * 是的话树把根当作一个 workbook 叶子显示，`children` 恒为空（不列出 workbook 内部的 sheet 目录）。
+   */
+  readonly rootIsWorkbook: boolean;
   /** 根目录的直接子项（懒加载：更深的一层要单独请求） */
   readonly children: readonly WorkspaceNode[];
   /** 主进程的目录监听是否在工作；`false` 时界面提示"改动后点刷新" */
@@ -316,6 +321,7 @@ export type WorkspacePickOutcome =
  * 快速打开索引里的一条 workbook。
  *
  * `relative` 一律用 `/` 分隔（跨平台稳定，也是面板里显示与高亮的那一条字符串）；
+ * 工作区根本身是 workbook 时，唯一的条目 `relative` 用根目录基名（不显示空白）。
  * `path` 是绝对路径，打开时走与目录树相同的 `openWorkspaceWorkbook`。
  */
 export interface WorkspaceIndexEntry {
@@ -375,7 +381,7 @@ export interface WorkspaceSearchRequest {
 export interface WorkspaceSearchHit {
   /** workbook 目录的绝对路径（打开时与目录树 / 快速打开同一条 IPC） */
   readonly workbookPath: string;
-  /** 相对工作区的路径，`/` 分隔 */
+  /** 相对工作区的路径，`/` 分隔；根目录本身是 workbook 时是根目录基名 */
   readonly workbookRelative: string;
   /** sheet 目录名（sheet 的身份） */
   readonly sheet: string;
@@ -453,6 +459,7 @@ export type WorkspaceOpErrorCode =
   | 'missing'
   | 'not-directory'
   | 'symlink'
+  | 'inside-workbook'
   | 'dirty'
   | 'write-failed'
   | 'invalid-argument';

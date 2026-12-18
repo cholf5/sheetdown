@@ -8,7 +8,8 @@
  * 3. **失效重建**：换工作区、`fs.watch` 事件、刷新按钮都把索引标脏后重建（防抖）；
  *    重建期间旧条目仍然可用（它们只是稍旧，打开时主进程还会再确认目录在不在）。
  *
- * 遍历规则与目录树完全一致：逐层用 `listWorkspaceChildren`（同一份跳过规则），
+ * 遍历规则与目录树完全一致：根目录自己如果是 workbook，只收录它一条（展示相对路径用根目录基名，
+ * 不往 sheet 子目录里走）；否则逐层用 `listWorkspaceChildren`（同一份跳过规则），
  * workbook 是叶子——不再往它里面走。上限两层：
  * - 条目数上限（默认 5000）：超过就截断并 `truncated = true`，界面必须明示；
  * - 访问目录数上限（默认 20000）：极端目录树（大量空目录）下也不让索引无限跑。
@@ -21,7 +22,7 @@ import type {
   WorkspaceIndexSummary,
 } from '../shared/ipc.js';
 import { type PathCaseMode, pathCaseModeFor, rebasePath } from './recent.js';
-import { listWorkspaceChildren } from './workspace.js';
+import { isWorkbookDir, listWorkspaceChildren, workspaceRelativePath } from './workspace.js';
 
 /** 索引里最多放这么多 workbook；再多就截断并明确告诉用户。 */
 export const WORKSPACE_INDEX_LIMIT = 5000;
@@ -38,11 +39,6 @@ export interface WorkspaceIndexBuild {
 export interface WorkspaceIndexBuildOptions {
   readonly limit?: number;
   readonly dirLimit?: number;
-}
-
-/** 相对路径一律用 `/`：跨平台显示与高亮用的是同一串字符。 */
-function relativeOf(root: string, target: string): string {
-  return path.relative(root, target).split(path.sep).join('/');
 }
 
 /**
@@ -62,7 +58,7 @@ export function remapWorkspaceIndexEntries(
     if (nextPath === null) return entry;
     return {
       path: nextPath,
-      relative: relativeOf(resolvedRoot, nextPath),
+      relative: workspaceRelativePath(resolvedRoot, nextPath),
       name: path.basename(nextPath),
     };
   });
@@ -81,6 +77,16 @@ export async function buildWorkspaceIndex(
   const limit = options.limit ?? WORKSPACE_INDEX_LIMIT;
   const dirLimit = options.dirLimit ?? WORKSPACE_INDEX_DIR_LIMIT;
   const entries: WorkspaceIndexEntry[] = [];
+  // 工作区根自己就是 workbook：索引只收录它一个（叶子，不往 sheet 子目录里走）。
+  if (await isWorkbookDir(resolved)) {
+    if (limit <= 0) return { entries, truncated: true };
+    entries.push({
+      path: resolved,
+      relative: workspaceRelativePath(resolved, resolved),
+      name: path.basename(resolved),
+    });
+    return { entries, truncated: false };
+  }
   const queue: string[] = [resolved];
   let visited = 0;
   let truncated = false;
@@ -110,7 +116,7 @@ export async function buildWorkspaceIndex(
         }
         entries.push({
           path: node.path,
-          relative: relativeOf(resolved, node.path),
+          relative: workspaceRelativePath(resolved, node.path),
           name: node.name,
         });
         continue;
