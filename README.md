@@ -138,6 +138,18 @@ node scripts/check-release-version.mjs v0.1.0-alpha.1
 [apps/desktop/README.md](apps/desktop/README.md) 与 [apps/ui/README.md](apps/ui/README.md)；
 打包、发版、未签名提示与手工验证步骤见 [docs/build.md](docs/build.md)。
 
+## 示例 / 快速上手
+
+官方示例仓库：[cholf5/sheetdown-examples](https://github.com/cholf5/sheetdown-examples)
+（`git clone https://github.com/cholf5/sheetdown-examples.git`）。里面的数据全部是原创虚构的通用奇幻游戏配置，只用来演示格式与功能：
+
+- [`quickstart/`](https://github.com/cholf5/sheetdown-examples/tree/main/quickstart)：最小可打开 workbook（一张表、少量样式、一条公式）；
+- `tutorial/01-basic` → `06-workspace`：渐进小课（纯数据、样式、公式、多表跨表引用、schema、工作区）；
+- `showcase/`：6 张表的虚构游戏配置（items / monsters / skills / drops / locales / balance）；
+- `ai-mcp/`：`sd mcp` 的客户端配置与示例 prompt；`diagnostics/`：故意带警告的教学 workbook。
+
+三步上手：从 [Releases](https://github.com/cholf5/sheetdown/releases) 装好桌面端后，`Ctrl/Cmd+O` 直接打开 `quickstart` 目录（或「文件 → 打开工作区…」选整个示例仓库）；也可以先用 CLI 验证：`sd check quickstart`（`sd` 是本仓库构建的 CLI，见上面的「开始」；没有全局 `sd` 时换成 `node <本仓库>/packages/cli/dist/bin.js`）。在桌面端改一格保存后，`git diff` 只会看到 `data.tsv` 那一行的变化。
+
 ## 给 AI 用：`sd mcp`
 
 `sd mcp <workbook 目录>` 把一个 workbook 以 **MCP server（stdio）** 交给 AI 客户端（Claude Code / Claude Desktop
